@@ -23,6 +23,30 @@ export interface ExportFilterInfo {
 }
 
 /**
+ * Mencegah formula injection (CSV/Excel DDE injection) ketika sel teks diawali =, +, -, @, tab, atau CR.
+ */
+function sanitizeFormulaCell(value: unknown): string {
+  const str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+/**
+ * Membersihkan teks untuk format TSV agar baris baru / tab tidak memecah kolom saat di-paste ke Excel/Sheets.
+ */
+function sanitizeTsvCell(value: unknown): string {
+  const flat = String(value ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+  return sanitizeFormulaCell(flat);
+}
+
+function sanitizeFilenamePart(raw?: string, fallback = 'Semua'): string {
+  const cleaned = (raw || fallback).trim().replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+  return cleaned || fallback;
+}
+
+/**
  * Ekspor data rekapan penomoran ke file Microsoft Excel (.xlsx)
  */
 export function exportPenomoranToExcel(
@@ -41,18 +65,18 @@ export function exportPenomoranToExcel(
     const statusStr = n.status === 'batal' ? 'BATAL' : (n.direvisi_di_no ? 'DIREVISI' : 'AKTIF');
 
     return [
-      idx + 1,                                // No baris
-      noFormatted,                            // No Dokumen Resmi
-      j?.nama || 'Lainnya',                   // Jenis Dokumen
-      kelompokStr,                            // Kelompok
-      n.tanggal || '',                        // Tanggal
-      n.dibuat_oleh_nama || 'Karyawan ARP',   // Dibuat Oleh
-      n.klien || '',                          // Klien / Lokasi Tujuan
-      n.perihal || '',                        // Perihal / Pekerjaan
-      n.ref || '',                            // Ref / No. PO / Kontrak
-      revFormatted,                           // Revisi dari
-      statusStr,                              // Status
-      n.alasan_batal || ''                    // Alasan Batal
+      idx + 1,                                                // No baris
+      sanitizeFormulaCell(noFormatted),                       // No Dokumen Resmi (string menjaga leading zero)
+      sanitizeFormulaCell(j?.nama || 'Lainnya'),              // Jenis Dokumen
+      sanitizeFormulaCell(kelompokStr),                       // Kelompok
+      sanitizeFormulaCell(n.tanggal || ''),                   // Tanggal
+      sanitizeFormulaCell(n.dibuat_oleh_nama || 'Karyawan ARP'), // Dibuat Oleh
+      sanitizeFormulaCell(n.klien || ''),                     // Klien / Lokasi Tujuan
+      sanitizeFormulaCell(n.perihal || ''),                   // Perihal / Pekerjaan
+      sanitizeFormulaCell(n.ref || ''),                       // Ref / No. PO / Kontrak
+      sanitizeFormulaCell(revFormatted),                      // Revisi dari
+      statusStr,                                              // Status
+      sanitizeFormulaCell(n.alasan_batal || '')               // Alasan Batal
     ];
   });
 
@@ -72,18 +96,22 @@ export function exportPenomoranToExcel(
     'Alasan Pembatalan'
   ];
 
-  // 3. Susun Sheet dengan Info Filter di Atas
+  // 3. Susun Sheet dengan Info Filter di Atas (WIB)
   const dateStr = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
     month: 'long',
-    year: 'numeric'
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta'
   });
+
+  const statusMeta = filterInfo?.status ? ` | Status: ${filterInfo.status}` : '';
+  const totalMeta = ` | Total: ${filterInfo?.totalData ?? nomorList.length} dokumen`;
 
   const titleRows = [
     ['PT AKSARA RIKSA PERDANA (PJK3)'],
     ['REKAPITULASI PENOMORAN SURAT & DOKUMEN RESMI'],
     [
-      `Periode: ${filterInfo?.startDate || 'Semua'} s/d ${filterInfo?.endDate || 'Semua'} | Jenis: ${filterInfo?.jenisName || 'Semua Dokumen'} | Dicetak: ${dateStr}`
+      `Periode: ${filterInfo?.startDate || 'Semua'} s/d ${filterInfo?.endDate || 'Semua'} | Jenis: ${filterInfo?.jenisName || 'Semua Dokumen'}${statusMeta}${totalMeta} | Dicetak: ${dateStr} WIB`
     ],
     [] // baris kosong sebelum tabel
   ];
@@ -116,9 +144,9 @@ export function exportPenomoranToExcel(
   const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 
-  const safeStart = filterInfo?.startDate || 'Awal';
-  const safeEnd = filterInfo?.endDate || 'Akhir';
-  const safeJenis = (filterInfo?.jenisName || 'Semua').replace(/[^a-zA-Z0-9]/g, '_');
+  const safeStart = sanitizeFilenamePart(filterInfo?.startDate, 'Awal');
+  const safeEnd = sanitizeFilenamePart(filterInfo?.endDate, 'Akhir');
+  const safeJenis = sanitizeFilenamePart(filterInfo?.jenisName, 'Semua');
   const filename = `Rekap_Penomoran_ARP_${safeJenis}_${safeStart}_sd_${safeEnd}.xlsx`;
 
   saveAs(blob, filename);
@@ -156,28 +184,31 @@ export function exportPenomoranToCSV(
     const kelompokStr = j ? (KELOMPOK_NAMES[j.kelompok] || j.kelompok) : '-';
     const statusStr = n.status === 'batal' ? 'BATAL' : (n.direvisi_di_no ? 'DIREVISI' : 'AKTIF');
 
+    // Jaga leading zero di Excel saat membuka CSV jika kode bertipe zero-padded (mis. 001 -> ="001" dihindari agar aman dari formula injection; gunakan prefix tab/teks aman)
+    const safeNoCell = /^0\d+$/.test(noFormatted) ? `\t${noFormatted}` : noFormatted;
+
     return [
-      idx + 1,
-      noFormatted,
-      j?.nama || '',
-      kelompokStr,
-      n.tanggal || '',
-      n.dibuat_oleh_nama || '',
-      n.klien || '',
-      n.perihal || '',
-      n.ref || '',
-      revFormatted,
+      String(idx + 1),
+      safeNoCell,
+      sanitizeFormulaCell(j?.nama || ''),
+      sanitizeFormulaCell(kelompokStr),
+      sanitizeFormulaCell(n.tanggal || ''),
+      sanitizeFormulaCell(n.dibuat_oleh_nama || ''),
+      sanitizeFormulaCell(n.klien || ''),
+      sanitizeFormulaCell(n.perihal || ''),
+      sanitizeFormulaCell(n.ref || ''),
+      sanitizeFormulaCell(revFormatted),
       statusStr,
-      n.alasan_batal || ''
+      sanitizeFormulaCell(n.alasan_batal || '')
     ].map(val => `"${String(val).replace(/"/g, '""')}"`);
   });
 
   const csvContent = '\uFEFF' + [headers.map(h => `"${h}"`).join(','), ...rows.map(r => r.join(','))].join('\r\n');
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
 
-  const safeStart = filterInfo?.startDate || 'Awal';
-  const safeEnd = filterInfo?.endDate || 'Akhir';
-  const safeJenis = (filterInfo?.jenisName || 'Semua').replace(/[^a-zA-Z0-9]/g, '_');
+  const safeStart = sanitizeFilenamePart(filterInfo?.startDate, 'Awal');
+  const safeEnd = sanitizeFilenamePart(filterInfo?.endDate, 'Akhir');
+  const safeJenis = sanitizeFilenamePart(filterInfo?.jenisName, 'Semua');
   const filename = `Rekap_Penomoran_ARP_${safeJenis}_${safeStart}_sd_${safeEnd}.csv`;
 
   saveAs(blob, filename);
@@ -216,27 +247,45 @@ export async function copyPenomoranTableToClipboard(
 
     return [
       idx + 1,
-      noFormatted,
-      j?.nama || '',
-      kelompokStr,
-      n.tanggal || '',
-      n.dibuat_oleh_nama || '',
-      n.klien || '',
-      n.perihal || '',
-      n.ref || '',
-      revFormatted,
+      sanitizeTsvCell(noFormatted),
+      sanitizeTsvCell(j?.nama || ''),
+      sanitizeTsvCell(kelompokStr),
+      sanitizeTsvCell(n.tanggal || ''),
+      sanitizeTsvCell(n.dibuat_oleh_nama || ''),
+      sanitizeTsvCell(n.klien || ''),
+      sanitizeTsvCell(n.perihal || ''),
+      sanitizeTsvCell(n.ref || ''),
+      sanitizeTsvCell(revFormatted),
       statusStr,
-      n.alasan_batal || ''
+      sanitizeTsvCell(n.alasan_batal || '')
     ].join('\t');
   });
 
   const tsv = [headers.join('\t'), ...rows].join('\n');
 
   try {
-    await navigator.clipboard.writeText(tsv);
-    return true;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(tsv);
+      return true;
+    }
   } catch (err) {
-    console.error('Clipboard copy error:', err);
+    console.warn('navigator.clipboard failed, trying fallback:', err);
+  }
+
+  // Fallback untuk mobile Safari / HTTP non-secure context
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = tsv;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch (err) {
+    console.error('Clipboard copy fallback error:', err);
     return false;
   }
 }

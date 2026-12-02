@@ -3,18 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, Send, Bot, User, Trash2, CalendarDays, CloudSun, ArrowLeft, RefreshCw, AlertTriangle, CheckCircle, MapPin, Wind, Droplets, CloudRain, Sun, X } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Sparkles, Send, Bot, User, Trash2, CalendarDays, CloudSun, RefreshCw, AlertTriangle, MapPin, Wind, Droplets, CloudRain, Sun, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { useUser } from '../context/UserContext';
 
 interface Message {
   role: 'user' | 'model';
   text: string;
+  isMeta?: boolean;
 }
 
 export interface SummaryWidgetProps {
   onClose?: () => void;
   isFloating?: boolean;
+  summaryTrigger?: number;
 }
 
 const CITIES = [
@@ -84,14 +87,25 @@ function MarkdownRenderer({ text, colorTheme = 'emerald' }: { text: string; colo
           );
         }
 
-        // List Item (- or *)
-        if (trimmed.startsWith('-') || trimmed.startsWith('*')) {
-          const content = trimmed.replace(/^[-*]\s*/, '');
+        // Bullet List Item (- , * , or •  — requires whitespace so **bold** is NOT eaten!)
+        if (/^[-*•]\s+/.test(trimmed)) {
+          const content = trimmed.replace(/^[-*•]\s+/, '');
           return (
-            <li key={idx} className="ml-3 list-none flex items-start gap-1.5 text-[11px] leading-relaxed pl-1 text-slate-300">
-              <span className={`shrink-0 ${listDotColor} mt-1.5 font-bold text-[10px]`}>•</span>
+            <div key={idx} className="ml-2 flex items-start gap-1.5 text-[11px] leading-relaxed pl-1 text-slate-300">
+              <span className={`shrink-0 ${listDotColor} font-bold text-[10px] leading-relaxed`}>•</span>
               <span className="flex-1">{formatBold(content)}</span>
-            </li>
+            </div>
+          );
+        }
+
+        // Numbered List Item (1. , 2. , etc.)
+        const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+        if (numMatch) {
+          return (
+            <div key={idx} className="ml-2 flex items-start gap-1.5 text-[11px] leading-relaxed pl-1 text-slate-300">
+              <span className={`shrink-0 ${listDotColor} font-mono font-bold text-[10px] leading-relaxed`}>{numMatch[1]}</span>
+              <span className="flex-1">{formatBold(numMatch[2])}</span>
+            </div>
           );
         }
 
@@ -106,23 +120,38 @@ function MarkdownRenderer({ text, colorTheme = 'emerald' }: { text: string; colo
   );
 }
 
-export default function SummaryWidget({ onClose, isFloating = false }: SummaryWidgetProps = {}) {
+const DEFAULT_GREETING: Message = {
+  role: 'model',
+  text: 'Halo! Saya AksaraSync AI. Silakan tanyakan apa saja tentang operasional K3, jadwal tim, cuaca lapangan, atau status alat uji.',
+  isMeta: true
+};
+
+export default function SummaryWidget({ onClose, isFloating = false, summaryTrigger }: SummaryWidgetProps = {}) {
+  const { activeUser, activeUserRole } = useUser();
   const [isChatMode, setIsChatMode] = useState<boolean>(false);
   const [messages, setMessages] = useState<Message[]>(() => {
     try {
       const saved = sessionStorage.getItem('riksa_ai_messages');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      {
-        role: 'model',
-        text: 'Halo! Saya AksaraSync AI. Silakan tanyakan apa saja tentang operasional K3, jadwal tim, cuaca lapangan, atau status alat uji.'
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          parsed.every(
+            (m: any) => m && (m.role === 'user' || m.role === 'model') && typeof m.text === 'string'
+          )
+        ) {
+          return parsed;
+        }
       }
-    ];
+    } catch {}
+    return [DEFAULT_GREETING];
   });
   const [inputText, setInputText] = useState('');
   const [loadingChat, setLoadingChat] = useState(false);
   const [errorChat, setErrorChat] = useState<string | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const chatReqIdRef = useRef(0);
 
   // Sync messages to sessionStorage
   useEffect(() => {
@@ -131,10 +160,18 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
     } catch {}
   }, [messages]);
 
+  // Abort any in-flight AI chat fetch on unmount
+  useEffect(() => {
+    return () => {
+      chatAbortRef.current?.abort();
+    };
+  }, []);
+
   // Standby (Summary) States
   const [summary, setSummary] = useState<string>('');
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [errorSummary, setErrorSummary] = useState<string | null>(null);
+  const lastTriggerRef = useRef(summaryTrigger);
 
   // Live Weather States (Open-Meteo API integration)
   const [selectedCityIndex, setSelectedCityIndex] = useState<number>(0);
@@ -162,7 +199,7 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
     const targetCity = CITIES[cityIdx];
 
     try {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${targetCity.lat}&longitude=${targetCity.lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto`;
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${targetCity.lat}&longitude=${targetCity.lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=Asia%2FJakarta`;
       const res = await fetch(url);
       if (!res.ok) throw new Error('Gagal mengambil data cuaca');
       const data = await res.json();
@@ -198,12 +235,22 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
         safetyStatus = '🛑 Bahaya K3 Petir: Hentikan seluruh pengujian luar ruangan & Penyalur Petir!';
       }
 
-      if (windSpeed > 25 && safetyLevel !== 'danger') {
-        safetyLevel = 'warning';
-        safetyStatus = `⚠️ Waspada Angin Kencang (${windSpeed} km/j): Batasi kerja di ketinggian & PAA.`;
+      // Append wind warning without erasing an existing rain/thunderstorm warning
+      if (windSpeed > 25) {
+        if (safetyLevel === 'safe') {
+          safetyLevel = 'warning';
+          safetyStatus = `⚠️ Waspada Angin Kencang (${windSpeed} km/j): Batasi kerja di ketinggian & PAA.`;
+        } else {
+          safetyStatus += ` Plus angin kencang (${windSpeed} km/j) — batasi kerja ketinggian & PAA.`;
+        }
       }
 
-      const now = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+      const now = new Date().toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }) + ' WIB';
 
       setWeatherData({
         cityName: targetCity.name,
@@ -218,19 +265,9 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
       });
     } catch (err: any) {
       console.warn('Live weather fetch failed:', err);
-      setWeatherError('Gagal memuat cuaca live. Menggunakan mode estimasi.');
-      // Fallback
-      setWeatherData({
-        cityName: targetCity.name,
-        temp: 30,
-        humidity: 75,
-        windSpeed: 12,
-        weatherCode: 2,
-        condition: 'Berawan ⛅',
-        safetyLevel: 'safe',
-        safetyStatus: 'Kondisi aman & kondusif untuk inspeksi luar ruangan.',
-        lastUpdated: 'Baru saja'
-      });
+      // Never show fabricated green "Aman" data when live weather cannot be verified for K3 field safety
+      setWeatherData(null);
+      setWeatherError('Data cuaca live Open-Meteo tidak dapat dimuat. Jangan jadikan acuan keselamatan K3 tanpa verifikasi langsung di lokasi.');
     } finally {
       setLoadingWeather(false);
     }
@@ -240,43 +277,69 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
     fetchLiveWeather(selectedCityIndex);
   }, [selectedCityIndex]);
 
-  const loadStandbyData = async () => {
-    fetchSummary();
-  };
-
-  const fetchSummary = async () => {
+  const fetchSummary = useCallback(async () => {
     setLoadingSummary(true);
     setErrorSummary(null);
     try {
       const res = await fetch('/api/ai-summary');
       if (!res.ok) throw new Error('Gagal memuat ringkasan.');
       const data = await res.json();
-      setSummary(data.summary || 'Tidak ada data ringkasan.');
+      setSummary(typeof data?.summary === 'string' && data.summary.trim() ? data.summary : 'Tidak ada data ringkasan.');
     } catch (err: any) {
       setErrorSummary(err.message || 'Koneksi bermasalah');
     } finally {
       setLoadingSummary(false);
     }
+  }, []);
+
+  const loadStandbyData = async () => {
+    fetchSummary();
   };
 
+  // Auto-refresh summary when schedules change (only if user has already generated a summary)
+  useEffect(() => {
+    if (summaryTrigger !== undefined && summaryTrigger !== lastTriggerRef.current) {
+      lastTriggerRef.current = summaryTrigger;
+      if (summary) {
+        fetchSummary();
+      }
+    }
+  }, [summaryTrigger, summary, fetchSummary]);
+
   const handleSendMessage = async (textToSend: string) => {
-    if (!textToSend.trim() || loadingChat) return;
+    const trimmed = textToSend.trim();
+    if (!trimmed || loadingChat) return;
 
     setErrorChat(null);
     setIsChatMode(true); // Automatically transition to chat mode if typing or action clicked
 
-    const userMsg: Message = { role: 'user', text: textToSend };
+    // Build clean history for Gemini: exclude greeting/error meta messages and start at first user turn
+    const conversationalOnly = messages.filter(m => !m.isMeta && typeof m.text === 'string' && m.text.trim());
+    const firstUserIdx = conversationalOnly.findIndex(m => m.role === 'user');
+    const cleanHistory = firstUserIdx >= 0
+      ? conversationalOnly.slice(firstUserIdx).slice(-20).map(({ role, text }) => ({ role, text }))
+      : [];
+
+    const userMsg: Message = { role: 'user', text: trimmed };
     setMessages(prev => [...prev, userMsg]);
     setInputText('');
     setLoadingChat(true);
+
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    const reqId = ++chatReqIdRef.current;
 
     try {
       const response = await fetch('/api/ai-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
-          message: textToSend,
-          history: messages.length > 1 ? messages : [] // Avoid sending only the greeting if empty
+          message: trimmed,
+          history: cleanHistory,
+          userName: activeUser || 'Tim Aksara',
+          userRole: activeUserRole || 'Staff'
         })
       });
 
@@ -285,23 +348,39 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
       }
 
       const data = await response.json();
-      setMessages(prev => [...prev, { role: 'model', text: data.reply }]);
+      if (reqId !== chatReqIdRef.current) return;
+
+      const replyText = typeof data?.reply === 'string' && data.reply.trim()
+        ? data.reply
+        : 'Maaf, asisten AI tidak mengembalikan jawaban. Silakan coba kirim ulang pertanyaan Anda.';
+      setMessages(prev => [...prev, { role: 'model', text: replyText }]);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || reqId !== chatReqIdRef.current) return;
       setErrorChat(err.message || 'Koneksi bermasalah.');
       setMessages(prev => [
         ...prev,
-        { role: 'model', text: 'Maaf Zulfan, terjadi gangguan jaringan saat menghubungi otak Gemini. Pastikan koneksi internet stabil dan coba lagi.' }
+        {
+          role: 'model',
+          text: `Maaf ${activeUser || 'Kak'}, terjadi gangguan jaringan saat menghubungi AksaraSync AI. Pastikan koneksi internet stabil dan coba lagi.`,
+          isMeta: true
+        }
       ]);
     } finally {
-      setLoadingChat(false);
+      if (reqId === chatReqIdRef.current) {
+        setLoadingChat(false);
+      }
     }
   };
 
   const handleClearChat = () => {
+    chatAbortRef.current?.abort();
+    chatReqIdRef.current += 1;
+    setLoadingChat(false);
     const defaultMessages: Message[] = [
       {
         role: 'model',
-        text: 'Halo! Percakapan telah dibersihkan. Silakan ajukan pertanyaan baru mengenai jadwal operasional lapangan.'
+        text: 'Halo! Percakapan telah dibersihkan. Silakan ajukan pertanyaan baru mengenai jadwal operasional lapangan.',
+        isMeta: true
       }
     ];
     setMessages(defaultMessages);
@@ -327,7 +406,7 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
       <div className="absolute -top-24 -right-24 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
       {/* 1. Header Area */}
-      <div className="flex items-center justify-between border-b border-emerald-800/60 pb-3 mb-3.5 z-10 gap-2">
+      <div className="flex flex-wrap items-center justify-between border-b border-emerald-800/60 pb-3 mb-3.5 z-10 gap-2">
         <div className="flex items-center gap-2">
           <div className="bg-emerald-900 p-2 rounded-xl border border-emerald-800/80 shrink-0">
             <Sparkles className="h-4 w-4 text-emerald-300 animate-pulse" />
@@ -387,7 +466,8 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
             messages.length > 1 && (
               <button
                 onClick={handleClearChat}
-                className="p-1.5 bg-emerald-900/40 hover:bg-emerald-800/60 border border-emerald-800/60 rounded-xl text-emerald-300 hover:text-white transition-colors cursor-pointer"
+                disabled={loadingChat}
+                className="p-1.5 bg-emerald-900/40 hover:bg-emerald-800/60 disabled:opacity-40 border border-emerald-800/60 rounded-xl text-emerald-300 hover:text-white transition-colors cursor-pointer"
                 title="Bersihkan Chat"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -480,7 +560,22 @@ export default function SummaryWidget({ onClose, isFloating = false }: SummaryWi
                 </div>
 
                 {/* Weather Metrics & K3 Safety Banner */}
-                {weatherData && (
+                {weatherError ? (
+                  <div className="flex items-start justify-between gap-2 bg-amber-950/70 border border-amber-700/50 rounded-xl p-2.5 text-[11px] text-amber-200">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>{weatherError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fetchLiveWeather(selectedCityIndex)}
+                      disabled={loadingWeather}
+                      className="px-2 py-1 bg-amber-700/60 hover:bg-amber-600/80 text-white rounded-lg text-[10px] font-bold shrink-0 cursor-pointer transition-colors"
+                    >
+                      Coba Lagi
+                    </button>
+                  </div>
+                ) : weatherData && (
                   <div className="space-y-1.5 text-[11px] leading-relaxed">
                     <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-300 font-mono">
                       <span className="flex items-center gap-1">

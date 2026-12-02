@@ -3,19 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Sparkles, User, Save, X, AlertTriangle, Check, Phone, 
   MapPin, Copy, Trash2, Plus, Loader, Calendar, Clock 
 } from 'lucide-react';
 import { Schedule, Manpower, Unit, ManpowerAbsence, SupportTeamDetail } from '../types';
+import { toWibDate } from '../lib/dateUtils';
 
 interface ScheduleFormProps {
   initialSchedule?: Schedule | null;
   manpowerList: Manpower[];
   units: Unit[];
   schedules: Schedule[]; // for checking overlap conflicts
-  clients: { id: string; client_name: string; pic_name: string; pic_phone: string }[];
+  clients: { id: string; client_name: string; pic_name: string; pic_phone: string; client_address?: string }[];
   absences?: ManpowerAbsence[];
   onSave: (scheduleData: Omit<Schedule, 'id'> & { id?: string }) => Promise<string | undefined>;
   onCancel: () => void;
@@ -119,7 +120,9 @@ export default function ScheduleForm({
   const [isUntilFinished, setIsUntilFinished] = useState<boolean>(false);
   const [isTodayChecked, setIsTodayChecked] = useState<boolean>(false);
   const [location, setLocation] = useState('');
+  const [vendorInput, setVendorInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const savingLockRef = useRef(false);
 
   // Autocomplete & UI Helper States
   const [showClientSuggestions, setShowClientSuggestions] = useState(false);
@@ -150,15 +153,28 @@ export default function ScheduleForm({
     reasoning: string;
   } | null>(null);
 
+  // Helper to get today's YYYY-MM-DD strictly in Asia/Jakarta (WIB)
+  const getTodayWibStr = () => toWibDate(new Date());
+  const getTomorrowWibStr = () => {
+    const todayWib = getTodayWibStr();
+    const parts = todayWib.split('-').map(Number);
+    const dt = new Date(parts[0], parts[1] - 1, parts[2] + 1);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
   // Load initial values if editing
   useEffect(() => {
+    const todayStr = getTodayWibStr();
     if (initialSchedule) {
       setClientName(initialSchedule.client_name || '');
       setClientAddress(initialSchedule.client_address || initialSchedule.location || '');
       setPicName(initialSchedule.pic_name || '');
       setPicPhone(initialSchedule.pic_phone || '');
-      setStartDate(initialSchedule.start_date || new Date().toISOString().split('T')[0]);
-      setEndDate(initialSchedule.end_date || new Date().toISOString().split('T')[0]);
+      setStartDate(initialSchedule.start_date || todayStr);
+      setEndDate(initialSchedule.end_date || todayStr);
       setStartTime(initialSchedule.start_time || '');
       setEndTime(initialSchedule.end_time || '');
       setSelectedUnitIds(initialSchedule.unit_ids || []);
@@ -173,18 +189,16 @@ export default function ScheduleForm({
       setManualAgenda(initialSchedule.manual_agenda || '');
       setIsUntilFinished(initialSchedule.is_until_finished || false);
       setLocation(initialSchedule.location || '');
+      setVendorInput('');
       
-      const todayStr = new Date().toISOString().split('T')[0];
       setIsTodayChecked(initialSchedule.start_date === todayStr && initialSchedule.end_date === todayStr);
     } else {
-      // Clear form & Set Dynamic defaults based on company operating hours
+      // Clear form & Set Dynamic defaults based on company operating hours (WIB)
       setClientName('');
       setClientAddress('');
       setPicName('');
       setPicPhone('');
-      const today = new Date();
-      const todayStr = today.toISOString().split('T')[0];
-      const isSat = today.getDay() === 6;
+      const isSat = getDayDetailInfo(todayStr)?.isSaturday || false;
       setStartDate(todayStr);
       setEndDate(todayStr);
       setStartTime('09:00');
@@ -204,14 +218,14 @@ export default function ScheduleForm({
       setIsUntilFinished(false);
       setIsTodayChecked(false);
       setLocation('');
+      setVendorInput('');
     }
   }, [initialSchedule]);
 
-  // Quick Date Handlers with automatic company operating hours adjustment
+  // Quick Date Handlers with automatic company operating hours adjustment (WIB)
   const handleSetToday = () => {
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
-    const isSat = today.getDay() === 6;
+    const todayStr = getTodayWibStr();
+    const isSat = getDayDetailInfo(todayStr)?.isSaturday || false;
     setStartDate(todayStr);
     setEndDate(todayStr);
     setIsTodayChecked(true);
@@ -221,10 +235,8 @@ export default function ScheduleForm({
   };
 
   const handleSetTomorrow = () => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    const tomorrowStr = d.toISOString().split('T')[0];
-    const isSat = d.getDay() === 6;
+    const tomorrowStr = getTomorrowWibStr();
+    const isSat = getDayDetailInfo(tomorrowStr)?.isSaturday || false;
     setStartDate(tomorrowStr);
     setEndDate(tomorrowStr);
     setIsTodayChecked(false);
@@ -306,36 +318,96 @@ export default function ScheduleForm({
     setSupportTeamDetails(details);
   }, [selectedSupportIds, manpowerList]);
 
-  // Client Autocomplete List Filtering
-  const filteredClients = useMemo(() => {
-    if (!clientName.trim()) return [];
-    return (clients || []).filter(c =>
-      c.client_name.toLowerCase().includes(clientName.toLowerCase().trim())
-    );
-  }, [clientName, clients]);
+  // Unified Client Autocomplete List (Merges DB clients + historical schedules so client_address, PIC, and Phone always autofill!)
+  const mergedClients = useMemo(() => {
+    const map = new Map<string, { id: string; client_name: string; pic_name: string; pic_phone: string; client_address: string; source: 'db' | 'history' }>();
 
-  // K3 Technical Tool Autocomplete Suggestions
+    // 1. Seed from clients table
+    (clients || []).forEach(c => {
+      const key = (c.client_name || '').trim().toLowerCase();
+      if (!key) return;
+      map.set(key, {
+        id: c.id,
+        client_name: c.client_name.trim(),
+        pic_name: c.pic_name && c.pic_name !== '-' ? c.pic_name : '',
+        pic_phone: c.pic_phone && c.pic_phone !== '-' ? c.pic_phone : '',
+        client_address: c.client_address && c.client_address !== '-' ? c.client_address : '',
+        source: 'db'
+      });
+    });
+
+    // 2. Enrich / add from schedules sorted newest-first so latest PIC & mandatory client_address autofill automatically
+    const sortedSchedules = [...(schedules || [])].sort((a, b) =>
+      (b.start_date || '').localeCompare(a.start_date || '')
+    );
+    sortedSchedules.forEach(s => {
+      const key = (s.client_name || '').trim().toLowerCase();
+      if (!key) return;
+      const schedAddr = (s.client_address || s.location || '').trim();
+      const schedPic = (s.pic_name || '').trim();
+      const schedPhone = (s.pic_phone || '').trim();
+
+      const existing = map.get(key);
+      if (existing) {
+        if (!existing.client_address && schedAddr && schedAddr !== '-') existing.client_address = schedAddr;
+        if ((!existing.pic_name || existing.pic_name === 'Staff PIC') && schedPic && schedPic !== '-') existing.pic_name = schedPic;
+        if (!existing.pic_phone && schedPhone && schedPhone !== '-') existing.pic_phone = schedPhone;
+      } else {
+        map.set(key, {
+          id: `hist-${s.id}`,
+          client_name: s.client_name.trim(),
+          pic_name: schedPic !== '-' ? schedPic : '',
+          pic_phone: schedPhone !== '-' ? schedPhone : '',
+          client_address: schedAddr !== '-' ? schedAddr : '',
+          source: 'history'
+        });
+      }
+    });
+
+    return Array.from(map.values());
+  }, [clients, schedules]);
+
+  const filteredClients = useMemo(() => {
+    const q = clientName.toLowerCase().trim();
+    if (!q) {
+      // Show top 8 recent/saved clients on focus so user can 1-tap autofill
+      return mergedClients.slice(0, 8);
+    }
+    return mergedClients
+      .filter(c =>
+        c.client_name.toLowerCase().includes(q) ||
+        c.pic_name.toLowerCase().includes(q) ||
+        c.client_address.toLowerCase().includes(q)
+      )
+      .slice(0, 12);
+  }, [clientName, mergedClients]);
+
+  // K3 Technical Tool Autocomplete Suggestions (Matches multi-word tail or last word cleanly)
   const descSuggestions = useMemo(() => {
     if (activeDescIndex === null) return [];
     const val = unitDescriptions[activeDescIndex] || '';
     if (!val.trim()) return [];
 
-    const words = val.split(/\s+/);
-    const lastWord = words[words.length - 1] || '';
-    if (!lastWord || lastWord.trim().length === 0) return [];
+    // Extract active search fragment after last comma/semicolon/colon or trailing words
+    const segments = val.split(/[,;:]/);
+    const activeSegment = (segments[segments.length - 1] || '').trimStart();
+    if (!activeSegment.trim()) return [];
 
-    const searchStr = lastWord.toLowerCase();
+    const words = activeSegment.trim().split(/\s+/);
+    const fullTail = activeSegment.trim().toLowerCase();
+    const lastWord = (words[words.length - 1] || '').toLowerCase();
 
-    // Combine static dictionary, dynamic history, and units
     const unitsList = (units || []).map(u => u.unit_name);
     const combinedList = Array.from(new Set([...HEAVY_EQUIPMENT_DICT, ...historyTerms, ...unitsList]));
 
-    // Match case-insensitive anywhere in the word. Prioritize prefix matches.
-    const matches = combinedList.filter(item => {
-      return item.toLowerCase().includes(searchStr);
-    });
+    // Prefer full trailing phrase match (e.g. "Mobile Cra" -> "Mobile Crane"), fall back to last word
+    let searchStr = fullTail;
+    let matches = combinedList.filter(item => item.toLowerCase().includes(searchStr) && item.toLowerCase() !== searchStr);
+    if (matches.length === 0 && lastWord && lastWord !== fullTail) {
+      searchStr = lastWord;
+      matches = combinedList.filter(item => item.toLowerCase().includes(searchStr) && item.toLowerCase() !== searchStr);
+    }
 
-    // Sort: Prefix matches first, then internal matches.
     matches.sort((a, b) => {
       const aLower = a.toLowerCase();
       const bLower = b.toLowerCase();
@@ -346,20 +418,29 @@ export default function ScheduleForm({
       return a.localeCompare(b);
     });
 
-    // Limit to top 15 suggestions
     return matches.slice(0, 15);
   }, [activeDescIndex, unitDescriptions, historyTerms, units]);
 
-  // Apply K3 autocomplete recommendation to the current focused description input
+  // Apply K3 autocomplete recommendation cleanly without duplicating previous words (e.g. "Mobile Cra" -> "Mobile Crane")
   const selectDescSuggestion = (suggestion: string) => {
     if (activeDescIndex === null) return;
     setUnitDescriptions(prev => {
       const updated = [...prev];
       const currentVal = updated[activeDescIndex] || '';
-      const words = currentVal.split(/\s+/);
-      words.pop(); // remove last typed character/prefix
-      words.push(suggestion);
-      updated[activeDescIndex] = words.join(' ');
+      const words = currentVal.trimEnd().split(/\s+/);
+      const suggestionLower = suggestion.toLowerCase();
+
+      // Find the longest suffix of typed words that is a prefix/substring of the suggestion
+      let overlapCount = 1;
+      for (let len = Math.min(words.length, 4); len >= 1; len--) {
+        const tail = words.slice(words.length - len).join(' ').toLowerCase();
+        if (suggestionLower.startsWith(tail) || suggestionLower.includes(tail)) {
+          overlapCount = len;
+          break;
+        }
+      }
+      const prefixWords = words.slice(0, words.length - overlapCount);
+      updated[activeDescIndex] = [...prefixWords, suggestion].join(' ');
       return updated;
     });
     setShowDescSuggestions(false);
@@ -397,15 +478,21 @@ export default function ScheduleForm({
     });
   };
 
-  // Check if manpower is absent within the selected date range
+  // Check if manpower is absent within the selected date range (safe local YYYY-MM-DD iteration)
   const getAbsenceInDateRange = (manId: string): { date: string; type: string; reason?: string }[] => {
     if (!absences || absences.length === 0 || !startDate || !endDate) return [];
     try {
-      const start = new Date(startDate);
-      const end = new Date(endDate);
+      const sp = startDate.split('-').map(Number);
+      const ep = endDate.split('-').map(Number);
+      if (sp.length !== 3 || ep.length !== 3) return [];
+      const start = new Date(sp[0], sp[1] - 1, sp[2]);
+      const end = new Date(ep[0], ep[1] - 1, ep[2]);
       const dateList: string[] = [];
       for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-        dateList.push(d.toISOString().split('T')[0]);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        dateList.push(`${y}-${m}-${day}`);
       }
       return absences
         .filter(a => a.manpower_id === manId && dateList.includes(a.date))
@@ -415,13 +502,13 @@ export default function ScheduleForm({
     }
   };
 
-  // Find required SKPs based on selected units
+  // Find required SKPs based on selected units (ignoring units with empty required_skp like Proteksi Kebakaran)
   const requiredSKPs = useMemo(() => {
     const skps = new Set<string>();
     selectedUnitIds.forEach(uid => {
       const unit = units.find(u => u.id === uid);
-      if (unit) {
-        skps.add(unit.required_skp);
+      if (unit && unit.required_skp && unit.required_skp.trim()) {
+        skps.add(unit.required_skp.trim());
       }
     });
     return Array.from(skps);
@@ -613,6 +700,7 @@ export default function ScheduleForm({
 
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingLockRef.current || isSaving) return;
     if (!clientName.trim()) return alert('Mohon isi Nama Klien / Perusahaan');
     if (!clientAddress.trim()) return alert('Mohon isi Alamat Lokasi Proyek/Klien (wajib untuk Surat Tugas)');
     if (!picPhone.trim()) return alert('Mohon isi Kontak PIC');
@@ -630,6 +718,12 @@ export default function ScheduleForm({
       return alert('Mohon isi nama kegiatan manual untuk jenis agenda Lainnya');
     }
 
+    // Auto-include any vendor typed in vendorInput even if user forgot to press Enter
+    const pendingVendor = vendorInput.trim();
+    const finalSupportIds = pendingVendor && !selectedSupportIds.includes(`vendor:${pendingVendor}`)
+      ? [...selectedSupportIds, `vendor:${pendingVendor}`]
+      : selectedSupportIds;
+
     // Save to local storage history on submit
     const newItems = unitDescriptions.filter(val => val.trim() !== '');
     if (newItems.length > 0) {
@@ -644,7 +738,7 @@ export default function ScheduleForm({
     }
 
     // Construct full support team details for saving/exporting to PDF
-    const resolvedSupportDetails: SupportTeamDetail[] = selectedSupportIds.map(sid => {
+    const resolvedSupportDetails: SupportTeamDetail[] = finalSupportIds.map(sid => {
       if (sid.startsWith('vendor:')) {
         const vendorName = sid.replace('vendor:', '');
         return {
@@ -673,6 +767,7 @@ export default function ScheduleForm({
       };
     });
 
+    savingLockRef.current = true;
     setIsSaving(true);
     try {
       await onSave({
@@ -687,7 +782,7 @@ export default function ScheduleForm({
         unit_ids: agendaType === 'Riksa Uji' ? selectedUnitIds : [],
         unit_descriptions: agendaType === 'Riksa Uji' ? unitDescriptions.filter(val => val.trim() !== '') : [],
         lead_expert_id: agendaType === 'Riksa Uji' ? leadExpertId : undefined,
-        support_ids: selectedSupportIds,
+        support_ids: finalSupportIds,
         support_team_details: resolvedSupportDetails,
         priority,
         status,
@@ -700,6 +795,7 @@ export default function ScheduleForm({
       console.error(err);
       alert(`Gagal menyimpan plotting: ${err.message || err}`);
     } finally {
+      savingLockRef.current = false;
       setIsSaving(false);
     }
   };
@@ -707,6 +803,7 @@ export default function ScheduleForm({
   return (
     <form
       id="schedule_plotting_form"
+      autoComplete="off"
       onSubmit={handleSaveForm}
       className="bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col max-h-[92vh] md:max-h-[85vh] text-slate-800 overflow-hidden w-full transition-all"
     >
@@ -716,7 +813,7 @@ export default function ScheduleForm({
           <h3 className="font-bold text-slate-800 text-sm md:text-base tracking-tight uppercase">
             {initialSchedule ? 'Ubah Plotting Jadwal' : 'Tambah Plotting Baru'}
           </h3>
-          <p className="text-[10px] text-slate-450 mt-0.5">Lengkapi data koordinasi riksa teknik & persiapan Surat Tugas di bawah ini</p>
+          <p className="text-[10px] text-slate-400 mt-0.5">Lengkapi data koordinasi riksa teknik & persiapan Surat Tugas di bawah ini</p>
         </div>
         <button
           id="btn_cancel_form"
@@ -742,6 +839,8 @@ export default function ScheduleForm({
               id="input_client_name"
               type="text"
               required
+              autoComplete="off"
+              data-lpignore="true"
               value={clientName}
               onChange={e => {
                 setClientName(e.target.value);
@@ -756,26 +855,39 @@ export default function ScheduleForm({
               className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 placeholder-slate-400 font-medium h-10"
             />
             {showClientSuggestions && filteredClients.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 max-h-48 overflow-y-auto divide-y divide-slate-50 border-t-0">
+              <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 max-h-56 overflow-y-auto divide-y divide-slate-100">
                 {filteredClients.map(c => (
                   <button
                     key={c.id}
                     type="button"
-                    onMouseDown={() => {
+                    onMouseDown={(e) => {
+                      e.preventDefault();
                       setClientName(c.client_name);
-                      setPicName(c.pic_name);
-                      setPicPhone(c.pic_phone);
+                      setPicName(c.pic_name || '');
+                      setPicPhone(c.pic_phone || '');
+                      setClientAddress(c.client_address || '');
                       setShowClientSuggestions(false);
                     }}
-                    className="w-full text-left px-3.5 py-2 hover:bg-emerald-50/50 transition-colors flex items-center justify-between"
+                    className="w-full text-left px-3.5 py-2 hover:bg-emerald-50/70 transition-colors flex items-start justify-between gap-2 cursor-pointer"
                   >
-                    <div>
-                      <p className="text-xs font-bold text-slate-800">{c.client_name}</p>
-                      <p className="text-[10px] text-slate-450">PIC: {c.pic_name} ({c.pic_phone})</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-slate-800 truncate">{c.client_name}</p>
+                      <p className="text-[10px] text-slate-500 truncate">
+                        PIC: {c.pic_name || '-'} {c.pic_phone ? `(${c.pic_phone})` : ''}
+                      </p>
+                      {c.client_address && (
+                        <p className="text-[9px] text-emerald-700 truncate mt-0.5">
+                          📍 {c.client_address}
+                        </p>
+                      )}
                     </div>
-                    <span className="text-[8px] bg-emerald-50 text-emerald-700 font-bold px-1.5 py-0.5 rounded-lg border border-emerald-100 flex items-center gap-1 shrink-0">
+                    <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded-lg border flex items-center gap-1 shrink-0 mt-0.5 ${
+                      c.source === 'db'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
+                        : 'bg-sky-50 text-sky-700 border-sky-100'
+                    }`}>
                       <Check className="h-2 w-2" />
-                      Database
+                      {c.source === 'db' ? 'Database' : 'Riwayat'}
                     </span>
                   </button>
                 ))}
@@ -790,6 +902,8 @@ export default function ScheduleForm({
             <input
               id="input_pic_name"
               type="text"
+              autoComplete="off"
+              data-lpignore="true"
               value={picName}
               onChange={e => setPicName(e.target.value)}
               placeholder="Budi Setiawan"
@@ -807,6 +921,8 @@ export default function ScheduleForm({
                 id="input_pic_phone"
                 type="text"
                 required
+                autoComplete="off"
+                data-lpignore="true"
                 value={picPhone}
                 onChange={e => setPicPhone(e.target.value)}
                 placeholder="0812-xxxx-xxxx"
@@ -832,6 +948,7 @@ export default function ScheduleForm({
           <textarea
             id="input_client_address"
             required
+            autoComplete="off"
             rows={2}
             value={clientAddress}
             onChange={e => setClientAddress(e.target.value)}
@@ -842,7 +959,7 @@ export default function ScheduleForm({
 
         {/* Jenis Agenda */}
         <div className="space-y-1.5 bg-slate-50/70 p-3.5 rounded-xl border border-slate-200/60">
-          <label className="text-[11px] font-extrabold text-slate-450 uppercase tracking-wider block">Jenis Agenda Kegiatan</label>
+          <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider block">Jenis Agenda Kegiatan</label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {[
               { id: 'Riksa Uji', label: 'Riksa Uji' },
@@ -857,7 +974,7 @@ export default function ScheduleForm({
                 className={`px-1.5 py-2 text-[10px] md:text-[11px] font-extrabold rounded-lg border text-center transition-all cursor-pointer ${
                   agendaType === opt.id
                     ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
-                    : 'bg-white border-slate-250 text-slate-600 hover:bg-slate-50'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                 }`}
               >
                 {opt.label}
@@ -870,6 +987,7 @@ export default function ScheduleForm({
                 id="input_manual_agenda"
                 type="text"
                 required
+                autoComplete="off"
                 value={manualAgenda}
                 onChange={e => setManualAgenda(e.target.value)}
                 placeholder="Tuliskan nama kegiatan manual..."
@@ -889,6 +1007,7 @@ export default function ScheduleForm({
             <input
               id="input_location"
               type="text"
+              autoComplete="off"
               value={location}
               onChange={e => setLocation(e.target.value)}
               placeholder="Contoh: Gedung A Lt. 3 atau Ruang Rapat Utama"
@@ -1239,6 +1358,8 @@ export default function ScheduleForm({
                       <div className="flex-1 relative">
                         <input
                           type="text"
+                          autoComplete="off"
+                          data-lpignore="true"
                           value={desc}
                           onChange={e => handleDescriptionChange(index, e.target.value)}
                           onKeyDown={e => handleDescKeyDown(e, index)}
@@ -1263,7 +1384,10 @@ export default function ScheduleForm({
                               <button
                                 key={tool}
                                 type="button"
-                                onMouseDown={() => selectDescSuggestion(tool)}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  selectDescSuggestion(tool);
+                                }}
                                 className="w-full text-left px-3.5 py-2 hover:bg-emerald-50 text-slate-800 text-xs font-bold transition-colors flex items-center justify-between cursor-pointer"
                               >
                                 <span>{tool}</span>
@@ -1425,7 +1549,7 @@ export default function ScheduleForm({
                 <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs p-2.5 rounded-lg flex items-start gap-2 mt-1 font-medium">
                   <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
                   <div>
-                    <span className="font-bold">⚠️ Warning Konflik Jadwal:</span> {manpowerList.find(m => m.id === leadExpertId)?.name} sudah memiliki jadwal riksa aktif pada tanggal ini di <strong className="text-slate-850">"{leadExpertConflict.clientName}"</strong> ({leadExpertConflict.priority}).
+                    <span className="font-bold">⚠️ Warning Konflik Jadwal:</span> {manpowerList.find(m => m.id === leadExpertId)?.name} sudah memiliki jadwal riksa aktif pada tanggal ini di <strong className="text-slate-900">"{leadExpertConflict.clientName}"</strong> ({leadExpertConflict.priority}).
                   </div>
                 </div>
               )}
@@ -1512,14 +1636,14 @@ export default function ScheduleForm({
                       const rangeAbsences = getAbsenceInDateRange(support.id);
                       if (rangeAbsences.length === 0) return null;
                       return (
-                        <span className="text-[8px] text-rose-750 font-bold bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded mt-1.5 block leading-normal" title="Berhalangan hadir">
+                        <span className="text-[8px] text-rose-700 font-bold bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded mt-1.5 block leading-normal" title="Berhalangan hadir">
                           🔴 Absen: {rangeAbsences.map(ra => `${ra.type} (${ra.date})`).join(', ')}
                         </span>
                       );
                     })()}
 
                     {conflict && (
-                      <span className="text-[8px] text-amber-700 font-bold bg-amber-50 border border-amber-150 px-1.5 py-0.5 rounded mt-1.5 block truncate" title={`Bentrok di ${conflict.clientName}`}>
+                      <span className="text-[8px] text-amber-700 font-bold bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded mt-1.5 block truncate" title={`Bentrok di ${conflict.clientName}`}>
                         ⚠️ Bentrok di {conflict.clientName}
                       </span>
                     )}
@@ -1534,26 +1658,44 @@ export default function ScheduleForm({
             <label className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider block mb-1.5">Tambah Vendor / Tim Eksternal (Opsional)</label>
             <div className="flex gap-2">
               <input 
-                type="text" 
+                type="text"
+                autoComplete="off"
                 list="vendor-options"
-                placeholder="Ketik nama vendor & tekan Enter (Cth: Multi Hijau)..."
-                className="flex-1 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 shadow-sm outline-none"
+                value={vendorInput}
+                onChange={(e) => setVendorInput(e.target.value)}
+                placeholder="Ketik nama vendor (Cth: Multi Hijau)..."
+                className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 shadow-sm outline-none h-10"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    const val = e.currentTarget.value.trim();
+                    const val = vendorInput.trim();
                     if (val && !selectedSupportIds.includes(`vendor:${val}`)) {
                       setSelectedSupportIds(prev => [...prev, `vendor:${val}`]);
-                      e.currentTarget.value = '';
+                      setVendorInput('');
                     }
                   }
                 }}
               />
+              <button
+                type="button"
+                onClick={() => {
+                  const val = vendorInput.trim();
+                  if (val && !selectedSupportIds.includes(`vendor:${val}`)) {
+                    setSelectedSupportIds(prev => [...prev, `vendor:${val}`]);
+                    setVendorInput('');
+                  }
+                }}
+                disabled={!vendorInput.trim()}
+                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg transition-all flex items-center gap-1 shrink-0 h-10 cursor-pointer active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Tambah</span>
+              </button>
               <datalist id="vendor-options">
                 <option value="Multi Hijau" />
               </datalist>
             </div>
-            <p className="text-[9px] text-slate-400 mt-1.5">Tekan Enter untuk menambah vendor ke dalam daftar support. Bebas diisi vendor apa saja, ini akan otomatis tampil di kalender.</p>
+            <p className="text-[9px] text-slate-400 mt-1.5">Tekan Enter atau klik tombol Tambah untuk memasukkan vendor ke daftar support (otomatis ikut tersimpan).</p>
           </div>
 
           {/* Render Selected Vendors */}

@@ -3,38 +3,76 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Check, Copy, AlertCircle, FileText, RefreshCw, Send, Sheet } from 'lucide-react';
 import { PnJenis, PnNomor, formatNomorUrut } from '../types/penomoran';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useUser } from '../context/UserContext';
 import { syncSingleNomorToSheets } from '../lib/penomoranSync';
+import { toWibDate } from '../lib/dateUtils';
 
 interface PenomoranFormModalProps {
   jenis: PnJenis;
+  availableJenis?: PnJenis[];
+  allowJenisChange?: boolean;
   revisiDariNomor?: PnNomor | null;
+  existingClients?: string[];
   onClose: () => void;
   onSuccess: (newNomor: PnNomor) => void;
 }
 
-export default function PenomoranFormModal({
+const PenomoranFormModal: React.FC<PenomoranFormModalProps> = ({
   jenis,
+  availableJenis = [],
+  allowJenisChange = false,
   revisiDariNomor,
+  existingClients = [],
   onClose,
   onSuccess
-}: PenomoranFormModalProps) {
+}) => {
   const { activeUser, currentUser } = useUser();
 
   const isRevisi = Boolean(revisiDariNomor);
+  const [selectedJenis, setSelectedJenis] = useState<PnJenis>(jenis);
+  const activeJenis = isRevisi ? jenis : selectedJenis;
 
-  // Form states
+  useEffect(() => {
+    setSelectedJenis(jenis);
+  }, [jenis.id]);
+
+  const buildRevisiPerihal = (orig?: string) => {
+    if (!orig) return '';
+    const cleaned = orig.replace(/^(Revisi:\s*)+/i, '').trim();
+    return `Revisi: ${cleaned}`;
+  };
+
+  const buildRevisiRef = (rev?: PnNomor | null) => {
+    if (!rev) return '';
+    const revTag = `Revisi dari No. ${formatNomorUrut(rev.no_urut, activeJenis.pad_digit)}`;
+    const origRef = (rev.ref || '').trim();
+    if (origRef && !origRef.toLowerCase().includes(revTag.toLowerCase())) {
+      return `${revTag} | ${origRef}`;
+    }
+    return revTag;
+  };
+
+  // Form states (default tanggal menggunakan WIB agar tidak mundur 1 hari/tahun di 00:00–06:59 WIB)
   const [klien, setKlien] = useState(revisiDariNomor?.klien || '');
-  const [perihal, setPerihal] = useState(revisiDariNomor ? `Revisi: ${revisiDariNomor.perihal}` : '');
-  const [ref, setRef] = useState(revisiDariNomor ? `Revisi dari No. ${formatNomorUrut(revisiDariNomor.no_urut, jenis.pad_digit)}` : '');
-  const [tanggal, setTanggal] = useState(() => new Date().toISOString().split('T')[0]);
+  const [perihal, setPerihal] = useState(revisiDariNomor ? buildRevisiPerihal(revisiDariNomor.perihal) : '');
+  const [ref, setRef] = useState(revisiDariNomor ? buildRevisiRef(revisiDariNomor) : '');
+  const [tanggal, setTanggal] = useState(() => toWibDate(new Date()));
+
+  // Re-sync autofill when target document / revision props change
+  useEffect(() => {
+    setKlien(revisiDariNomor?.klien || '');
+    setPerihal(revisiDariNomor ? buildRevisiPerihal(revisiDariNomor.perihal) : '');
+    setRef(revisiDariNomor ? buildRevisiRef(revisiDariNomor) : '');
+    setTanggal(toWibDate(new Date()));
+  }, [jenis.id, revisiDariNomor?.id]);
 
   // UI & feedback states
   const [loading, setLoading] = useState(false);
+  const submittingLockRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [issuedNomor, setIssuedNomor] = useState<PnNomor | null>(null);
   const [copied, setCopied] = useState(false);
@@ -47,8 +85,9 @@ export default function PenomoranFormModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingLockRef.current || loading) return;
     if (!perihal.trim() || perihal.trim().length < 3) {
-      setErrorMsg(`${jenis.label_perihal} wajib diisi minimal 3 karakter.`);
+      setErrorMsg(`${activeJenis.label_perihal} wajib diisi minimal 3 karakter.`);
       return;
     }
 
@@ -57,13 +96,14 @@ export default function PenomoranFormModal({
       return;
     }
 
+    submittingLockRef.current = true;
     setLoading(true);
     setErrorMsg(null);
 
     try {
       // Panggil fungsi database pn_ambil_nomor
       const { data, error } = await supabase.rpc('pn_ambil_nomor', {
-        p_jenis_kode: jenis.kode,
+        p_jenis_kode: activeJenis.kode,
         p_klien: klien.trim() || null,
         p_perihal: perihal.trim(),
         p_ref: ref.trim() || null,
@@ -81,7 +121,7 @@ export default function PenomoranFormModal({
 
       // Sinkronisasi otomatis ke Google Sheets
       setSyncStatus({ status: 'syncing', message: 'Menyinkronkan ke Google Sheets...' });
-      syncSingleNomorToSheets(record, jenis, creatorName, revisiDariNomor?.no_urut)
+      syncSingleNomorToSheets(record, activeJenis, creatorName, revisiDariNomor?.no_urut)
         .then((res) => {
           if (res.success) {
             setSyncStatus({ status: 'synced', message: res.message });
@@ -97,16 +137,37 @@ export default function PenomoranFormModal({
       console.error('[pn_ambil_nomor Error]:', err);
       setErrorMsg(err.message || 'Terjadi kesalahan saat memproses penomoran.');
     } finally {
+      submittingLockRef.current = false;
       setLoading(false);
     }
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!issuedNomor) return;
-    const formatted = formatNomorUrut(issuedNomor.no_urut, jenis.pad_digit);
-    navigator.clipboard.writeText(formatted);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    const formatted = formatNomorUrut(issuedNomor.no_urut, activeJenis.pad_digit);
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(formatted);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = formatted;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    }
   };
 
   return (
@@ -124,7 +185,7 @@ export default function PenomoranFormModal({
                 {isRevisi ? 'Revisi Nomor Dokumen' : 'Ambil Nomor Dokumen Baru'}
               </h3>
               <p className="text-[11px] text-slate-500 font-medium">
-                {jenis.nama} • {jenis.kelompok.toUpperCase()}
+                {activeJenis.nama} • {activeJenis.kelompok.toUpperCase()}
               </p>
             </div>
           </div>
@@ -151,10 +212,10 @@ export default function PenomoranFormModal({
                   Nomor Resmi Berhasil Diterbitkan
                 </span>
                 <div className="mt-2 text-5xl sm:text-6xl font-black text-slate-900 tracking-tight font-mono py-3 px-6 bg-emerald-50/70 border-2 border-emerald-300 rounded-3xl inline-block shadow-inner">
-                  {formatNomorUrut(issuedNomor.no_urut, jenis.pad_digit)}
+                  {formatNomorUrut(issuedNomor.no_urut, activeJenis.pad_digit)}
                 </div>
                 <p className="text-xs text-slate-500 mt-2 font-medium">
-                  {jenis.nama} • Tahun {issuedNomor.tahun}
+                  {activeJenis.nama} • Tahun {issuedNomor.tahun}
                 </p>
               </div>
 
@@ -162,12 +223,12 @@ export default function PenomoranFormModal({
               <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3.5 text-left text-xs space-y-1.5 max-w-sm mx-auto">
                 {issuedNomor.klien && (
                   <div className="flex justify-between">
-                    <span className="text-slate-400">{jenis.label_klien}:</span>
+                    <span className="text-slate-400">{activeJenis.label_klien}:</span>
                     <span className="font-semibold text-slate-700 text-right">{issuedNomor.klien}</span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-400">{jenis.label_perihal}:</span>
+                  <span className="text-slate-400">{activeJenis.label_perihal}:</span>
                   <span className="font-semibold text-slate-700 text-right truncate max-w-[200px]">{issuedNomor.perihal}</span>
                 </div>
                 <div className="flex justify-between">
@@ -177,7 +238,7 @@ export default function PenomoranFormModal({
                 {isRevisi && revisiDariNomor && (
                   <div className="flex justify-between text-amber-700 pt-1 border-t border-slate-200">
                     <span>Revisi Dari:</span>
-                    <span className="font-bold">No. {formatNomorUrut(revisiDariNomor.no_urut, jenis.pad_digit)}</span>
+                    <span className="font-bold">No. {formatNomorUrut(revisiDariNomor.no_urut, activeJenis.pad_digit)}</span>
                   </div>
                 )}
               </div>
@@ -240,8 +301,31 @@ export default function PenomoranFormModal({
                   <RefreshCw className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
                   <div>
                     <span className="font-bold">Mode Revisi:</span> Menerbitkan nomor baru yang akan merujuk ke{' '}
-                    <strong>No. {formatNomorUrut(revisiDariNomor.no_urut, jenis.pad_digit)}</strong>.
+                    <strong>No. {formatNomorUrut(revisiDariNomor.no_urut, activeJenis.pad_digit)}</strong>.
                   </div>
+                </div>
+              )}
+
+              {/* Pemilih Jenis Dokumen (tampil saat dibuka dari tombol header "Ambil Nomor Baru") */}
+              {allowJenisChange && !isRevisi && availableJenis.length > 1 && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Pilih Jenis Dokumen <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={activeJenis.id}
+                    onChange={(e) => {
+                      const next = availableJenis.find(j => j.id === e.target.value);
+                      if (next) setSelectedJenis(next);
+                    }}
+                    className="w-full text-xs font-bold px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50/40 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                  >
+                    {availableJenis.map(j => (
+                      <option key={j.id} value={j.id}>
+                        {j.nama} ({j.kode})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
 
@@ -273,24 +357,35 @@ export default function PenomoranFormModal({
               {/* Field: Klien / Vendor / Lokasi */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {jenis.label_klien} <span className="text-slate-400 font-normal">(Opsional)</span>
+                  {activeJenis.label_klien} <span className="text-slate-400 font-normal">(Opsional)</span>
                 </label>
                 <input
                   type="text"
+                  list="pn-existing-clients"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={klien}
                   onChange={(e) => setKlien(e.target.value)}
                   placeholder={`Contoh: PT Tatamulia Nusantara Indah`}
                   className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                 />
+                {existingClients.length > 0 && (
+                  <datalist id="pn-existing-clients">
+                    {existingClients.map((clientOption) => (
+                      <option key={clientOption} value={clientOption} />
+                    ))}
+                  </datalist>
+                )}
               </div>
 
               {/* Field: Perihal (Wajib) */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {jenis.label_perihal} <span className="text-rose-500">*</span>
+                  {activeJenis.label_perihal} <span className="text-rose-500">*</span>
                 </label>
                 <textarea
                   rows={2}
+                  autoComplete="off"
                   value={perihal}
                   onChange={(e) => setPerihal(e.target.value)}
                   placeholder="Ketik keterangan perihal atau nama pekerjaan secara jelas..."
@@ -302,10 +397,12 @@ export default function PenomoranFormModal({
               {/* Field: Ref / No Kontrak / Keterangan */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {jenis.label_ref} <span className="text-slate-400 font-normal">(Opsional)</span>
+                  {activeJenis.label_ref} <span className="text-slate-400 font-normal">(Opsional)</span>
                 </label>
                 <input
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={ref}
                   onChange={(e) => setRef(e.target.value)}
                   placeholder="Contoh: No. PO / No. Kontrak / Catatan Tambahan"
@@ -345,5 +442,7 @@ export default function PenomoranFormModal({
       </div>
     </div>
   );
-}
+};
+
+export default PenomoranFormModal;
 

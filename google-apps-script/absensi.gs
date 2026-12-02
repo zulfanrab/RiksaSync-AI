@@ -689,7 +689,38 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // KASUS A: Catat Ketidakhadiran (Sakit / Cuti / Izin)
+    // KASUS A0: Hapus Ketidakhadiran (Sakit / Cuti / Izin) — mencegah jatuh ke KASUS B (Masuk palsu)
+    if (data.action === "delete_absence") {
+      var sheetCutiDel = ss.getSheetByName(SHEET_LOG_CUTI);
+      var deletedCount = 0;
+      if (sheetCutiDel && sheetCutiDel.getLastRow() >= 2) {
+        var targetDate = String(data.date || "").trim();
+        var targetName = String(data.employee_name || "").toLowerCase().trim();
+        var rowsCuti = sheetCutiDel.getDataRange().getValues();
+        for (var rIdx = rowsCuti.length - 1; rIdx >= 1; rIdx--) {
+          var rowDateVal = rowsCuti[rIdx][0];
+          var rowDateStr = rowDateVal instanceof Date
+            ? Utilities.formatDate(rowDateVal, "Asia/Jakarta", "yyyy-MM-dd")
+            : String(rowDateVal || "").trim().slice(0, 10);
+          var rowNameStr = String(rowsCuti[rIdx][1] || "").toLowerCase().trim();
+          if (rowDateStr === targetDate && (!targetName || rowNameStr === targetName || rowNameStr.indexOf(targetName) !== -1 || targetName.indexOf(rowNameStr) !== -1)) {
+            sheetCutiDel.deleteRow(rIdx + 1);
+            deletedCount++;
+          }
+        }
+        var dPartsDel = targetDate.split("-");
+        if (dPartsDel.length === 3) {
+          refreshDashboardData(parseInt(dPartsDel[0], 10), parseInt(dPartsDel[1], 10) - 1);
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        deleted: deletedCount,
+        message: "Data ketidakhadiran berhasil dihapus dari Google Sheets (" + deletedCount + " baris)."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // KASUS A: Catat Ketidakhadiran (Sakit / Cuti / Izin) — Upsert agar tidak duplikat pada tanggal & nama sama
     if (data.action === "record_absence" || data.action === "save_absence" ||
         data.type === "Sakit" || data.type === "Cuti" || data.type === "Izin") {
       
@@ -706,14 +737,34 @@ function doPost(e) {
       var cSource  = data.source || "Aplikasi Web (Manpower)";
       var cTimeISO = new Date().toISOString();
 
-      sheetCuti.appendRow([
-        cDate,
-        cName,
-        cType,
-        cReason,
-        cSource,
-        cTimeISO
-      ]);
+      // Cek apakah sudah ada baris dengan tanggal + nama yang sama (upsert)
+      var updatedExistingRow = false;
+      if (sheetCuti.getLastRow() >= 2) {
+        var existingCuti = sheetCuti.getDataRange().getValues();
+        for (var cIdx = existingCuti.length - 1; cIdx >= 1; cIdx--) {
+          var exDateVal = existingCuti[cIdx][0];
+          var exDateStr = exDateVal instanceof Date
+            ? Utilities.formatDate(exDateVal, "Asia/Jakarta", "yyyy-MM-dd")
+            : String(exDateVal || "").trim().slice(0, 10);
+          var exNameStr = String(existingCuti[cIdx][1] || "").toLowerCase().trim();
+          if (exDateStr === cDate && exNameStr === String(cName).toLowerCase().trim()) {
+            sheetCuti.getRange(cIdx + 1, 1, 1, 6).setValues([[cDate, cName, cType, cReason, cSource, cTimeISO]]);
+            updatedExistingRow = true;
+            break;
+          }
+        }
+      }
+
+      if (!updatedExistingRow) {
+        sheetCuti.appendRow([
+          cDate,
+          cName,
+          cType,
+          cReason,
+          cSource,
+          cTimeISO
+        ]);
+      }
 
       var dParts = String(cDate).split("-");
       if (dParts.length === 3) {

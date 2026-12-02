@@ -49,6 +49,21 @@ export function formatEmailIdentifier(identifier: string): string {
   return `${trimmed}${DOMAIN_SUFFIX}`;
 }
 
+// Helper untuk membersihkan seluruh cache/sesi sensitif lintas-user saat logout
+function clearSensitiveClientStorage() {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('active_user');
+    localStorage.removeItem('cached_pn_nomor');
+    localStorage.removeItem('cached_pn_jenis');
+    localStorage.removeItem('quick_links_pins_config');
+    localStorage.removeItem('cached_quick_links');
+    sessionStorage.removeItem('unlocked_quick_links');
+    sessionStorage.removeItem('unlocked_divisions');
+    sessionStorage.removeItem('riksa_ai_messages');
+  } catch {}
+}
+
 export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
   const [activeUser, setActiveUserState] = useState<string | null>(null);
@@ -85,7 +100,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (u) =>
         (u.auth_id && u.auth_id === authUser.id) ||
         (u.email && u.email.toLowerCase() === email) ||
-        (u.username && email.startsWith(u.username.toLowerCase() + '@'))
+        (u.username && email === `${u.username.toLowerCase()}${DOMAIN_SUFFIX}`)
     );
 
     if (found) {
@@ -166,15 +181,17 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let currentUsers = INITIAL_APP_USERS;
         if (isSupabaseConfigured && supabase) {
           try {
+            let timeoutId: ReturnType<typeof setTimeout> | null = null;
             const fetchPromise = Promise.all([
               supabase.from('app_users').select('*'),
               supabase.auth.getSession()
             ]);
-            const timeoutPromise = new Promise<{ timeout: true }>((resolve) =>
-              setTimeout(() => resolve({ timeout: true }), 2500)
-            );
+            const timeoutPromise = new Promise<{ timeout: true }>((resolve) => {
+              timeoutId = setTimeout(() => resolve({ timeout: true }), 2500);
+            });
 
             const result: any = await Promise.race([fetchPromise, timeoutPromise]);
+            if (timeoutId) clearTimeout(timeoutId);
 
             if (result && !result.timeout && Array.isArray(result) && isMounted) {
               const [usersRes, sessionRes] = result;
@@ -185,17 +202,17 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
 
               const existingSession = sessionRes?.data?.session;
+              const sessionError = sessionRes?.error;
               if (existingSession?.user) {
                 setSession(existingSession);
                 applyUserProfile(existingSession.user, currentUsers);
-              } else if (savedUser) {
-                const matched = currentUsers.find((u) => u.username.toLowerCase() === savedUser.toLowerCase());
-                if (matched) {
-                  setActiveUserState(matched.username);
-                  setActiveUserRole(matched.role);
-                  setActiveUserEmail(matched.email || `${matched.username.toLowerCase()}${DOMAIN_SUFFIX}`);
-                  setCurrentUser(matched);
-                }
+              } else if (!sessionError && savedUser) {
+                // Sesi Supabase tidak ada/kedaluwarsa -> bersihkan sesi lokal yang basi agar tidak dapat di-spoof
+                clearSensitiveClientStorage();
+                setActiveUserState(null);
+                setActiveUserRole(null);
+                setActiveUserEmail(null);
+                setCurrentUser(null);
               }
             }
           } catch (e) {
@@ -226,7 +243,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setActiveUserRole(null);
           setActiveUserEmail(null);
           setCurrentUser(null);
-          localStorage.removeItem('active_user');
+          clearSensitiveClientStorage();
         }
       });
       authListener = data;
@@ -240,21 +257,32 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []); // Run strictly once on mount to prevent infinite fetch loop
 
-  // Sign in with email or username + password (with seamless employee fallback)
+  // Sign in with email or username + password (strict Supabase Auth when configured)
   const login = async (identifier: string, password?: string) => {
     setError(null);
-    const cleanEmail = formatEmailIdentifier(identifier);
-    const usernamePart = identifier.split('@')[0].toLowerCase();
+    const trimmedIdentifier = identifier.trim();
+    const cleanEmail = formatEmailIdentifier(trimmedIdentifier);
+    const hasAt = trimmedIdentifier.includes('@');
+    const isInternalDomain = !hasAt || trimmedIdentifier.toLowerCase().endsWith(DOMAIN_SUFFIX);
+    const usernamePart = trimmedIdentifier.split('@')[0].trim().toLowerCase();
+
     const matched = appUsersRef.current.find(
-      (u) => u.username.toLowerCase() === usernamePart || (u.email && u.email.toLowerCase() === cleanEmail)
+      (u) =>
+        (u.email && u.email.toLowerCase() === cleanEmail) ||
+        (isInternalDomain && u.username.toLowerCase() === usernamePart)
     );
 
-    if (!cleanEmail && !matched) {
+    if (!cleanEmail) {
       throw new Error('Username atau email tidak boleh kosong.');
     }
 
-    // 1. Coba Supabase Auth jika password diisi
-    if (isSupabaseConfigured && supabase && password && cleanEmail) {
+    // 1. Verifikasi password resmi via Supabase Auth jika Supabase terkonfigurasi
+    if (isSupabaseConfigured && supabase) {
+      if (!password) {
+        throw new Error('Password wajib diisi untuk masuk.');
+      }
+
+      let networkFailed = false;
       try {
         const { data, error: authError } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
@@ -265,15 +293,42 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSession(data.session);
           applyUserProfile(data.session.user);
           return;
-        } else if (authError) {
-          console.warn('[Supabase Auth Warning]:', authError.message);
         }
-      } catch (e) {
-        console.warn('[Supabase Auth Exception]:', e);
+
+        if (authError) {
+          const msg = authError.message || '';
+          if (/failed to fetch|network|timeout/i.test(msg)) {
+            networkFailed = true;
+          } else if (msg.includes('Email not confirmed')) {
+            throw new Error('Akun belum dikonfirmasi di Supabase Auth. Hubungi IT Admin.');
+          } else {
+            throw new Error('Username/email atau password salah. Silakan periksa kembali.');
+          }
+        }
+      } catch (e: any) {
+        if (/failed to fetch|network|timeout/i.test(e?.message || '')) {
+          networkFailed = true;
+        } else {
+          throw e;
+        }
       }
+
+      // Hanya izinkan offline fallback saat jaringan ke Supabase benar-benar terputus
+      if (networkFailed && matched) {
+        setActiveUserState(matched.username);
+        setActiveUserRole(matched.role);
+        setActiveUserEmail(matched.email || cleanEmail);
+        setCurrentUser(matched);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('active_user', matched.username);
+        }
+        return;
+      }
+
+      throw new Error('Username/email atau password salah. Silakan periksa kembali.');
     }
 
-    // 2. Fallback aman untuk 11 karyawan resmi (mencegah terkunci di laptop)
+    // 2. Mode lokal tanpa Supabase (dev offline)
     if (matched) {
       setActiveUserState(matched.username);
       setActiveUserRole(matched.role);
@@ -285,10 +340,10 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    throw new Error('Akun tidak ditemukan. Pastikan Anda memilih salah satu dari 11 akun terdaftar.');
+    throw new Error(`Akun tidak ditemukan. Pastikan Anda menggunakan salah satu dari ${appUsersRef.current.length} akun terdaftar.`);
   };
 
-  // Sign out
+  // Sign out & bersihkan seluruh cache lintas-user
   const logout = async () => {
     try {
       if (isSupabaseConfigured && supabase) {
@@ -302,9 +357,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setActiveUserRole(null);
       setActiveUserEmail(null);
       setCurrentUser(null);
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('active_user');
-      }
+      clearSensitiveClientStorage();
     }
   };
 

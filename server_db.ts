@@ -151,7 +151,7 @@ export class DatabaseManager {
       this.getUnits(),
       this.getSchedules()
     ]);
-    return { manpower, units, schedules };
+    return { manpower, units, schedules, tasks: [] };
   }
 
   isSupabaseConnected(): boolean {

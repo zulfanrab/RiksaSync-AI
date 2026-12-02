@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Bell, Check, X, BellRing, Inbox, Download, Smartphone, RefreshCw, Send } from 'lucide-react';
+import { Bell, Check, X, BellRing, Inbox, Download, Smartphone, RefreshCw } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { sendPushNotification, formatScheduleNotification } from '../lib/pushNotifier';
+import { toWibDate } from '../lib/dateUtils';
+import { Manpower, Unit } from '../types';
 import { AnimatePresence, motion } from 'motion/react';
 
 export interface AppNotification {
@@ -16,6 +18,8 @@ export interface AppNotification {
 interface NotificationCenterProps {
   isFloating?: boolean;
   className?: string;
+  manpowerList?: Manpower[];
+  units?: Unit[];
 }
 
 // Play the custom audio file placed in the public directory
@@ -34,14 +38,36 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-export default function NotificationCenter({ isFloating = false, className = '' }: NotificationCenterProps) {
+export default function NotificationCenter({
+  isFloating = false,
+  className = '',
+  manpowerList = [],
+  units = []
+}: NotificationCenterProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [permission, setPermission] = useState<NotificationPermission>('default');
 
+  // Keep latest manpower & units in refs so Realtime channel never needs to reconnect
+  const manpowerRef = useRef<Manpower[]>(manpowerList);
+  const unitsRef = useRef<Unit[]>(units);
+  useEffect(() => {
+    manpowerRef.current = manpowerList;
+  }, [manpowerList]);
+  useEffect(() => {
+    unitsRef.current = units;
+  }, [units]);
+
   // PWA Install states
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isAppInstalled, setIsAppInstalled] = useState(false);
+  const [installDismissed, setInstallDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aksara_pwa_install_dismissed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isIOS, setIsIOS] = useState(false);
   const [showIOSTip, setShowIOSTip] = useState(false);
 
@@ -88,19 +114,23 @@ export default function NotificationCenter({ isFloating = false, className = '' 
     return () => window.removeEventListener('appinstalled', handler);
   }, []);
 
-  // Load read status from localStorage (only read flags, not full notifications)
-  const getReadIds = (): Set<string> => {
+  // Load read / dismissed status from localStorage (capped at 200 entries to avoid bloat)
+  const getStoredIdSet = (key: string): Set<string> => {
     try {
-      const saved = localStorage.getItem('aksara_read_ids');
-      return saved ? new Set(JSON.parse(saved)) : new Set();
+      const saved = localStorage.getItem(key);
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? new Set(parsed) : new Set();
     } catch { return new Set(); }
   };
 
-  const saveReadIds = (ids: Set<string>) => {
+  const mergeStoredIdSet = (key: string, additions: string[]) => {
     try {
-      localStorage.setItem('aksara_read_ids', JSON.stringify([...ids]));
+      const merged = Array.from(new Set([...getStoredIdSet(key), ...additions]));
+      localStorage.setItem(key, JSON.stringify(merged.slice(-200)));
     } catch {}
   };
+
+  const getReadIds = () => getStoredIdSet('aksara_read_ids');
 
   // Handle install button click
   const handleInstallClick = async () => {
@@ -118,18 +148,27 @@ export default function NotificationCenter({ isFloating = false, className = '' 
     }
   };
 
+  const handleDismissInstallCard = () => {
+    setInstallDismissed(true);
+    try {
+      localStorage.setItem('aksara_pwa_install_dismissed', 'true');
+    } catch {}
+  };
+
   // Whether to show the install notification card
-  const showInstallCard = !isAppInstalled && (installPrompt !== null || isIOS);
+  const showInstallCard = !isAppInstalled && !installDismissed && (installPrompt !== null || isIOS);
 
   // --- Web Push Subscription Logic ---
   const [isTestingPush, setIsTestingPush] = useState(false);
 
-  const subscribeToWebPush = async (): Promise<{ success: boolean; error?: string }> => {
+  const subscribeToWebPush = async (
+    forceRenew = false
+  ): Promise<{ success: boolean; endpoint?: string; error?: string }> => {
     try {
       if (!('Notification' in window) || !('serviceWorker' in navigator)) {
         return { success: false, error: 'Browser atau mode webview ini tidak mendukung Web Push.' };
       }
-      const vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY;
+      const vapidPublicKey = (import.meta.env.VITE_VAPID_PUBLIC_KEY || '').trim();
       if (!vapidPublicKey) {
         console.warn('[Push] VITE_VAPID_PUBLIC_KEY not set. Web Push not available.');
         return { success: false, error: 'VITE_VAPID_PUBLIC_KEY belum terbaca di aplikasi.' };
@@ -144,22 +183,38 @@ export default function NotificationCenter({ isFloating = false, className = '' 
         return Uint8Array.from([...rawData].map(c => c.charCodeAt(0)));
       };
 
-      // Unsubscribe any stale previous subscription to ensure matching with new VAPID keys
-      const existingSub = await registration.pushManager.getSubscription();
-      if (existingSub) {
-        try {
-          await existingSub.unsubscribe();
-          console.log('[Push] Cleared old subscription to ensure fresh VAPID key sync.');
-        } catch (e) {}
+      const expectedKeyBytes = urlBase64ToUint8Array(vapidPublicKey);
+      let subscription = await registration.pushManager.getSubscription();
+
+      // Reuse existing subscription if VAPID key still matches and forceRenew is false
+      let needsResubscribe = !subscription || forceRenew;
+      if (subscription && !forceRenew && subscription.options?.applicationServerKey) {
+        const existingBytes = new Uint8Array(subscription.options.applicationServerKey);
+        if (
+          existingBytes.length !== expectedKeyBytes.length ||
+          existingBytes.some((b, i) => b !== expectedKeyBytes[i])
+        ) {
+          needsResubscribe = true;
+        }
       }
 
-      // Fresh subscription with the current VAPID key
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-      });
+      if (needsResubscribe) {
+        if (subscription) {
+          try {
+            await subscription.unsubscribe();
+          } catch {}
+        }
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: expectedKeyBytes,
+        });
+      }
 
-      // Register subscription on backend
+      if (!subscription) {
+        return { success: false, error: 'Gagal membuat objek PushSubscription.' };
+      }
+
+      // Register / keep-alive subscription on backend
       const res = await fetch('/api/push-subscribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -169,11 +224,10 @@ export default function NotificationCenter({ isFloating = false, className = '' 
       const resData = await res.json().catch(() => ({}));
       if (!res.ok) {
         console.error('[Push] /api/push-subscribe error:', resData);
-        return { success: false, error: resData.error || `HTTP ${res.status}` };
+        return { success: false, endpoint: subscription.endpoint, error: resData.error || `HTTP ${res.status}` };
       }
 
-      console.log('[Push] Successfully registered subscription on server:', resData);
-      return { success: true };
+      return { success: true, endpoint: subscription.endpoint };
     } catch (err: any) {
       console.warn('[Push] Web Push subscription failed:', err);
       return { success: false, error: err?.message || String(err) };
@@ -186,7 +240,7 @@ export default function NotificationCenter({ isFloating = false, className = '' 
         alert('Browser Anda tidak mendukung Web Push Notification.');
         return;
       }
-      
+
       let p: NotificationPermission = 'default';
       try {
         p = await new Promise<NotificationPermission>((resolve) => {
@@ -202,9 +256,9 @@ export default function NotificationCenter({ isFloating = false, className = '' 
       }
       setPermission(p);
       if (p === 'granted') {
-        const subRes = await subscribeToWebPush();
+        const subRes = await subscribeToWebPush(true);
         if (subRes.success) {
-          alert('✅ HP Anda berhasil didaftarkan ke server! Sekarang banner notifikasi akan meluncur ke HP ini.');
+          alert('✅ Perangkat Anda berhasil disinkronkan ulang ke server! Banner notifikasi siap diterima.');
         } else {
           alert(`⚠️ Izin diberikan, tapi gagal mendaftarkan ke server: ${subRes.error}`);
         }
@@ -220,26 +274,27 @@ export default function NotificationCenter({ isFloating = false, className = '' 
   const handleSendTestPush = async () => {
     setIsTestingPush(true);
     try {
-      // 1. Pastikan token HP ini terdaftar ke server
-      const subResult = await subscribeToWebPush();
+      // 1. Pastikan token perangkat ini terdaftar ke server (reuse jika sudah valid)
+      const subResult = await subscribeToWebPush(false);
       if (!subResult.success) {
         console.warn('[Push Test Subscribe Warn]:', subResult.error);
       }
 
-      // 2. Minta server menembakkan Web Push ke seluruh HP terdaftar
+      // 2. Kirim Web Push tes HANYA ke perangkat ini (tidak mengganggu HP rekan lain & tidak mengotori log)
       const result = await sendPushNotification({
         type: 'TEST',
         title: '🔔 AksaraSync AI (Tes Banner)',
-        body: 'Tes Berhasil! Notifikasi banner HP Anda berfungsi normal dan aktif. 🎉'
+        body: 'Tes Berhasil! Notifikasi banner perangkat ini berfungsi normal dan aktif. 🎉',
+        targetEndpoint: subResult.endpoint
       });
 
       playNotificationSound();
 
       if (result && result.success) {
         if (result.sent === 0) {
-          alert('⚠️ Server memproses, tapi JUMLAH HP TERDAFTAR ADALAH 0 (sent: 0)!\n\nArtinya token HP belum tersimpan di database. Silakan jalankan script SQL GRANT di Supabase SQL Editor.');
+          alert('⚠️ Server memproses, tapi perangkat ini belum terdaftar di database (sent: 0).\n\nCoba klik tombol Sinkronisasi Ulang (ikon refresh) terlebih dahulu.');
         } else {
-          alert(`✅ BERHASIL! Notifikasi banner dikirim server ke ${result.sent} perangkat HP! Cek layar HP Anda sekarang.`);
+          alert(`✅ BERHASIL! Notifikasi tes dikirim khusus ke perangkat ini! Cek banner notifikasi Anda.`);
         }
       } else {
         alert('❌ Gagal mengirim dari server: ' + (result?.error || 'Unknown error'));
@@ -326,9 +381,21 @@ export default function NotificationCenter({ isFloating = false, className = '' 
             priority: dbNotif.priority as 'P1' | 'P2' | 'P3'
           }));
 
-        // Merge DB notifications with any in-app realtime notifications already in state
+        // Merge DB notifications with realtime notifications & deduplicate identical events
         setNotifications(prev => {
-          const realtimeOnly = prev.filter(n => !n.id.startsWith('db_')); // keep realtime notifs
+          const realtimeOnly = prev.filter(rt => {
+            if (rt.id.startsWith('db_')) return false;
+            const rtMs = new Date(rt.timestamp).getTime();
+            const dupInDb = dbNotifications.some(dbN => {
+              const dbMs = new Date(dbN.timestamp).getTime();
+              return (
+                dbN.title === rt.title &&
+                dbN.message === rt.message &&
+                Math.abs(dbMs - rtMs) < 120_000
+              );
+            });
+            return !dupInDb;
+          });
           const merged = [...dbNotifications, ...realtimeOnly];
           merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
           return merged.slice(0, 50);
@@ -355,19 +422,31 @@ export default function NotificationCenter({ isFloating = false, className = '' 
 
           const notifMeta = formatScheduleNotification(
             schedule,
-            eventType === 'UPDATE' ? 'UPDATE' : 'INSERT'
+            eventType === 'UPDATE' ? 'UPDATE' : 'INSERT',
+            manpowerRef.current,
+            unitsRef.current
           );
 
+          const nowIso = new Date().toISOString();
           const notif: AppNotification = {
             id: `notif_${Date.now()}_${schedule.id}`,
             title: notifMeta.title,
             message: notifMeta.body,
-            timestamp: new Date().toISOString(),
+            timestamp: nowIso,
             read: false,
             priority: notifMeta.priority,
           };
 
-          setNotifications(prev => [notif, ...prev]);
+          setNotifications(prev => {
+            const nowMs = Date.now();
+            const isDup = prev.some(existing =>
+              existing.title === notif.title &&
+              existing.message === notif.message &&
+              Math.abs(nowMs - new Date(existing.timestamp).getTime()) < 60_000
+            );
+            if (isDup) return prev;
+            return [notif, ...prev].slice(0, 50);
+          });
 
           // Play custom sound
           playNotificationSound();
@@ -380,39 +459,50 @@ export default function NotificationCenter({ isFloating = false, className = '' 
     };
   }, []);
 
-  const unreadCount = notifications.filter(n => !n.read).length + (showInstallCard ? 1 : 0);
+  const unreadCount = notifications.filter(n => !n.read).length;
 
   const markAllAsRead = () => {
     setNotifications(prev => {
       const updated = prev.map(n => ({ ...n, read: true }));
-      saveReadIds(new Set(updated.map(n => n.id)));
+      mergeStoredIdSet('aksara_read_ids', updated.map(n => n.id));
       return updated;
     });
   };
 
   const markAsRead = (id: string) => {
-    setNotifications(prev => {
-      const updated = prev.map(n => n.id === id ? { ...n, read: true } : n);
-      saveReadIds(new Set(updated.filter(n => n.read).map(n => n.id)));
-      return updated;
-    });
+    mergeStoredIdSet('aksara_read_ids', [id]);
+    setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
   };
-  
+
   const clearAll = () => {
     if (confirm('Hapus seluruh riwayat notifikasi?')) {
-      // Mark all as read in localStorage (we can't delete from DB from client)
-      const readIds = getReadIds();
-      notifications.forEach(n => readIds.add(n.id));
-      saveReadIds(readIds);
-      // Store dismissed IDs so they don't re-appear from DB
-      try { localStorage.setItem('aksara_dismissed_ids', JSON.stringify([...readIds])); } catch {}
+      const currentIds = notifications.map(n => n.id);
+      mergeStoredIdSet('aksara_read_ids', currentIds);
+      mergeStoredIdSet('aksara_dismissed_ids', currentIds);
       setNotifications([]);
     }
   };
 
   const formatTime = (isoString: string) => {
     const d = new Date(isoString);
-    return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+    if (isNaN(d.getTime())) return '-';
+    const timeStr = d.toLocaleTimeString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+    const itemWibDate = toWibDate(d);
+    const todayWib = toWibDate(new Date());
+    if (itemWibDate && todayWib && itemWibDate !== todayWib) {
+      const dateShort = d.toLocaleDateString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        day: '2-digit',
+        month: 'short'
+      });
+      return `${dateShort}, ${timeStr} WIB`;
+    }
+    return `${timeStr} WIB`;
   };
 
   return (
@@ -563,11 +653,20 @@ export default function NotificationCenter({ isFloating = false, className = '' 
                             <div className="h-2 w-2 bg-emerald-500 rounded-full animate-pulse" />
                           </div>
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-1.5 mb-0.5">
-                              <Smartphone className="h-3 w-3 text-emerald-600 shrink-0" />
-                              <p className="text-xs font-bold text-slate-900 truncate">
-                                📲 Install AksaraSync AI
-                              </p>
+                            <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Smartphone className="h-3 w-3 text-emerald-600 shrink-0" />
+                                <p className="text-xs font-bold text-slate-900 truncate">
+                                  📲 Install AksaraSync AI
+                                </p>
+                              </div>
+                              <button
+                                onClick={handleDismissInstallCard}
+                                className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer border-0 bg-transparent shrink-0"
+                                title="Sembunyikan saran install"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
                             </div>
                             <p className="text-[10px] leading-relaxed text-slate-600">
                               {isIOS

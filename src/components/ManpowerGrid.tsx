@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { User, ShieldCheck, Clock, CheckCircle2, AlertTriangle, CalendarDays } from 'lucide-react';
+import { User, ShieldCheck, Clock, CheckCircle2, AlertTriangle, AlertOctagon } from 'lucide-react';
 import { Manpower, Schedule, ManpowerAbsence } from '../types';
 
 interface ManpowerGridProps {
@@ -14,34 +14,50 @@ interface ManpowerGridProps {
   selectedDate: string; // YYYY-MM-DD
 }
 
-export default function ManpowerGrid({ manpowerList, schedules, absences = [], selectedDate }: ManpowerGridProps) {
-  // Check if a person is booked on a specific date
-  const getBookingStatus = (manId: string, dateStr: string): { status: 'Free' | 'Booked'; clientName?: string; isLead?: boolean } => {
-    const activeSchedules = schedules.filter(s => s.status !== 'Cancelled');
-    const matchingSchedule = activeSchedules.find(s => {
-      const isBooked = s.lead_expert_id === manId || s.support_ids.includes(manId);
-      const isOverlapping = dateStr >= s.start_date && dateStr <= s.end_date;
-      return isBooked && isOverlapping;
-    });
+function formatIndoDateShort(dateStr: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  return `${days[dt.getDay()]}, ${d} ${months[m - 1]} ${y}`;
+}
 
-    if (matchingSchedule) {
-      return {
-        status: 'Booked',
-        clientName: matchingSchedule.client_name,
-        isLead: matchingSchedule.lead_expert_id === manId
-      };
-    }
-    return { status: 'Free' };
+export default function ManpowerGrid({ manpowerList, schedules, absences = [], selectedDate }: ManpowerGridProps) {
+  // Check ALL active bookings for a person on a specific date (detects double-booking!)
+  const getBookings = (manId: string, dateStr: string): { clientName: string; isLead: boolean }[] => {
+    const activeSchedules = schedules.filter(s => s.status !== 'Cancelled');
+    return activeSchedules
+      .filter(s => {
+        const isBooked = s.lead_expert_id === manId || (s.support_ids || []).includes(manId);
+        const endDate = s.end_date || s.start_date;
+        const isOverlapping = Boolean(s.start_date) && dateStr >= s.start_date && dateStr <= endDate;
+        return isBooked && isOverlapping;
+      })
+      .map(s => ({
+        clientName: s.client_name,
+        isLead: s.lead_expert_id === manId
+      }));
   };
 
+  // Sembunyikan personel nonaktif kecuali mereka sedang terplot/absen pada tanggal ini
+  const visibleManpower = manpowerList.filter((person) => {
+    if (person.status_aktif !== false) return true;
+    const hasBooking = getBookings(person.id, selectedDate).length > 0;
+    const hasAbsence = absences.some(a => a.manpower_id === person.id && a.date === selectedDate);
+    return hasBooking || hasAbsence;
+  });
+
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
-      <div className="flex items-center justify-between mb-4">
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-4">
         <div>
           <h3 className="font-bold text-slate-800 text-sm tracking-tight">Status Manpower & Direktori SKP</h3>
-          <p className="text-xs text-slate-500">Status penugasan tim pada tanggal <span className="text-emerald-600 font-mono font-semibold">{selectedDate}</span></p>
+          <p className="text-xs text-slate-500">
+            Status penugasan tim pada <span className="text-emerald-600 font-semibold">{formatIndoDateShort(selectedDate)}</span>
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2 text-[10px]">
+        <div className="flex flex-wrap gap-1.5 sm:gap-2 text-[10px]">
           <span className="flex items-center gap-1.5 bg-rose-50 text-rose-600 px-2.5 py-1 rounded-full border border-rose-100 font-medium">
             <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" /> Absen/Izin
           </span>
@@ -55,53 +71,70 @@ export default function ManpowerGrid({ manpowerList, schedules, absences = [], s
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[360px] overflow-y-auto pr-1">
-        {manpowerList.map((person) => {
-          const booking = getBookingStatus(person.id, selectedDate);
-          const isBooked = booking.status === 'Booked';
+        {visibleManpower.map((person) => {
+          const bookings = getBookings(person.id, selectedDate);
+          const isBooked = bookings.length > 0;
+          const isDoubleBooked = bookings.length > 1;
           
           const dayAbsence = absences.find(a => a.manpower_id === person.id && a.date === selectedDate);
           const isAbsent = !!dayAbsence;
+          const hasAbsentConflict = isAbsent && isBooked;
+          const isExternal = person.kategori_tim === 'Eksternal' || person.status === 'external';
+          const isInactive = person.status_aktif === false;
 
           return (
             <div
               key={person.id}
               className={`p-3 rounded-xl border transition-all ${
-                isAbsent
-                  ? 'bg-rose-50/10 border-rose-100 opacity-80 hover:opacity-100'
+                hasAbsentConflict
+                  ? 'bg-rose-50/70 border-rose-400 ring-1 ring-rose-300'
+                  : isAbsent
+                  ? 'bg-rose-50/15 border-rose-200 opacity-90 hover:opacity-100'
+                  : isDoubleBooked
+                  ? 'bg-orange-50/60 border-orange-300 ring-1 ring-orange-200'
                   : isBooked
                   ? 'bg-amber-50/30 border-amber-200 hover:border-amber-300'
                   : 'bg-slate-50/50 border-slate-200 hover:bg-slate-50/80 hover:border-slate-300'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className={`p-1.5 rounded-lg border ${
-                    isAbsent
-                      ? 'bg-rose-100/40 border-rose-200 text-rose-700'
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className={`p-1.5 rounded-lg border shrink-0 ${
+                    hasAbsentConflict || isAbsent
+                      ? 'bg-rose-100/60 border-rose-200 text-rose-700'
                       : isBooked 
                       ? 'bg-amber-100/40 border-amber-200 text-amber-700' 
                       : 'bg-emerald-100/40 border-emerald-200 text-emerald-700'
                   }`}>
                     <User className="h-4 w-4" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-slate-800 text-xs">{person.name}</span>
-                      <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded uppercase border ${
-                        person.status === 'internal' 
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-slate-800 text-xs truncate">{person.name}</span>
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase border ${
+                        !isExternal
                           ? 'bg-emerald-50 text-emerald-600 border-emerald-100' 
                           : 'bg-purple-50 text-purple-600 border-purple-100'
                       }`}>
-                        {person.status}
+                        {isExternal ? 'Eksternal' : 'Internal'}
                       </span>
+                      {isInactive && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded uppercase border bg-slate-200 text-slate-600 border-slate-300">
+                          Nonaktif
+                        </span>
+                      )}
                     </div>
-                    <span className="text-[10px] text-slate-500 block mt-0.5 font-medium">{person.role}</span>
+                    <span className="text-[10px] text-slate-500 block mt-0.5 font-medium truncate">{person.role}</span>
                   </div>
                 </div>
 
                 {/* Booking status badge */}
-                <div className="text-right">
-                  {isAbsent && dayAbsence ? (
+                <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                  {hasAbsentConflict ? (
+                    <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded border text-white bg-rose-600 border-rose-700 animate-pulse">
+                      <AlertOctagon className="h-2.5 w-2.5" /> KONFLIK!
+                    </span>
+                  ) : isAbsent && dayAbsence ? (
                     <span className={`inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded border ${
                       dayAbsence.absence_type === 'Sakit'
                         ? 'text-rose-700 bg-rose-50 border-rose-200'
@@ -111,6 +144,10 @@ export default function ManpowerGrid({ manpowerList, schedules, absences = [], s
                     }`}>
                       <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse shrink-0" />
                       {dayAbsence.absence_type}
+                    </span>
+                  ) : isDoubleBooked ? (
+                    <span className="inline-flex items-center gap-1 text-[9px] font-black text-orange-800 bg-orange-100 px-2 py-0.5 rounded border border-orange-300">
+                      <AlertTriangle className="h-2.5 w-2.5" /> {bookings.length} Jadwal
                     </span>
                   ) : isBooked ? (
                     <span className="inline-flex items-center gap-1 text-[9px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
@@ -143,8 +180,20 @@ export default function ManpowerGrid({ manpowerList, schedules, absences = [], s
                 )}
               </div>
 
-              {/* Leave detail if absent / Assignment detail if booked */}
-              {isAbsent && dayAbsence ? (
+              {/* CRITICAL CONFLICT: Absent + Booked on same date */}
+              {hasAbsentConflict && dayAbsence && (
+                <div className="mt-2 text-[10px] px-2.5 py-2 rounded-lg border bg-rose-100 text-rose-900 border-rose-300 flex items-start gap-1.5 font-semibold">
+                  <AlertOctagon className="h-3.5 w-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-black">PERHATIAN KONFLIK:</strong> Tercatat <strong>{dayAbsence.absence_type}</strong>
+                    {dayAbsence.reason ? ` ("${dayAbsence.reason}")` : ''}, namun masih terplot di:{' '}
+                    {bookings.map(b => `${b.isLead ? 'Lead' : 'Support'} "${b.clientName}"`).join(', ')}. Segera ganti personel!
+                  </span>
+                </div>
+              )}
+
+              {/* Leave detail if absent (without booking conflict) */}
+              {!hasAbsentConflict && isAbsent && dayAbsence && (
                 <div className={`mt-2 text-[10px] px-2.5 py-1.5 rounded-lg border flex items-start gap-1.5 font-medium ${
                   dayAbsence.absence_type === 'Sakit'
                     ? 'bg-rose-50/50 text-rose-800 border-rose-100'
@@ -158,14 +207,29 @@ export default function ManpowerGrid({ manpowerList, schedules, absences = [], s
                     {dayAbsence.reason ? ` - "${dayAbsence.reason}"` : ''}
                   </span>
                 </div>
-              ) : isBooked ? (
-                <div className="mt-2 text-[10px] bg-amber-50 text-amber-800 px-2.5 py-1.5 rounded-lg border border-amber-200 flex items-start gap-1.5 font-medium">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
-                  <span className="truncate">
-                    {booking.isLead ? 'Lead Expert' : 'Support'} di <strong className="text-amber-900 font-bold">"{booking.clientName}"</strong>
-                  </span>
+              )}
+
+              {/* Assignment details (supports single or double-booked multiple schedules) */}
+              {!hasAbsentConflict && isBooked && (
+                <div className="mt-2 space-y-1">
+                  {bookings.map((b, bIdx) => (
+                    <div
+                      key={bIdx}
+                      className={`text-[10px] px-2.5 py-1.5 rounded-lg border flex items-start gap-1.5 font-medium ${
+                        isDoubleBooked
+                          ? 'bg-orange-50 text-orange-900 border-orange-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      <AlertTriangle className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${isDoubleBooked ? 'text-orange-500' : 'text-amber-500'}`} />
+                      <span className="truncate">
+                        {isDoubleBooked ? `[Dobel #${bIdx + 1}] ` : ''}
+                        {b.isLead ? 'Lead Expert' : 'Support'} di <strong className="font-bold">"{b.clientName}"</strong>
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ) : null}
+              )}
             </div>
           );
         })}

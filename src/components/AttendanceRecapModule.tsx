@@ -112,16 +112,16 @@ export interface ManualAttendanceNote {
   created_at: string;
 }
 
-// Helper hitung hari kerja (Senin - Jumat) dalam bulan terpilih
+// Helper hitung hari kerja (Senin - Sabtu, operasional kantor) dalam bulan terpilih
 function getWorkingDaysInMonth(year: number, month: number): number {
   let count = 0;
   const d = new Date(year, month, 1);
   while (d.getMonth() === month) {
     const dow = d.getDay();
-    if (dow !== 0 && dow !== 6) count++;
+    if (dow !== 0) count++; // Senin–Sabtu hari kerja; Minggu libur
     d.setDate(d.getDate() + 1);
   }
-  return count || 22;
+  return count || 26;
 }
 
 const BULAN_INDO = [
@@ -178,24 +178,39 @@ export default function AttendanceRecapModule({
 }: AttendanceRecapModuleProps) {
   const { activeUser, currentUser, activeUserEmail } = useUser();
 
-  // Akses admin rekap (Zulfan, Marsya, Aulia, atau IT/Admin role)
+  // Akses admin rekap (Zulfan, Marsya, Aulia, atau IT/Admin/Owner/Director)
   const hasAccess = useMemo(() => {
     const email = (activeUserEmail || currentUser?.email || '').toLowerCase();
     const uname = (activeUser || currentUser?.username || '').toLowerCase();
     const role = (currentUser?.role || '').toLowerCase();
+    const division = (currentUser?.division || '').toLowerCase();
     return (
       ALLOWED_ATTENDANCE_ADMINS.includes(uname) ||
+      isAllowedAttendanceAdmin(uname) ||
+      isAllowedAttendanceAdmin(email) ||
       email === 'zulfan@aksarariksapjk3.com' ||
       email === 'marsya@aksarariksapjk3.com' ||
       email === 'aulia@aksarariksapjk3.com' ||
-      role.includes('it') ||
-      role.includes('admin')
+      /\bit\b/i.test(role) ||
+      division === 'it' ||
+      role.includes('admin') ||
+      role.includes('owner') ||
+      role.includes('direktur') ||
+      role.includes('director')
     );
   }, [activeUser, currentUser, activeUserEmail]);
 
-  // State: Filter Bulan & Tahun
-  const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth());
+  // State: Filter Bulan & Tahun (berbasis WIB)
+  const initialWibParts = useMemo(() => {
+    const wibToday = toWibDate(new Date());
+    const [y, m] = wibToday.split('-').map(Number);
+    return {
+      year: !isNaN(y) ? y : new Date().getFullYear(),
+      month: !isNaN(m) ? m - 1 : new Date().getMonth()
+    };
+  }, []);
+  const [selectedYear, setSelectedYear] = useState(() => initialWibParts.year);
+  const [selectedMonth, setSelectedMonth] = useState(() => initialWibParts.month);
   const [allRecords, setAllRecords] = useState<AttendanceRecord[]>([]);
   const [allAbsences, setAllAbsences] = useState<ManpowerAbsence[]>(absences);
   const [manualNotes, setManualNotes] = useState<ManualAttendanceNote[]>([]);
@@ -381,14 +396,18 @@ export default function AttendanceRecapModule({
     monthRecords.forEach(rec => {
       let email = (rec.employee_email || '').trim().toLowerCase();
 
-      // Normalisasi jika email kosong tapi nama cocok dengan master
+      // Normalisasi jika email kosong tapi nama cocok dengan master (hindari tabrakan "Aulia" di dalam "Marsya Aulia Rohman")
       if (!email && rec.employee_name) {
-        const lowerName = rec.employee_name.toLowerCase();
-        const found = dynamicRoster.find(e =>
-          e.fullName.toLowerCase() === lowerName ||
-          e.username.toLowerCase() === lowerName ||
-          lowerName.includes(e.username.toLowerCase())
-        );
+        const lowerName = rec.employee_name.trim().toLowerCase();
+        const found = dynamicRoster.find(e => {
+          const full = e.fullName.toLowerCase();
+          const uname = e.username.toLowerCase();
+          return (
+            full === lowerName ||
+            uname === lowerName ||
+            lowerName.startsWith(uname + ' ')
+          );
+        });
         if (found) email = found.email.toLowerCase();
       }
       if (!email || !recapMap[email]) return;
@@ -675,7 +694,7 @@ export default function AttendanceRecapModule({
 
       // ── 8 KOLOM UTAMA BERSIH ──
       const headers = [
-        ['NO', 'NAMA KARYAWAN & DIVISI', 'KEHADIRAN\n(MSK / PLG)', 'TERLAMBAT', 'LOKASI\n(KTR / SITE)', 'DURASI KERJA', '% HADIR', 'STATUS / CATATAN']
+        ['NO', 'NAMA KARYAWAN & DIVISI', 'KEHADIRAN\n(MSK / PLG)', 'TERLAMBAT', 'LOKASI\n(KTR / SITE / WFH)', 'DURASI KERJA', '% HADIR', 'STATUS / CATATAN']
       ];
 
       const rows = recapData.map((emp, idx) => {
@@ -690,7 +709,7 @@ export default function AttendanceRecapModule({
           cleanName,
           `${emp.masuk} / ${emp.pulang}`,
           lateStr,
-          `${emp.kantor} / ${emp.onSite}`,
+          `${emp.kantor} / ${emp.onSite} / ${emp.wfh}`,
           durStr,
           pctStr,
           noteStr
@@ -702,10 +721,10 @@ export default function AttendanceRecapModule({
         'TOTAL KESELURUHAN',
         `${totals.masuk} / ${totals.pulang}`,
         `${totals.late}x`,
-        `${totals.kantor} / ${totals.onSite}`,
+        `${totals.kantor} / ${totals.onSite} / ${totals.wfh}`,
         totals.totalWorkingDuration,
         `${(totals.avgPercent * 100).toFixed(1)}%`,
-        '-'
+        `S:${totals.sakit} C:${totals.cuti} I:${totals.izin}`
       ];
 
       autoTable(doc, {
@@ -737,32 +756,38 @@ export default function AttendanceRecapModule({
         },
         columnStyles: {
           0: { cellWidth: 12, halign: 'center' },
-          1: { cellWidth: 70, halign: 'left', fontStyle: 'bold' },
-          2: { cellWidth: 28, halign: 'center' },
-          3: { cellWidth: 24, halign: 'center' },
-          4: { cellWidth: 28, halign: 'center' },
+          1: { cellWidth: 68, halign: 'left', fontStyle: 'bold' },
+          2: { cellWidth: 26, halign: 'center' },
+          3: { cellWidth: 22, halign: 'center' },
+          4: { cellWidth: 34, halign: 'center' },
           5: { cellWidth: 30, halign: 'center', fontStyle: 'bold' },
           6: { cellWidth: 25, halign: 'center', fontStyle: 'bold' },
           7: { cellWidth: 52, halign: 'left' }
         },
         alternateRowStyles: {
           fillColor: [250, 250, 250]
-        },
-        didDrawPage: (data) => {
-          const totalPages = (doc.internal as any).getNumberOfPages?.() || (doc as any).getNumberOfPages?.() || 1;
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.5);
-          doc.setTextColor(148, 163, 184);
-
-          const footerLeft = `Halaman ${data.pageNumber} dari ${totalPages} • Dokumen Resmi Internal PT Aksara Riksa Perdana`;
-          doc.text(footerLeft, 14, 201);
-
-          const today = new Date();
-          const todayStr = `${today.getDate()} ${BULAN_INDO[today.getMonth()]} ${today.getFullYear()} ${String(today.getHours()).padStart(2, '0')}:${String(today.getMinutes()).padStart(2, '0')} WIB`;
-          const footerRight = `Diekspor oleh ${activeUser || 'Admin'} pada: ${todayStr}`;
-          doc.text(footerRight, 283 - doc.getTextWidth(footerRight), 201);
         }
       });
+
+      // Post-render footer agar "Halaman X dari Y" selalu akurat untuk semua halaman
+      const totalPages = (doc as any).getNumberOfPages ? (doc as any).getNumberOfPages() : 1;
+      const nowWibDate = toWibDate(new Date());
+      const nowWibParts = getWibTimeParts(new Date());
+      const [ny, nm, nd] = nowWibDate.split('-').map(Number);
+      const exportStamp = `${nd} ${BULAN_INDO[(nm || 1) - 1]} ${ny} ${nowWibParts.timeStr} WIB`;
+
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+
+        const footerLeft = `Halaman ${p} dari ${totalPages} • Dokumen Resmi Internal PT Aksara Riksa Perdana`;
+        doc.text(footerLeft, 14, 201);
+
+        const footerRight = `Diekspor oleh ${activeUser || 'Admin'} pada: ${exportStamp}`;
+        doc.text(footerRight, 283 - doc.getTextWidth(footerRight), 201);
+      }
 
       const safePeriodName = periodTitle.replace(/\s+/g, '_');
       doc.save(`Rekap_Presensi_Tim_${safePeriodName}.pdf`);
@@ -813,26 +838,35 @@ export default function AttendanceRecapModule({
       doc.setLineWidth(0.5);
       doc.line(14, 23, 196, 23);
 
-      // Profil Karyawan Box
+      // Profil Karyawan Box (2 kolom rapi tanpa tumpang tindih)
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(14, 26, 182, 17, 1.5, 1.5, 'FD');
+      doc.roundedRect(14, 26, 182, 22, 1.5, 1.5, 'FD');
 
+      // Kolom Kiri (maxWidth 105mm)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
       doc.setTextColor(15, 23, 42);
-      doc.text(`Nama: ${emp.fullName}`, 18, 32);
+      doc.text(`Nama: ${emp.fullName}`, 18, 32, { maxWidth: 105 });
       doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
       doc.setTextColor(71, 85, 105);
-      doc.text(`Jabatan: ${emp.role}  |  Divisi: ${emp.division}  |  Email: ${emp.email}`, 18, 38);
+      doc.text(`Jabatan: ${emp.role} (${emp.division})`, 18, 38, { maxWidth: 105 });
+      doc.text(`Email: ${emp.email}`, 18, 43.5, { maxWidth: 105 });
 
+      // Kolom Kanan (rata kiri mulai x=128)
       doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
       doc.setTextColor(41, 151, 117);
-      doc.text(`Hadir: ${emp.masuk} hr (${(emp.percentHadir * 100).toFixed(1)}%)`, 130, 32);
+      doc.text(`Hadir: ${emp.masuk} hr (${(emp.percentHadir * 100).toFixed(1)}%)`, 128, 32);
       doc.setTextColor(220, 38, 38);
-      doc.text(`Telat: ${emp.lateCount}x`, 130, 38);
+      doc.text(`Telat: ${emp.lateCount}x`, 128, 38);
       doc.setTextColor(2, 132, 199);
-      doc.text(`Durasi: ${formatDurationHours(emp.totalWorkingMs)}`, 158, 38);
+      doc.text(`Durasi: ${formatDurationHours(emp.totalWorkingMs)}`, 156, 38);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Lokasi: Ktr ${emp.kantor} • Site ${emp.onSite} • WFH ${emp.wfh}`, 128, 43.5);
 
       // Log Harian
       const sortedDaily = (Object.values(emp.dailyDetails) as EmployeeDailyDetail[])
@@ -842,14 +876,15 @@ export default function AttendanceRecapModule({
       const dailyRows = sortedDaily.map((d, i) => {
         const dObj = safeParseDate(d.date);
         const dayLabel = dObj
-          ? dObj.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })
+          ? dObj.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' })
           : d.date;
 
         const msk = d.masukTime ? safeFormatTime(d.masukTime) : '-';
         const plg = d.pulangTime ? safeFormatTime(d.pulangTime) : (d.masukTime ? '(Belum absen)' : '-');
         const dur = d.durationMs > 0 ? formatDurationHours(d.durationMs) : '0j 0m';
 
-        let statusText = d.isLate ? `Terlambat ${d.lateMinutes} mnt` : (d.masukTime ? 'Tepat Waktu' : '-');
+        const locTag = d.workLocationType ? `[${d.workLocationType}] ` : '';
+        let statusText = d.isLate ? `${locTag}Terlambat ${d.lateMinutes} mnt` : (d.masukTime ? `${locTag}Tepat Waktu` : (d.pulangTime ? `${locTag}Pulang tercatat` : '-'));
         if (d.absenceType) statusText = `${d.absenceType}: ${d.absenceReason || '-'}`;
         if (d.notes && d.notes.length > 0) {
           const notesStr = d.notes.map(n => `[${n.source}] ${n.note}`).join('; ');
@@ -860,7 +895,7 @@ export default function AttendanceRecapModule({
       });
 
       autoTable(doc, {
-        startY: 46,
+        startY: 52,
         head: dailyHeaders,
         body: dailyRows,
         theme: 'grid',
@@ -886,22 +921,27 @@ export default function AttendanceRecapModule({
         },
         alternateRowStyles: {
           fillColor: [250, 250, 250]
-        },
-        didDrawPage: (data) => {
-          const totalPages = (doc.internal as any).getNumberOfPages?.() || (doc as any).getNumberOfPages?.() || 1;
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.5);
-          doc.setTextColor(148, 163, 184);
-
-          const footerLeft = `Halaman ${data.pageNumber} dari ${totalPages} • PT Aksara Riksa Perdana`;
-          doc.text(footerLeft, 14, 285);
-
-          const today = new Date();
-          const todayStr = `${today.getDate()} ${BULAN_INDO[today.getMonth()]} ${today.getFullYear()} ${String(today.getHours()).padStart(2, '0')}:${String(today.getMinutes()).padStart(2, '0')} WIB`;
-          const footerRight = `Dicetak oleh ${activeUser || 'Admin'} pada: ${todayStr}`;
-          doc.text(footerRight, 196 - doc.getTextWidth(footerRight), 285);
         }
       });
+
+      const totalPages = (doc as any).getNumberOfPages ? (doc as any).getNumberOfPages() : 1;
+      const nowWibDate = toWibDate(new Date());
+      const nowWibParts = getWibTimeParts(new Date());
+      const [ny, nm, nd] = nowWibDate.split('-').map(Number);
+      const exportStamp = `${nd} ${BULAN_INDO[(nm || 1) - 1]} ${ny} ${nowWibParts.timeStr} WIB`;
+
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(148, 163, 184);
+
+        const footerLeft = `Halaman ${p} dari ${totalPages} • PT Aksara Riksa Perdana`;
+        doc.text(footerLeft, 14, 285);
+
+        const footerRight = `Dicetak oleh ${activeUser || 'Admin'} pada: ${exportStamp}`;
+        doc.text(footerRight, 196 - doc.getTextWidth(footerRight), 285);
+      }
 
       doc.save(`Presensi_${emp.fullName.replace(/\s+/g, '_')}_${periodTitle.replace(/\s+/g, '_')}.pdf`);
     } catch (err: any) {
@@ -1086,8 +1126,12 @@ export default function AttendanceRecapModule({
             {/* Tombol Input Keterangan Manual */}
             <button
               onClick={() => {
+                const todayWib = toWibDate(new Date());
+                const defaultDate = todayWib.startsWith(monthStr) ? todayWib : `${monthStr}-01`;
                 setNoteFormEmail(dynamicRoster[0]?.email || 'angga@aksarariksapjk3.com');
-                setNoteFormDate(toWibDate(new Date().toISOString()));
+                setNoteFormDate(defaultDate);
+                setNoteFormSource('WhatsApp');
+                setNoteFormCategory('Dispensasi Keterlambatan');
                 setNoteFormText('');
                 setIsNoteModalOpen(true);
               }}
@@ -1162,8 +1206,8 @@ export default function AttendanceRecapModule({
             </div>
             <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Sebaran Lokasi</span>
           </div>
-          <p className="text-lg font-black font-mono text-slate-800">
-            {totals.kantor} <span className="text-xs font-normal text-slate-400">Ktr</span> / {totals.onSite} <span className="text-xs font-normal text-slate-400">Site</span>
+          <p className="text-base sm:text-lg font-black font-mono text-slate-800">
+            {totals.kantor} <span className="text-[11px] font-normal text-slate-400">Ktr</span> / {totals.onSite} <span className="text-[11px] font-normal text-slate-400">Site</span> / {totals.wfh} <span className="text-[11px] font-normal text-slate-400">WFH</span>
           </p>
           <p className="text-[10px] text-slate-400 mt-0.5">Rata-rata kehadiran: {(totals.avgPercent * 100).toFixed(1)}%</p>
         </div>
@@ -1197,7 +1241,7 @@ export default function AttendanceRecapModule({
                   <th className="px-4 py-3 text-left font-bold min-w-[200px]">NAMA KARYAWAN & DIVISI</th>
                   <th className="px-3 py-3 text-center font-bold min-w-[120px]">KEHADIRAN (MSK / PLG)</th>
                   <th className="px-3 py-3 text-center font-bold w-24 text-rose-300">TERLAMBAT</th>
-                  <th className="px-3 py-3 text-center font-bold min-w-[120px]">LOKASI (KTR / SITE)</th>
+                  <th className="px-3 py-3 text-center font-bold min-w-[140px]">LOKASI (KTR / SITE / WFH)</th>
                   <th className="px-3 py-3 text-center font-bold min-w-[120px] text-sky-300">TOTAL DURASI</th>
                   <th className="px-3 py-3 text-center font-bold w-20">% HADIR</th>
                   <th className="px-4 py-3 text-left font-bold min-w-[160px]">STATUS / CATATAN</th>
@@ -1247,11 +1291,13 @@ export default function AttendanceRecapModule({
                         )}
                       </td>
 
-                      {/* Lokasi Kantor / Site */}
+                      {/* Lokasi Kantor / Site / WFH */}
                       <td className="px-3 py-3 text-center font-mono text-slate-700">
                         <span>{emp.kantor}</span>
                         <span className="text-slate-400 mx-1">/</span>
                         <span>{emp.onSite}</span>
+                        <span className="text-slate-400 mx-1">/</span>
+                        <span className="text-sky-700">{emp.wfh}</span>
                       </td>
 
                       {/* Total Durasi Jam Kerja */}
@@ -1309,7 +1355,7 @@ export default function AttendanceRecapModule({
                   </td>
                   <td className="px-3 py-3 text-center font-mono text-rose-600">{totals.late}x</td>
                   <td className="px-3 py-3 text-center font-mono text-slate-800">
-                    {totals.kantor} / {totals.onSite}
+                    {totals.kantor} / {totals.onSite} / {totals.wfh}
                   </td>
                   <td className="px-3 py-3 text-center font-mono font-bold text-sky-800">{totals.totalWorkingDuration}</td>
                   <td className="px-3 py-3 text-center font-mono font-black text-emerald-700">
@@ -1350,7 +1396,7 @@ export default function AttendanceRecapModule({
             </div>
 
             {/* Quick KPI Karyawan Ini */}
-            <div className="grid grid-cols-4 gap-2 text-center text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
               <div className="bg-emerald-50 border border-emerald-200 p-2.5 rounded-xl">
                 <span className="text-[10px] text-emerald-700 font-bold block">HADIR</span>
                 <span className="text-lg font-black font-mono text-emerald-900">{selectedEmpData.masuk} hr</span>
@@ -1386,7 +1432,7 @@ export default function AttendanceRecapModule({
                     .map((day) => {
                       const dObj = safeParseDate(day.date);
                       const dayLabel = dObj
-                        ? dObj.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })
+                        ? dObj.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' })
                         : day.date;
 
                       return (
@@ -1400,8 +1446,21 @@ export default function AttendanceRecapModule({
                               : 'bg-slate-50 border-slate-200'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-slate-800">{dayLabel}</span>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-slate-800">{dayLabel}</span>
+                              {day.workLocationType && (
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                  day.workLocationType === 'WFH'
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : day.workLocationType === 'On Site'
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}>
+                                  {day.workLocationType}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1.5">
                               {day.isLate ? (
                                 <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold text-[10px] border border-rose-200">
@@ -1422,10 +1481,14 @@ export default function AttendanceRecapModule({
                           </div>
 
                           {/* Jam Masuk -> Pulang & Durasi */}
-                          {day.masukTime && (
-                            <div className="flex items-center justify-between text-[11px] text-slate-600 bg-white/90 p-2 rounded-xl border border-slate-100">
+                          {(day.masukTime || day.pulangTime) && (
+                            <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-600 bg-white/90 p-2 rounded-xl border border-slate-100">
                               <div>
-                                <span>Masuk: <strong>{safeFormatTime(day.masukTime)}</strong></span>
+                                {day.masukTime ? (
+                                  <span>Masuk: <strong>{safeFormatTime(day.masukTime)}</strong></span>
+                                ) : (
+                                  <span className="text-amber-600 font-semibold">Masuk: (Tidak tercatat)</span>
+                                )}
                                 {day.pulangTime ? (
                                   <span> → Pulang: <strong>{safeFormatTime(day.pulangTime)}</strong></span>
                                 ) : (
@@ -1476,8 +1539,12 @@ export default function AttendanceRecapModule({
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => {
+                    const todayWib = toWibDate(new Date());
+                    const defaultDate = todayWib.startsWith(monthStr) ? todayWib : `${monthStr}-01`;
                     setNoteFormEmail(selectedEmpData.email);
-                    setNoteFormDate(toWibDate(new Date().toISOString()));
+                    setNoteFormDate(defaultDate);
+                    setNoteFormSource('WhatsApp');
+                    setNoteFormCategory('Dispensasi Keterlambatan');
                     setNoteFormText('');
                     setIsNoteModalOpen(true);
                   }}

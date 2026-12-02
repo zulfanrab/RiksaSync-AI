@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import TaskCalendarView from './TaskCalendarView';
+import { toWibDate } from '../lib/dateUtils';
 
 interface TaskBoardProps {
   tasks: TeamTask[];
@@ -46,16 +47,17 @@ export function formatCreatedInfo(createdDateStr?: string, createdBy?: string | 
   if (!createdDateStr) return createdBy ? `Oleh ${createdBy}` : 'Oleh Sistem';
   try {
     const d = new Date(createdDateStr);
-    const dayName = d.toLocaleDateString('id-ID', { weekday: 'long' });
-    const dateFormatted = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-    const timeFormatted = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    if (isNaN(d.getTime())) return createdBy ? `Oleh: ${createdBy}` : 'Sistem';
+    const dayName = d.toLocaleDateString('id-ID', { weekday: 'long', timeZone: 'Asia/Jakarta' });
+    const dateFormatted = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
+    const timeFormatted = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Jakarta' }).replace(/\./g, ':');
     return `Diposting: ${dayName}, ${dateFormatted} • ${timeFormatted} WIB${createdBy ? ` oleh ${createdBy}` : ''}`;
   } catch (e) {
     return createdBy ? `Oleh: ${createdBy}` : 'Sistem';
   }
 }
 
-export function getDeadlineCountdown(dueDate: string, dueTime?: string | null, status?: string) {
+export function getDeadlineCountdown(dueDate?: string | null, dueTime?: string | null, status?: string) {
   if (status === 'Done') {
     return {
       text: 'Selesai',
@@ -75,20 +77,31 @@ export function getDeadlineCountdown(dueDate: string, dueTime?: string | null, s
     };
   }
 
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}/.test(dueDate)) {
+    return {
+      text: 'Tanpa Tenggat',
+      type: 'normal',
+      badgeClass: 'bg-slate-100 text-slate-600 border-slate-200 font-medium',
+      timeClass: 'text-slate-600 bg-slate-100/80 border-slate-200',
+      icon: 'calendar'
+    };
+  }
+
   const now = new Date();
-  const [year, month, day] = dueDate.split('-').map(Number);
+  const [year, month, day] = dueDate.slice(0, 10).split('-').map(Number);
   let hours = 23, minutes = 59;
   if (dueTime) {
     const [h, m] = dueTime.split(':').map(Number);
     if (!isNaN(h)) hours = h;
     if (!isNaN(m)) minutes = m;
   }
-  const target = new Date(year, month - 1, day, hours, minutes, 0);
+  const target = new Date(year, month - 1, day, hours, minutes, 59);
   const diffMs = target.getTime() - now.getTime();
 
   if (diffMs < 0) {
-    // Overdue / Terlewat
-    const diffHours = Math.abs(Math.floor(diffMs / (1000 * 60 * 60)));
+    // Overdue / Terlewat — hitung dari nilai absolut agar -1 menit tidak jadi "Terlewat 1 jam!"
+    const absMs = Math.abs(diffMs);
+    const diffHours = Math.floor(absMs / (1000 * 60 * 60));
     const diffDays = Math.floor(diffHours / 24);
     const text = diffDays >= 1 ? `Terlewat ${diffDays} hari!` : diffHours >= 1 ? `Terlewat ${diffHours} jam!` : `Baru saja terlewat!`;
     return {
@@ -315,15 +328,39 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('All');
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
-  
-  // Tasks requiring attention (Overdue or Urgent)
-  const alertTasks = useMemo(() => {
+  const updatingTaskIdsRef = useRef<Set<string>>(new Set());
+
+  const getTaskAssigneeIds = (task: TeamTask): string[] => {
+    if (task.assignee_ids && task.assignee_ids.length > 0) return task.assignee_ids;
+    return task.assignee_id ? [task.assignee_id] : [];
+  };
+
+  // Filter privacy FIRST so alertTasks & category counts never leak Private tasks
+  const privacyFilteredTasks = useMemo(() => {
+    const lowerUser = (activeUser || '').trim().toLowerCase();
     return tasks.filter(t => {
+      if (t.visibility === 'Private') {
+        const ids = getTaskAssigneeIds(t);
+        const isAssigned = ids.some(id => {
+          const m = manpowerList.find(mp => mp.id === id);
+          return (m?.name || '').trim().toLowerCase() === lowerUser;
+        });
+        const isCreator = (t.created_by || '').trim().toLowerCase() === lowerUser;
+        const isZulfan = lowerUser === 'zulfan';
+        if (!isAssigned && !isCreator && !isZulfan) return false;
+      }
+      return true;
+    });
+  }, [tasks, activeUser, manpowerList]);
+
+  // Tasks requiring attention (Overdue or Urgent — strictly from privacy-filtered tasks!)
+  const alertTasks = useMemo(() => {
+    return privacyFilteredTasks.filter(t => {
       if (t.status === 'Done' || t.status === 'Cancelled') return false;
       const info = getDeadlineCountdown(t.due_date, t.due_time, t.status);
       return info.type === 'overdue' || info.type === 'urgent';
     });
-  }, [tasks]);
+  }, [privacyFilteredTasks]);
   
   // Task Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -335,7 +372,7 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
-  const [dueDate, setDueDate] = useState(new Date().toISOString().split('T')[0]);
+  const [dueDate, setDueDate] = useState(() => toWibDate(new Date()));
   const [dueTime, setDueTime] = useState('');
   const [priority, setPriority] = useState<'P1' | 'P2' | 'P3'>('P2');
   const [category, setCategory] = useState<TaskCategory>('Notulensi');
@@ -353,15 +390,17 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
   // Check if current user can edit the task
   const canEdit = useMemo(() => {
     if (!editingTask) return true;
-    return activeUser === 'Zulfan' || editingTask.created_by === activeUser;
+    const lowerUser = (activeUser || '').trim().toLowerCase();
+    return lowerUser === 'zulfan' || (editingTask.created_by || '').trim().toLowerCase() === lowerUser;
   }, [editingTask, activeUser]);
 
   const openNewTaskModal = () => {
     setEditingTask(null);
     setTitle('');
     setDescription('');
+    setDescriptionViewTab('write');
     setAssigneeIds([]);
-    setDueDate(new Date().toISOString().split('T')[0]);
+    setDueDate(toWibDate(new Date()));
     setDueTime('');
     setPriority('P2');
     setCategory('Notulensi');
@@ -374,6 +413,7 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
     setEditingTask(null);
     setTitle('');
     setDescription('');
+    setDescriptionViewTab('write');
     setAssigneeIds([]);
     setDueDate(dateStr);
     setDueTime('');
@@ -385,7 +425,8 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
   };
 
   const handleSendWhatsappReminder = (task: TeamTask) => {
-    const assignees = manpowerList.filter(m => (task.assignee_ids || [task.assignee_id]).includes(m.id));
+    const ids = getTaskAssigneeIds(task);
+    const assignees = manpowerList.filter(m => ids.includes(m.id));
     const assigneeNames = assignees.map(a => a.name).join(', ') || 'Rekan Tim';
     const deadlineStr = formatIndonesianDateWithDay(task.due_date, task.due_time);
     const countdownInfo = getDeadlineCountdown(task.due_date, task.due_time, task.status);
@@ -393,7 +434,7 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
     // Clean and format links for WhatsApp: [Label](URL) -> Label (URL)
     const formattedDescForWa = (task.description || '').replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g, '$1 ($2)');
 
-    const message = `*🔔 PENGINGAT TUGAS - RIKSA SYNC*
+    const message = `*🔔 PENGINGAT TUGAS - AKSARASYNC AI*
 
 Halo *${assigneeNames}*,
 Berikut rincian tugas yang perlu ditindaklanjuti:
@@ -407,16 +448,17 @@ Berikut rincian tugas yang perlu ditindaklanjuti:
 📝 *Deskripsi / Instruksi:*
 ${formattedDescForWa}
 
-Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 🙏`;
+Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih! 🙏`;
 
     const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const openEditTaskModal = (task: TeamTask) => {
     setEditingTask(task);
     setTitle(task.title);
     setDescription(task.description);
+    setDescriptionViewTab('write');
     
     // Support multi-assignee fallback
     const loadedAssignees = task.assignee_ids && task.assignee_ids.length > 0 
@@ -584,6 +626,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
 
   const handleSubmitTask = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingTask && !canEdit) {
+      alert('Anda tidak memiliki izin untuk mengedit tugas ini.');
+      return;
+    }
     if (!title.trim() || !description.trim() || assigneeIds.length === 0 || !dueDate) {
       alert('Mohon lengkapi judul, deskripsi, minimal 1 penerima tugas, dan tanggal tenggat.');
       return;
@@ -648,11 +694,25 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
   };
 
   const handleDeleteTask = async (id: string) => {
+    if (!canEdit) {
+      alert('Anda tidak memiliki izin untuk menghapus tugas ini.');
+      return;
+    }
     if (!confirm('Apakah Anda yakin ingin menghapus tugas ini secara permanen?')) return;
     setIsSaving(true);
     try {
       const { error } = await supabase.from('team_tasks').delete().eq('id', id);
       if (error) throw error;
+      // Bersihkan juga cache local_team_tasks bila ada
+      try {
+        const localRaw = localStorage.getItem('local_team_tasks');
+        if (localRaw) {
+          const parsed = JSON.parse(localRaw);
+          if (Array.isArray(parsed)) {
+            localStorage.setItem('local_team_tasks', JSON.stringify(parsed.filter((t: any) => t.id !== id)));
+          }
+        }
+      } catch {}
       await onRefreshAll();
       setIsModalOpen(false);
     } catch (err: any) {
@@ -663,6 +723,9 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
   };
 
   const handleUpdateStatus = async (id: string, newStatus: 'To Do' | 'In Progress' | 'Done' | 'Cancelled', reason?: string) => {
+    if (updatingTaskIdsRef.current.has(id)) return;
+    updatingTaskIdsRef.current.add(id);
+
     try {
       const task = tasks.find(t => t.id === id);
       if (!task) return;
@@ -699,16 +762,25 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
 
       if (error) throw error;
 
-      // Auto-generate recurring task if marked as Done (safely guarded)
-      if (newStatus === 'Done' && task.recurrence && task.recurrence !== 'None') {
+      // Auto-generate recurring task if marked as Done (hanya saat transisi menuju Done, aman dari rollover 31->Mar 3)
+      if (newStatus === 'Done' && task.status !== 'Done' && task.recurrence && task.recurrence !== 'None') {
         try {
           if (task.due_date && task.due_date.includes('-')) {
             const [y, m, d] = task.due_date.split('-').map(Number);
             if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
-              const newDueDate = new Date(y, m - 1, d);
-              if (task.recurrence === 'Daily') newDueDate.setDate(newDueDate.getDate() + 1);
-              else if (task.recurrence === 'Weekly') newDueDate.setDate(newDueDate.getDate() + 7);
-              else if (task.recurrence === 'Monthly') newDueDate.setMonth(newDueDate.getMonth() + 1);
+              let newDueDate = new Date(y, m - 1, d);
+              if (task.recurrence === 'Daily') {
+                newDueDate.setDate(newDueDate.getDate() + 1);
+              } else if (task.recurrence === 'Weekly') {
+                newDueDate.setDate(newDueDate.getDate() + 7);
+              } else if (task.recurrence === 'Monthly') {
+                // Clamp ke akhir bulan berikutnya (31 Jan -> 28/29 Feb, bukan 3 Mar)
+                const nextMonthIdx = m; // m is 1-based, so m is next month in 0-based
+                const targetYear = y + Math.floor(nextMonthIdx / 12);
+                const normMonth = nextMonthIdx % 12;
+                const maxDay = new Date(targetYear, normMonth + 1, 0).getDate();
+                newDueDate = new Date(targetYear, normMonth, Math.min(d, maxDay));
+              }
 
               const nextYear = newDueDate.getFullYear();
               const nextMonth = String(newDueDate.getMonth() + 1).padStart(2, '0');
@@ -725,7 +797,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
                 category: task.category,
                 recurrence: task.recurrence,
                 visibility: task.visibility,
-                created_by: 'System (Auto-Recurring)'
+                created_by: task.created_by || activeUser || 'System'
               };
               if (task.assignee_ids && task.assignee_ids.length > 0) {
                 newTask.assignee_ids = task.assignee_ids;
@@ -745,38 +817,29 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
       await onRefreshAll();
     } catch (err: any) {
       alert(`Gagal memindahkan tugas: ${err.message || String(err)}`);
+    } finally {
+      updatingTaskIdsRef.current.delete(id);
     }
   };
 
-  // Filter tasks by privacy, category, and search query
+  // Filter privacy-checked tasks by category and search query
   const visibleTasks = useMemo(() => {
-    return tasks.filter(t => {
-      // 1. Privacy filter
-      if (t.visibility === 'Private') {
-        const isAssigned = (t.assignee_ids && t.assignee_ids.length > 0)
-          ? t.assignee_ids.some(id => {
-              const m = manpowerList.find(mp => mp.id === id);
-              return m?.name === activeUser;
-            })
-          : manpowerList.find(m => m.id === t.assignee_id)?.name === activeUser;
-        const isCreator = t.created_by === activeUser;
-        if (!isAssigned && !isCreator) return false;
-      }
-
-      // 2. Category filter
+    return privacyFilteredTasks.filter(t => {
+      // 1. Category filter
       if (selectedCategoryFilter !== 'All' && t.category !== selectedCategoryFilter) {
         return false;
       }
 
-      // 3. Search filter
+      // 2. Search filter (null-safe)
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase();
-        const matchesTitle = t.title.toLowerCase().includes(query);
-        const matchesDesc = t.description.toLowerCase().includes(query);
+        const matchesTitle = (t.title || '').toLowerCase().includes(query);
+        const matchesDesc = (t.description || '').toLowerCase().includes(query);
         const matchesCategory = (t.category || '').toLowerCase().includes(query);
-        const matchesAssignees = (t.assignee_ids || [t.assignee_id]).some(id => {
+        const ids = getTaskAssigneeIds(t);
+        const matchesAssignees = ids.some(id => {
           const m = manpowerList.find(mp => mp.id === id);
-          return m?.name.toLowerCase().includes(query);
+          return (m?.name || '').toLowerCase().includes(query);
         });
         if (!matchesTitle && !matchesDesc && !matchesCategory && !matchesAssignees) {
           return false;
@@ -785,7 +848,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
 
       return true;
     });
-  }, [tasks, activeUser, manpowerList, selectedCategoryFilter, searchQuery]);
+  }, [privacyFilteredTasks, manpowerList, selectedCategoryFilter, searchQuery]);
 
   const activeColumns = [
     { id: 'To Do', title: '📋 To Do', color: 'bg-slate-100 border-slate-200 text-slate-700' },
@@ -813,6 +876,8 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              autoComplete="off"
+              data-lpignore="true"
               placeholder="Cari tugas, PIC, notulensi..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
@@ -851,7 +916,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
                   initial={{ opacity: 0, y: 10, scale: 0.95 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                  className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 p-4 space-y-3"
+                  className="fixed sm:absolute right-3 sm:right-0 top-20 sm:top-full sm:mt-2 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 p-4 space-y-3"
                 >
                   <div className="flex justify-between items-center border-b border-slate-100 pb-2">
                     <div className="flex items-center gap-1.5 font-bold text-sm text-slate-800">
@@ -881,7 +946,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
                           >
                             <div className="flex justify-between items-start gap-1">
                               <span className="font-bold text-slate-800 line-clamp-1">{task.title}</span>
-                              <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-extrabold ${countdown.badgeClass}`}>
+                              <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-extrabold shrink-0 ${countdown.badgeClass}`}>
                                 {countdown.text}
                               </span>
                             </div>
@@ -900,7 +965,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
                               </button>
                               <button
                                 onClick={() => handleSendWhatsappReminder(task)}
-                                className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold px-2 py-0.8 rounded-lg shadow-2xs transition-all cursor-pointer"
+                                className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold px-2 py-1 rounded-lg shadow-2xs transition-all cursor-pointer"
                               >
                                 <Send className="h-2.5 w-2.5" />
                                 <span>Ingatkan via WA</span>
@@ -940,10 +1005,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
           }`}
         >
-          Semua ({visibleTasks.length})
+          Semua ({privacyFilteredTasks.length})
         </button>
         {TASK_CATEGORIES.map(cat => {
-          const count = tasks.filter(t => t.category === cat.id).length;
+          const count = privacyFilteredTasks.filter(t => t.category === cat.id).length;
           const isSelected = selectedCategoryFilter === cat.id;
           return (
             <button
@@ -957,7 +1022,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
             >
               <span>{cat.icon}</span>
               <span>{cat.label}</span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-slate-700 text-white' : 'bg-slate-100 text-slate-500'}`}>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-slate-700 text-white' : 'bg-slate-100 text-slate-500'}`}>
                 {count}
               </span>
             </button>
@@ -1034,7 +1099,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
         <TaskCalendarView
           tasks={visibleTasks}
           manpowerList={manpowerList}
-          onSelectTask={openEditTaskModal}
+          onSelectTask={openViewTaskModal}
           onAddTaskOnDate={openNewTaskModalWithDate}
           onSendWhatsappReminder={handleSendWhatsappReminder}
         />
@@ -1051,7 +1116,8 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
               archivedTasks
                 .sort((a, b) => new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime())
                 .map(task => {
-                  const assignees = manpowerList.filter(m => (task.assignee_ids || [task.assignee_id]).includes(m.id));
+                  const ids = getTaskAssigneeIds(task);
+                  const assignees = manpowerList.filter(m => ids.includes(m.id));
                   return (
                     <div 
                       key={task.id} 
@@ -1147,12 +1213,14 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
 
               {/* Body Form */}
               <div className="p-6 overflow-y-auto flex-1">
-                <form id="task-form" onSubmit={handleSubmitTask} className="space-y-4">
+                <form id="task-form" onSubmit={handleSubmitTask} autoComplete="off" className="space-y-4">
                   {/* Judul */}
                   <div>
                     <label className="text-xs font-bold text-slate-700 block mb-1">Judul Tugas / Agenda</label>
                     <input
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       value={title}
                       onChange={e => setTitle(e.target.value)}
                       disabled={!canEdit}
@@ -1757,13 +1825,15 @@ Mohon segera diselesaikan atau diperbarui statusnya di RiksaSync. Terima kasih! 
 }
 
 // Subcomponent for individual task card
-function TaskCard({ task, manpowerList, onClick, onStatusChange, onSendWhatsapp }: { 
-  task: TeamTask, 
-  manpowerList: Manpower[], 
-  onClick: () => void,
-  onStatusChange: (status: string, reason?: string) => void,
-  onSendWhatsapp: (task: TeamTask) => void
-}) {
+interface TaskCardProps {
+  task: TeamTask;
+  manpowerList: Manpower[];
+  onClick: () => void;
+  onStatusChange: (status: string, reason?: string) => void;
+  onSendWhatsapp: (task: TeamTask) => void;
+}
+
+const TaskCard: React.FC<TaskCardProps> = ({ task, manpowerList, onClick, onStatusChange, onSendWhatsapp }) => {
   // Multi-assignees resolution
   const assignees = useMemo(() => {
     const ids = task.assignee_ids && task.assignee_ids.length > 0 
@@ -1864,7 +1934,7 @@ function TaskCard({ task, manpowerList, onClick, onStatusChange, onSendWhatsapp 
                 : 'Belum ditentukan'}
             </span>
             {assignees.length > 1 && (
-              <span className="ml-auto text-[9px] bg-indigo-100 text-indigo-700 font-bold px-1.5 py-0.2 rounded-full shrink-0">
+              <span className="ml-auto text-[9px] bg-indigo-100 text-indigo-700 font-bold px-1.5 py-0.5 rounded-full shrink-0">
                 {assignees.length} PIC
               </span>
             )}
@@ -1889,25 +1959,27 @@ function TaskCard({ task, manpowerList, onClick, onStatusChange, onSendWhatsapp 
           {/* Actions */}
           <div className="flex items-center gap-1.5 shrink-0">
             {task.status !== 'Done' && task.status !== 'Cancelled' && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSendWhatsapp(task);
-                }}
-                className="p-1.5 text-emerald-600 hover:text-white bg-emerald-50 hover:bg-emerald-600 border border-emerald-200 hover:border-emerald-600 rounded-md transition-all shadow-2xs cursor-pointer"
-                title="Kirim pengingat WhatsApp ke penerima tugas"
-              >
-                <Send className="h-3 w-3" />
-              </button>
-            )}
+              <>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSendWhatsapp(task);
+                  }}
+                  className="p-1.5 text-emerald-600 hover:text-white bg-emerald-50 hover:bg-emerald-600 border border-emerald-200 hover:border-emerald-600 rounded-md transition-all shadow-2xs cursor-pointer"
+                  title="Kirim pengingat WhatsApp ke penerima tugas"
+                >
+                  <Send className="h-3 w-3" />
+                </button>
 
-            <button
-              onClick={handleCancelTask}
-              className="text-[10px] font-bold text-rose-500 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 px-2 py-1 rounded-md transition-all shadow-xs cursor-pointer"
-              title="Batalkan tugas"
-            >
-              Batal
-            </button>
+                <button
+                  onClick={handleCancelTask}
+                  className="text-[10px] font-bold text-rose-500 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 px-2 py-1 rounded-md transition-all shadow-xs cursor-pointer"
+                  title="Batalkan tugas"
+                >
+                  Batal
+                </button>
+              </>
+            )}
             
             <button
               onClick={(e) => {
@@ -1925,7 +1997,7 @@ function TaskCard({ task, manpowerList, onClick, onStatusChange, onSendWhatsapp 
       </div>
     </div>
   );
-}
+};
 
 function EditIcon(props: any) {
   return (

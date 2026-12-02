@@ -10,7 +10,7 @@ import { createServer as createViteServer } from 'vite';
 import { app } from './api/index';
 
 async function startServer() {
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   // --- Serve Frontend ---
   if (process.env.NODE_ENV !== 'production') {
@@ -21,8 +21,15 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    app.get('/sw.js', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(path.join(distPath, 'sw.js'));
+    });
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -33,4 +40,3 @@ async function startServer() {
 }
 
 startServer();
-

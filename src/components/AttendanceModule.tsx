@@ -11,6 +11,7 @@ import {
   safeToFixed,
   toWibDate,
   getWibTimeParts,
+  getWibDayOfWeek,
   wibToUtcIso,
   checkLateMinutesWib,
   formatDurationHours
@@ -115,12 +116,14 @@ interface AttendanceModuleProps {
   absences?: ManpowerAbsence[];
   manpowerList?: Manpower[];
   onOpenManpowerMgmt?: () => void;
+  isActive?: boolean;
 }
 
 export default function AttendanceModule({
   absences = [],
   manpowerList = [],
-  onOpenManpowerMgmt
+  onOpenManpowerMgmt,
+  isActive = true
 }: AttendanceModuleProps) {
   const { activeUser, activeUserEmail, currentUser, appUsers } = useUser();
 
@@ -137,6 +140,9 @@ export default function AttendanceModule({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraRequestIdRef = useRef(0);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
 
   // GPS & Location state
   const [coords, setCoords] = useState<Coords | null>(null);
@@ -149,13 +155,13 @@ export default function AttendanceModule({
   // Live time ticker
   const [now, setNow] = useState(new Date());
 
-  // IT Super Admin Hak Akses (zulfan@aksarariksapjk3.com / Role IT / Division IT)
+  // IT Super Admin Hak Akses (zulfan@aksarariksapjk3.com / Role IT word-boundary / Division IT)
   const isItAdmin = Boolean(
     activeUser?.toLowerCase() === 'zulfan' ||
     currentUser?.username?.toLowerCase() === 'zulfan' ||
     activeUserEmail?.toLowerCase() === 'zulfan@aksarariksapjk3.com' ||
     currentUser?.email?.toLowerCase() === 'zulfan@aksarariksapjk3.com' ||
-    currentUser?.role?.toLowerCase().includes('it') ||
+    /\bit\b/i.test(currentUser?.role || '') ||
     currentUser?.division?.toLowerCase() === 'it'
   );
   const isZulfan = isItAdmin;
@@ -165,6 +171,8 @@ export default function AttendanceModule({
     isItAdmin ||
     currentUser?.role?.toLowerCase().includes('leader') ||
     currentUser?.role?.toLowerCase().includes('superadmin') ||
+    currentUser?.role?.toLowerCase().includes('direktur') ||
+    currentUser?.role?.toLowerCase().includes('owner') ||
     activeUser?.toLowerCase() === 'angga'
   );
 
@@ -203,6 +211,7 @@ export default function AttendanceModule({
   const [manualNotes, setManualNotes] = useState<ManualAttendanceNote[]>([]);
   const [showNoteModal, setShowNoteModal] = useState(false);
   const [targetNoteEmp, setTargetNoteEmp] = useState('');
+  const [targetNoteEmail, setTargetNoteEmail] = useState('');
   const [targetNoteDate, setTargetNoteDate] = useState('');
   const [noteSource, setNoteSource] = useState<'WhatsApp' | 'Surat' | 'Telepon' | 'Lisan'>('WhatsApp');
   const [noteCategory, setNoteCategory] = useState<ManualAttendanceNote['category']>('Dispensasi Keterlambatan');
@@ -228,7 +237,7 @@ export default function AttendanceModule({
     setSavingNote(true);
     const newNote: ManualAttendanceNote = {
       id: 'note_' + Date.now(),
-      employee_email: '',
+      employee_email: targetNoteEmail.trim().toLowerCase(),
       employee_name: targetNoteEmp || activeUser || 'Karyawan',
       date: targetNoteDate || todayStr,
       source: noteSource,
@@ -267,13 +276,22 @@ export default function AttendanceModule({
     timestamp: string;
     location?: string;
   } | null>(null);
+  const [photoLoadError, setPhotoLoadError] = useState(false);
+
+  useEffect(() => {
+    setPhotoLoadError(false);
+  }, [previewPhoto?.url]);
 
   // Submit & History state
   const [submitting, setSubmitting] = useState(false);
+  const submittingLockRef = useRef(false);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [history, setHistory] = useState<AttendanceRecord[]>([]);
+  const [ownRecords, setOwnRecords] = useState<AttendanceRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const hasEditedLocationRef = useRef(false);
+  const didAutoSwitchRef = useRef<string>('');
 
   // Google Apps Script Web App URL default & konfigurasi
   const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbwJ7Cj-z2P14FGZbN2J_hFfwRA8-6LMmWShJTV_2Med6TUEfCfYfywqbwLmS3gsrk34IA/exec';
@@ -326,50 +344,70 @@ export default function AttendanceModule({
     setShowGasModal(false);
   };
 
-  // Update live clock every second
+  // Update live clock every second ONLY when tab Absensi is active (hemat CPU & baterai)
   useEffect(() => {
+    if (!isActive) return;
+    setNow(new Date());
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isActive]);
 
-  // Office schedule rules:
+  // Office schedule rules (berbasis WIB):
   // Senin - Jumat: 09:00 - 17:00 WIB
   // Sabtu: 09:00 - 14:00 WIB
-  const isSaturday = now.getDay() === 6;
+  const isSaturday = getWibDayOfWeek(now) === 6;
   const targetMasukLabel = '09:00 WIB';
   const targetPulangLabel = isSaturday ? '14:00 WIB' : '17:00 WIB';
 
   // Helper to format local YYYY-MM-DD in Asia/Jakarta (WIB)
   const todayStr = toWibDate(now);
 
+  // Exact identity matcher — mencegah tabrakan "Aulia" dengan "Marsya Aulia Rohman"
+  const isRecordOwnedByActiveUser = useCallback((r: AttendanceRecord): boolean => {
+    const recEmail = (r.employee_email || '').toLowerCase().trim();
+    const myEmail = (activeUserEmail || currentUser?.email || '').toLowerCase().trim();
+    if (recEmail && myEmail) {
+      return recEmail === myEmail;
+    }
+    const recName = (r.employee_name || '').toLowerCase().trim();
+    const myUname = (activeUser || currentUser?.username || '').toLowerCase().trim();
+    const myFullName = (currentUser?.full_name || '').toLowerCase().trim();
+    if (!recName) return false;
+    return Boolean(
+      (myFullName && recName === myFullName) ||
+      (myUname && (recName === myUname || recName.startsWith(myUname + ' ')))
+    );
+  }, [activeUserEmail, activeUser, currentUser?.email, currentUser?.username, currentUser?.full_name]);
+
   // Cross-check with Kelola Manpower absences (Sakit, Cuti, Izin)
-  const currentManpower = manpowerList.find(
-    (m) => m?.name && m.name.toLowerCase() === (activeUser || '').toLowerCase()
-  );
+  const currentManpower = manpowerList.find((m) => {
+    const u = (activeUser || '').toLowerCase().trim();
+    const full = (currentUser?.full_name || '').toLowerCase().trim();
+    return Boolean(
+      (m?.name && m.name.toLowerCase().trim() === u) ||
+      (m?.nama_panggilan && m.nama_panggilan.toLowerCase().trim() === u) ||
+      (m?.nama_lengkap && full && m.nama_lengkap.toLowerCase().trim() === full)
+    );
+  });
 
   const todayOfficialLeave = absences.find(
     (a) => a.manpower_id === currentManpower?.id && a.date === todayStr
   );
 
+  // Gunakan ownRecords (fallback history) agar status diri sendiri TIDAK hilang saat admin ganti filter riwayat
+  const ownSourceRecords = useMemo(() => {
+    return ownRecords.length > 0 ? ownRecords : history.filter(isRecordOwnedByActiveUser);
+  }, [ownRecords, history, isRecordOwnedByActiveUser]);
+
   // Check attendance records done today by active user (WIB date matched + Deduplicated)
-  const userTodayRecords = history.filter((r) => {
+  const userTodayRecords = useMemo(() => ownSourceRecords.filter((r) => {
     try {
       const recDate = toWibDate(r.timestamp) || (r as any).date;
-      const matchEmail = Boolean(r.employee_email && activeUserEmail && r.employee_email.toLowerCase().trim() === activeUserEmail.toLowerCase().trim());
-      const lowerEmpName = (r.employee_name || '').toLowerCase().trim();
-      const lowerActive = (activeUser || '').toLowerCase().trim();
-      const lowerFullName = (currentUser?.full_name || '').toLowerCase().trim();
-      const matchName = Boolean(
-        lowerEmpName && (
-          (lowerActive && (lowerEmpName === lowerActive || lowerEmpName.startsWith(lowerActive + ' '))) ||
-          (lowerFullName && lowerEmpName === lowerFullName)
-        )
-      );
-      return recDate === todayStr && (matchEmail || matchName);
-    } catch (e) {
+      return recDate === todayStr && isRecordOwnedByActiveUser(r);
+    } catch {
       return false;
     }
-  });
+  }), [ownSourceRecords, todayStr, isRecordOwnedByActiveUser]);
 
   // Anti-Duplikat Harian: Ambil 1 Masuk paling awal dan 1 Pulang paling akhir
   const allTodayMasuk = userTodayRecords
@@ -396,29 +434,16 @@ export default function AttendanceModule({
   // Pelacakan Sesi Masuk Aktif & Durasi Kerja (Support Shift Malam lintas hari)
   const activeMasuk = useMemo(() => {
     if (todayMasuk) return todayMasuk;
-    // Cari record terakhir jika semalam shift malam (masuk dalam 24 jam terakhir dan belum ada pulang)
-    const userAll = history.filter((r) => {
-      const matchEmail = Boolean(r.employee_email && activeUserEmail && r.employee_email.toLowerCase() === activeUserEmail.toLowerCase());
-      const lowerEmpName = (r.employee_name || '').toLowerCase();
-      const lowerActive = (activeUser || '').toLowerCase();
-      const lowerFullName = (currentUser?.full_name || '').toLowerCase();
-      const matchName = Boolean(
-        lowerEmpName && (
-          (lowerActive && (lowerEmpName === lowerActive || lowerEmpName.startsWith(lowerActive + ' '))) ||
-          (lowerFullName && lowerEmpName === lowerFullName)
-        )
-      );
-      return matchEmail || matchName;
-    });
+    const userAll = ownSourceRecords.filter(isRecordOwnedByActiveUser);
     if (userAll.length > 0 && userAll[0].type === 'Masuk') {
       const masukTime = new Date(userAll[0].timestamp).getTime();
       const diffHours = (now.getTime() - masukTime) / (1000 * 60 * 60);
-      if (diffHours < 24) {
+      if (diffHours >= 0 && diffHours < 24) {
         return userAll[0];
       }
     }
     return null;
-  }, [todayMasuk, history, activeUserEmail, activeUser, now]);
+  }, [todayMasuk, ownSourceRecords, isRecordOwnedByActiveUser, now]);
 
   // Durasi Kerja Terhitung (Live Ticker atau Selesai)
   const workingDuration = useMemo(() => {
@@ -479,8 +504,7 @@ export default function AttendanceModule({
       const wibParts = getWibTimeParts(timestampStr);
       const totalMinutes = wibParts.hour * 60 + wibParts.minute;
 
-      const d = safeParseDate(timestampStr);
-      const isSat = d ? d.getDay() === 6 : false;
+      const isSat = getWibDayOfWeek(timestampStr) === 6;
 
       if (type === 'Masuk') {
         // Target: <= 09:00 WIB (540 minutes)
@@ -531,12 +555,13 @@ export default function AttendanceModule({
   const masukStyle = getPunctualityStyle('Masuk', todayMasuk?.timestamp);
   const pulangStyle = getPunctualityStyle('Pulang', todayPulang?.timestamp);
 
-  // Auto-switch default attendanceType to 'Pulang' if 'Masuk' is already done today
+  // Auto-switch default attendanceType to 'Pulang' ONCE when 'Masuk' is already done today
   useEffect(() => {
-    if (todayMasuk && !todayPulang && attendanceType === 'Masuk') {
+    if (todayMasuk && !todayPulang && didAutoSwitchRef.current !== todayStr) {
+      didAutoSwitchRef.current = todayStr;
       setAttendanceType('Pulang');
     }
-  }, [todayMasuk, todayPulang, attendanceType]);
+  }, [todayMasuk, todayPulang, todayStr]);
 
   // Check if selected type is already done today
   const isSelectedTypeAlreadyDone = Boolean(
@@ -604,7 +629,9 @@ export default function AttendanceModule({
         };
 
         setLocationInfo(info);
-        setCustomLocationName(bldg ? `${bldg} (${cleanRoad || city})` : fullReadable);
+        if (!hasEditedLocationRef.current) {
+          setCustomLocationName(bldg ? `${bldg} (${cleanRoad || city})` : fullReadable);
+        }
         setLocationLoading(false);
         return;
       }
@@ -633,7 +660,9 @@ export default function AttendanceModule({
         };
 
         setLocationInfo(info);
-        setCustomLocationName(full || 'Lokasi Terverifikasi');
+        if (!hasEditedLocationRef.current) {
+          setCustomLocationName(full || 'Lokasi Terverifikasi');
+        }
         setLocationLoading(false);
         return;
       }
@@ -645,7 +674,7 @@ export default function AttendanceModule({
   }, []);
 
   // Fallback titik kantor pusat untuk Laptop/PC tanpa GPS hardware
-  const applyOfficeLocationFallback = useCallback(() => {
+  const applyOfficeLocationFallback = useCallback((forceResetLocation = false) => {
     const officeCoords = {
       latitude: -6.208763,
       longitude: 106.845599,
@@ -661,7 +690,9 @@ export default function AttendanceModule({
       city: 'DKI Jakarta',
       fullAddress: 'Kantor Pusat PT Aksara Riksa Perdana (Default Lokasi Laptop/PC)'
     });
-    setCustomLocationName('Kantor Pusat PT Aksara Riksa Perdana');
+    if (forceResetLocation || !hasEditedLocationRef.current) {
+      setCustomLocationName('Kantor Pusat PT Aksara Riksa Perdana');
+    }
   }, []);
 
   // Request GPS Location dengan Presisi Tinggi & Auto Fallback untuk Laptop
@@ -706,15 +737,38 @@ export default function AttendanceModule({
     );
   }, [fetchReverseGeocode, applyOfficeLocationFallback]);
 
-  // Start front camera stream dengan fallback generic video untuk laptop webcam
-  const startCamera = async () => {
+  // Stop camera tracks cleanly
+  const stopCamera = useCallback(() => {
+    cameraRequestIdRef.current++;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraActive(false);
+  }, []);
+
+  // Start front camera stream dengan fallback generic video untuk laptop webcam & cancel-safety
+  const startCamera = useCallback(async () => {
     setCameraError(null);
     setCapturedImage(null);
+
+    if (!isActiveRef.current) return;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError('Kamera tidak didukung pada browser atau perangkat ini.');
       return;
     }
+
+    // Stop any existing stream first to avoid leaked tracks
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+
+    const reqId = ++cameraRequestIdRef.current;
 
     try {
       let stream: MediaStream;
@@ -736,12 +790,19 @@ export default function AttendanceModule({
         });
       }
 
+      // If tab became inactive or newer request superseded while awaiting permission, release immediately
+      if (!isActiveRef.current || reqId !== cameraRequestIdRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
       setIsCameraActive(true);
     } catch (err: any) {
+      if (!isActiveRef.current || reqId !== cameraRequestIdRef.current) return;
       console.error('[Camera Error]', err);
       let msg = 'Tidak dapat mengakses kamera.';
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
@@ -754,26 +815,23 @@ export default function AttendanceModule({
       setCameraError(msg);
       setIsCameraActive(false);
     }
-  };
+  }, []);
 
-  // Stop camera tracks
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    setIsCameraActive(false);
-  };
-
-  // Auto-init GPS and camera when module mounts
+  // Init GPS & camera ONLY when tab is active; immediately release camera when switching away
   useEffect(() => {
-    requestLocation();
-    startCamera();
+    if (isActive) {
+      requestLocation();
+      if (!capturedImage) {
+        startCamera();
+      }
+    } else {
+      stopCamera();
+    }
 
     return () => {
       stopCamera();
     };
-  }, [requestLocation]);
+  }, [isActive, requestLocation, startCamera, stopCamera]);
 
   // Helper to render watermarked canvas and compress to JPEG (~40-60KB)
   const processWatermarkImage = (source: HTMLVideoElement | HTMLImageElement, rawWidth: number, rawHeight: number) => {
@@ -808,18 +866,22 @@ export default function AttendanceModule({
     ctx.fillStyle = '#10B981';
     ctx.fillRect(14, height - barHeight + 12, 4, barHeight - 24);
 
-    // Watermark Text styling
-    const currentDate = now.toLocaleDateString('id-ID', {
+    // Watermark Text styling (Selalu WIB Asia/Jakarta)
+    const captureTime = new Date();
+    const currentDate = captureTime.toLocaleDateString('id-ID', {
       weekday: 'long',
       day: 'numeric',
       month: 'short',
-      year: 'numeric'
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta'
     });
-    const currentTime = now.toLocaleTimeString('id-ID', {
+    const currentTime = captureTime.toLocaleTimeString('id-ID', {
       hour: '2-digit',
       minute: '2-digit',
-      second: '2-digit'
-    }) + ' WIB';
+      second: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Jakarta'
+    }).replace(/\./g, ':') + ' WIB';
 
     const empName = currentUser?.full_name || activeUser || 'Karyawan';
     const effectiveCoords = coords || { latitude: -6.208763, longitude: 106.845599, accuracy: 25 };
@@ -857,7 +919,7 @@ export default function AttendanceModule({
     ctx.fillText('PT AKSARA RIKSA PERDANA', width - 16, height - barHeight + 20);
     ctx.fillStyle = '#94A3B8';
     ctx.font = '8px monospace';
-    ctx.fillText('RiksaSync AI • Verified GPS', width - 16, height - barHeight + 34);
+    ctx.fillText('AksaraSync AI • Verified GPS', width - 16, height - barHeight + 34);
     ctx.textAlign = 'left'; // reset
 
     // Convert to compressed JPEG data URL (~40-60KB)
@@ -868,6 +930,7 @@ export default function AttendanceModule({
 
   // Capture photo from video
   const capturePhoto = () => {
+    if (historyLoading) return;
     if (isSelectedTypeAlreadyDone) {
       setValidationError(getAlreadyDoneMessage());
       return;
@@ -881,8 +944,11 @@ export default function AttendanceModule({
   // Upload photo fallback (misal webcam laptop tidak terpasang atau diblokir)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value agar file yang sama dapat dipilih ulang
+    e.target.value = '';
     if (!file) return;
 
+    if (historyLoading) return;
     if (isSelectedTypeAlreadyDone) {
       setValidationError(getAlreadyDoneMessage());
       return;
@@ -913,8 +979,20 @@ export default function AttendanceModule({
   const loadHistory = useCallback(async (forcedFilter?: string) => {
     setHistoryLoading(true);
     const filter = forcedFilter !== undefined ? forcedFilter : historyFilter;
-    const activeEmail = activeUserEmail || `${(activeUser || '').toLowerCase()}@aksarariksapjk3.com`;
-    const activeName = activeUser || '';
+    const activeEmail = (activeUserEmail || currentUser?.email || `${(activeUser || '').toLowerCase()}@aksarariksapjk3.com`).trim().toLowerCase();
+    const activeName = (activeUser || '').trim();
+    const cleanPostgrestVal = (v: string) => v.replace(/[,()]/g, '').trim();
+
+    // Resolve full email for admin-filtered employee (e.g. "angga" -> "angga@aksarariksapjk3.com")
+    const resolveFilterEmail = (f: string) => {
+      const low = f.trim().toLowerCase();
+      if (low.includes('@')) return low;
+      const foundUser = appUsers.find(
+        (u) => u.username.toLowerCase() === low || (u.full_name || '').toLowerCase() === low
+      );
+      if (foundUser?.email) return foundUser.email.toLowerCase();
+      return `${low.replace(/[^a-z0-9]/g, '')}@aksarariksapjk3.com`;
+    };
 
     try {
       let combinedRecords: AttendanceRecord[] = [];
@@ -928,18 +1006,25 @@ export default function AttendanceModule({
             .order('timestamp', { ascending: false });
 
           if (filter === 'me') {
-            const fullName = currentUser?.full_name || '';
+            const fullName = cleanPostgrestVal(currentUser?.full_name || '');
+            const safeActive = cleanPostgrestVal(activeName);
+            const safeEmail = cleanPostgrestVal(activeEmail);
             const searchTerms = [
-              activeEmail ? `employee_email.ilike.${activeEmail}` : '',
-              activeName ? `employee_name.ilike.%${activeName}%` : '',
-              fullName ? `employee_name.ilike.%${fullName}%` : ''
+              safeEmail ? `employee_email.ilike.${safeEmail}` : '',
+              safeActive ? `employee_name.ilike.${safeActive}` : '',
+              safeActive ? `employee_name.ilike.${safeActive} %` : '',
+              fullName ? `employee_name.ilike.${fullName}` : ''
             ].filter(Boolean);
 
             if (searchTerms.length > 0) {
               query = query.or(searchTerms.join(','));
             }
           } else if (filter !== 'all') {
-            query = query.or(`employee_email.ilike.%${filter}%,employee_name.ilike.%${filter}%`);
+            const safeFilter = cleanPostgrestVal(filter);
+            const filterEmail = cleanPostgrestVal(resolveFilterEmail(filter));
+            query = query.or(
+              `employee_email.ilike.${filterEmail},employee_name.ilike.${safeFilter},employee_name.ilike.${safeFilter} %`
+            );
           }
 
           const { data, error } = await query.limit(filter === 'me' ? 50 : 200);
@@ -957,7 +1042,7 @@ export default function AttendanceModule({
         try {
           let param = '';
           if (filter === 'me') param = `?email=${encodeURIComponent(activeEmail)}`;
-          else if (filter !== 'all') param = `?email=${encodeURIComponent(filter)}`;
+          else if (filter !== 'all') param = `?email=${encodeURIComponent(resolveFilterEmail(filter))}`;
 
           const res = await fetch(`${effectiveGasUrl}${param}`, { method: 'GET' });
           if (res.ok) {
@@ -965,11 +1050,11 @@ export default function AttendanceModule({
             if (resJson && Array.isArray(resJson.records)) {
               const gasRecords = resJson.records as AttendanceRecord[];
               const existingKeys = new Set(
-                combinedRecords.map(r => `${(r.employee_name || '').toLowerCase()}_${r.type}_${(r as any).date || safeIsoDate(r.timestamp)}`)
+                combinedRecords.map(r => `${(r.employee_email || r.employee_name || '').toLowerCase()}_${r.type}_${(r as any).date || safeIsoDate(r.timestamp)}`)
               );
               gasRecords.forEach((gr) => {
                 const grDate = (gr as any).date || safeIsoDate(gr.timestamp);
-                const key = `${(gr.employee_name || '').toLowerCase()}_${gr.type}_${grDate}`;
+                const key = `${(gr.employee_email || gr.employee_name || '').toLowerCase()}_${gr.type}_${grDate}`;
                 if (!existingKeys.has(key)) {
                   combinedRecords.push(gr);
                   existingKeys.add(key);
@@ -988,21 +1073,26 @@ export default function AttendanceModule({
         try {
           const parsed: AttendanceRecord[] = JSON.parse(local);
           const existingKeys = new Set(
-            combinedRecords.map(r => `${(r.employee_name || '').toLowerCase()}_${r.type}_${(r as any).date || safeIsoDate(r.timestamp)}`)
+            combinedRecords.map(r => `${(r.employee_email || r.employee_name || '').toLowerCase()}_${r.type}_${(r as any).date || safeIsoDate(r.timestamp)}`)
           );
+          const filterEmail = filter !== 'me' && filter !== 'all' ? resolveFilterEmail(filter) : '';
           parsed.forEach((lr) => {
-            const lrName = (lr.employee_name || '').toLowerCase();
-            const lrEmail = (lr.employee_email || '').toLowerCase();
+            const lrName = (lr.employee_name || '').toLowerCase().trim();
+            const lrEmail = (lr.employee_email || '').toLowerCase().trim();
             let isMatch = true;
             if (filter === 'me') {
-              isMatch = Boolean((activeEmail && lrEmail.includes(activeEmail.toLowerCase())) || (activeName && lrName.includes(activeName.toLowerCase())));
+              isMatch = isRecordOwnedByActiveUser(lr);
             } else if (filter !== 'all') {
-              const q = filter.toLowerCase();
-              isMatch = Boolean(lrName.includes(q) || lrEmail.includes(q));
+              const q = filter.toLowerCase().trim();
+              isMatch = Boolean(
+                (lrEmail && lrEmail === filterEmail) ||
+                lrName === q ||
+                lrName.startsWith(q + ' ')
+              );
             }
             if (isMatch) {
               const lrDate = (lr as any).date || safeIsoDate(lr.timestamp);
-              const key = `${lrName}_${lr.type}_${lrDate}`;
+              const key = `${(lrEmail || lrName)}_${lr.type}_${lrDate}`;
               if (!existingKeys.has(key)) {
                 combinedRecords.push(lr);
                 existingKeys.add(key);
@@ -1012,7 +1102,12 @@ export default function AttendanceModule({
         } catch (e) {}
       }
 
-      // 4. Terapkan koreksi waktu admin
+      // 4. Filter ulang sisi client untuk mode 'me' (pastikan tidak ada kebocoran nama parsial spt Aulia vs Marsya Aulia)
+      if (filter === 'me') {
+        combinedRecords = combinedRecords.filter(isRecordOwnedByActiveUser);
+      }
+
+      // 5. Terapkan koreksi waktu admin
       try {
         const correctionsRaw = localStorage.getItem('attendance_corrections_map');
         if (correctionsRaw) {
@@ -1038,12 +1133,18 @@ export default function AttendanceModule({
       });
 
       setHistory(combinedRecords);
+      if (filter === 'me') {
+        setOwnRecords(combinedRecords);
+      } else if (filter === 'all') {
+        const myRecs = combinedRecords.filter(isRecordOwnedByActiveUser);
+        if (myRecs.length > 0) setOwnRecords(myRecs);
+      }
     } catch (e) {
       console.warn('[History Error]', e);
     } finally {
       setHistoryLoading(false);
     }
-  }, [activeUser, activeUserEmail, historyFilter, gasUrl]);
+  }, [activeUser, activeUserEmail, currentUser?.email, currentUser?.full_name, appUsers, historyFilter, gasUrl, isRecordOwnedByActiveUser]);
 
   useEffect(() => {
     loadHistory();
@@ -1051,6 +1152,7 @@ export default function AttendanceModule({
 
   // Submit attendance record
   const handleSubmit = async () => {
+    if (submittingLockRef.current) return;
     if (isSelectedTypeAlreadyDone) {
       alert(getAlreadyDoneMessage());
       return;
@@ -1060,154 +1162,161 @@ export default function AttendanceModule({
       return;
     }
 
-    // Auto-fallback jika coords belum ada (misal di laptop)
-    const effectiveCoords = coords || {
-      latitude: -6.208763,
-      longitude: 106.845599,
-      accuracy: 25
-    };
-    if (!coords) {
-      setCoords(effectiveCoords);
-    }
-
-    setSubmitting(true);
-    setSubmitSuccess(null);
-    setValidationError(null);
-
-    const empName = currentUser?.full_name || activeUser || 'Karyawan';
-    const empEmail = activeUserEmail || `${(activeUser || 'user').toLowerCase()}@aksarariksapjk3.com`;
-    const recordTimestamp = new Date().toISOString();
-    const locationToSend = (customLocationName || locationInfo?.fullAddress || 'Kantor Pusat PT Aksara Riksa Perdana').trim();
-
-    // 1. Kompresi Gambar Otomatis Client-Side (HTML5 Canvas JPEG, max 800px, quality 0.7, < 150KB)
-    let compressedImage = capturedImage;
+    submittingLockRef.current = true;
     try {
-      compressedImage = await compressImageToJpeg(capturedImage, 800, 0.7);
-    } catch (compErr) {
-      console.warn('[Image Compression Warning]', compErr);
-    }
-
-    // 2. Upload ke Google Drive via Google Apps Script (Anti-CORS & Anti-Timeout)
-    const effectiveGasUrl = gasUrl || localStorage.getItem('gas_attendance_url') || (import.meta.env.VITE_GAS_ATTENDANCE_URL as string) || DEFAULT_GAS_URL;
-
-    if (!effectiveGasUrl) {
-      setSubmitting(false);
-      alert('URL Google Apps Script belum dikonfigurasi. Harap tentukan VITE_GAS_ATTENDANCE_URL pada .env atau atur melalui tombol konfigurasi di kanan atas.');
-      return;
-    }
-
-    const safeName = empName.replace(/[^a-zA-Z0-9]/g, '_');
-    const dateWibStr = toWibDate(recordTimestamp);
-    const timeParts = getWibTimeParts(recordTimestamp);
-    const fileName = `Absen_${attendanceType}_${workLocationType.replace(/\s+/g, '')}_${safeName}_${dateWibStr}_${timeParts.timeStr.replace(/:/g, '-')}.jpg`;
-    const folderMonth = dateWibStr.substring(0, 7);
-
-    let driveLink = '';
-
-    try {
-      const response = await fetch(effectiveGasUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'submit_attendance',
-          employee_name: empName,
-          employee_email: empEmail,
-          type: attendanceType,
-          work_location_type: workLocationType,
-          building_name: locationToSend || '-',
-          location_name: locationToSend || '-',
-          address: locationInfo?.fullAddress || '-',
-          timestamp: recordTimestamp,
-          latitude: effectiveCoords.latitude,
-          longitude: effectiveCoords.longitude,
-          imageBase64: compressedImage,
-          photo_base64: compressedImage,
-          fileName: fileName,
-          folderMonth: folderMonth
-        })
-      });
-
-      if (response.ok) {
-        const resJson = await response.json();
-        const candidate = resJson?.url || resJson?.fileUrl || resJson?.drive_url;
-        if (candidate && candidate !== '-' && candidate.startsWith('http')) {
-          driveLink = candidate;
-        }
+      // Auto-fallback jika coords belum ada (misal di laptop)
+      const effectiveCoords = coords || {
+        latitude: -6.208763,
+        longitude: 106.845599,
+        accuracy: 25
+      };
+      if (!coords) {
+        setCoords(effectiveCoords);
       }
-    } catch (gasErr: any) {
-      console.error('[GAS Upload Error]', gasErr);
-    }
 
-    // VALIDASI KETAT: JANGAN PERNAH SIMPAN JIKA UPLOAD FOTO GAGAL ATAU URL KOSONG
-    if (!driveLink) {
-      setSubmitting(false);
-      alert('Gagal mengunggah foto selfie ke Google Drive via Google Apps Script. Presensi dibatalkan demi menjaga validitas bukti absensi. Silakan periksa koneksi internet Anda atau pastikan Web App Google Apps Script di-deploy dengan akses "Anyone".');
-      return;
-    }
+      setSubmitting(true);
+      setSubmitSuccess(null);
+      setValidationError(null);
 
-    const newRecord: AttendanceRecord = {
-      employee_name: empName,
-      employee_email: empEmail,
-      type: attendanceType,
-      work_location_type: workLocationType,
-      building_name: locationToSend || undefined,
-      location_name: locationToSend || undefined,
-      address: locationInfo?.fullAddress || 'Kantor Pusat PT Aksara Riksa Perdana',
-      timestamp: recordTimestamp,
-      latitude: effectiveCoords.latitude,
-      longitude: effectiveCoords.longitude,
-      photo_drive_url: driveLink
-    };
+      const empName = currentUser?.full_name || activeUser || 'Karyawan';
+      const empEmail = activeUserEmail || `${(activeUser || 'user').toLowerCase()}@aksarariksapjk3.com`;
+      const recordTimestamp = new Date().toISOString();
+      const locationToSend = (customLocationName || locationInfo?.fullAddress || 'Kantor Pusat PT Aksara Riksa Perdana').trim();
 
-    // 3. Simpan ke Supabase attendance_logs dengan photo_drive_url valid
-    if (isSupabaseConfigured && supabase) {
+      // 1. Kompresi Gambar Otomatis Client-Side (HTML5 Canvas JPEG, max 800px, quality 0.7, < 150KB)
+      let compressedImage = capturedImage;
       try {
-        const { data, error } = await supabase.from('attendance_logs').insert([
-          {
+        compressedImage = await compressImageToJpeg(capturedImage, 800, 0.7);
+      } catch (compErr) {
+        console.warn('[Image Compression Warning]', compErr);
+      }
+
+      // 2. Upload ke Google Drive via Google Apps Script (Anti-CORS & Anti-Timeout, payload base64 tunggal)
+      const effectiveGasUrl = gasUrl || localStorage.getItem('gas_attendance_url') || (import.meta.env.VITE_GAS_ATTENDANCE_URL as string) || DEFAULT_GAS_URL;
+
+      if (!effectiveGasUrl) {
+        alert('URL Google Apps Script belum dikonfigurasi. Harap tentukan VITE_GAS_ATTENDANCE_URL pada .env atau atur melalui tombol konfigurasi di kanan atas.');
+        return;
+      }
+
+      const safeName = empName.replace(/[^a-zA-Z0-9]/g, '_');
+      const dateWibStr = toWibDate(recordTimestamp);
+      const timeParts = getWibTimeParts(recordTimestamp);
+      const fileName = `Absen_${attendanceType}_${workLocationType.replace(/\s+/g, '')}_${safeName}_${dateWibStr}_${timeParts.timeStr.replace(/:/g, '-')}.jpg`;
+      const folderMonth = dateWibStr.substring(0, 7);
+
+      let driveLink = '';
+
+      try {
+        const response = await fetch(effectiveGasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'submit_attendance',
             employee_name: empName,
             employee_email: empEmail,
             type: attendanceType,
             work_location_type: workLocationType,
-            building_name: locationToSend || null,
-            location_name: locationToSend || null,
-            address: locationInfo?.fullAddress || null,
+            building_name: locationToSend || '-',
+            location_name: locationToSend || '-',
+            address: locationInfo?.fullAddress || '-',
             timestamp: recordTimestamp,
             latitude: effectiveCoords.latitude,
             longitude: effectiveCoords.longitude,
-            photo_drive_url: driveLink
+            imageBase64: compressedImage,
+            fileName: fileName,
+            folderMonth: folderMonth
+          })
+        });
+
+        if (response.ok) {
+          const resJson = await response.json();
+          const candidate = resJson?.url || resJson?.fileUrl || resJson?.drive_url;
+          if (candidate && candidate !== '-' && candidate.startsWith('http')) {
+            driveLink = candidate;
           }
-        ]).select();
-
-        if (!error && data && data.length > 0) {
-          newRecord.id = data[0].id;
         }
-      } catch (sbErr) {
-        console.warn('[Supabase Attendance Log Insert Warning]', sbErr);
+      } catch (gasErr: any) {
+        console.error('[GAS Upload Error]', gasErr);
       }
+
+      // VALIDASI KETAT: JANGAN PERNAH SIMPAN JIKA UPLOAD FOTO GAGAL ATAU URL KOSONG
+      if (!driveLink) {
+        alert('Gagal mengunggah foto selfie ke Google Drive via Google Apps Script. Presensi dibatalkan demi menjaga validitas bukti absensi. Silakan periksa koneksi internet Anda atau pastikan Web App Google Apps Script di-deploy dengan akses "Anyone".');
+        return;
+      }
+
+      const newRecord: AttendanceRecord = {
+        employee_name: empName,
+        employee_email: empEmail,
+        type: attendanceType,
+        work_location_type: workLocationType,
+        building_name: locationToSend || undefined,
+        location_name: locationToSend || undefined,
+        address: locationInfo?.fullAddress || 'Kantor Pusat PT Aksara Riksa Perdana',
+        timestamp: recordTimestamp,
+        latitude: effectiveCoords.latitude,
+        longitude: effectiveCoords.longitude,
+        photo_drive_url: driveLink
+      };
+
+      // 3. Simpan ke Supabase attendance_logs dengan photo_drive_url valid
+      let supabaseWarning = '';
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data, error } = await supabase.from('attendance_logs').insert([
+            {
+              employee_name: empName,
+              employee_email: empEmail,
+              type: attendanceType,
+              work_location_type: workLocationType,
+              building_name: locationToSend || null,
+              location_name: locationToSend || null,
+              address: locationInfo?.fullAddress || null,
+              timestamp: recordTimestamp,
+              latitude: effectiveCoords.latitude,
+              longitude: effectiveCoords.longitude,
+              photo_drive_url: driveLink
+            }
+          ]).select();
+
+          if (error) {
+            console.warn('[Supabase Attendance Log Insert Error]', error.message);
+            supabaseWarning = ' (Foto tersimpan di Google Drive, namun sinkronisasi Supabase tertunda.)';
+          } else if (data && data.length > 0) {
+            newRecord.id = data[0].id;
+          }
+        } catch (sbErr) {
+          console.warn('[Supabase Attendance Log Insert Warning]', sbErr);
+          supabaseWarning = ' (Foto tersimpan di Google Drive, sinkronisasi cloud tertunda.)';
+        }
+      }
+
+      // 4. Update localStorage
+      try {
+        const existing = JSON.parse(localStorage.getItem('local_attendance_logs') || '[]');
+        const updated = [newRecord, ...existing.slice(0, 99)];
+        localStorage.setItem('local_attendance_logs', JSON.stringify(updated));
+        const u = (activeUser || newRecord.employee_name || '').toLowerCase().trim();
+        if (u) {
+          localStorage.setItem(`aksara_attended_${todayStr}_${u}`, 'true');
+        }
+        window.dispatchEvent(new Event('aksara_attendance_updated'));
+      } catch (e) {}
+
+      // Presensi bersifat privasi karyawan: tidak disiarkan ke push notification publik
+      setHistory((prev) => [newRecord, ...prev]);
+      setOwnRecords((prev) => [newRecord, ...prev]);
+      setSubmitSuccess(`Presensi ${attendanceType} berhasil dicatat! Foto selfie tersimpan aman di Google Drive. ✅${supabaseWarning}`);
+
+      // Reset captured photo and reload history
+      setCapturedImage(null);
+      loadHistory();
+      startCamera();
+    } finally {
+      setSubmitting(false);
+      submittingLockRef.current = false;
     }
-
-    // 4. Update localStorage
-    try {
-      const existing = JSON.parse(localStorage.getItem('local_attendance_logs') || '[]');
-      const updated = [newRecord, ...existing.slice(0, 99)];
-      localStorage.setItem('local_attendance_logs', JSON.stringify(updated));
-      const u = (newRecord.employee_name || activeUser || '').toLowerCase().trim();
-      if (u) {
-        localStorage.setItem(`aksara_attended_${todayStr}_${u}`, 'true');
-      }
-      window.dispatchEvent(new Event('aksara_attendance_updated'));
-    } catch (e) {}
-
-    // Presensi bersifat privasi karyawan: tidak disiarkan ke push notification publik
-
-    setHistory((prev) => [newRecord, ...prev]);
-    setSubmitting(false);
-    setSubmitSuccess(`Presensi ${attendanceType} berhasil dicatat! Foto selfie tersimpan aman di Google Drive. ✅`);
-
-    // Reset captured photo and reload history
-    setCapturedImage(null);
-    loadHistory();
-    startCamera();
   };
 
   // ── IT SUPER ADMIN OVERRIDE: EDIT WAKTU, TIPE, & LOKASI ─────────────────────
@@ -1223,13 +1332,43 @@ export default function AttendanceModule({
 
   const handleSaveEditTimestamp = async () => {
     if (!editingRecord || !editDate || !editTime) return;
+    const newIsoTimestamp = wibToUtcIso(editDate, editTime);
+    if (!newIsoTimestamp) {
+      alert('Format tanggal atau jam tidak valid. Pastikan format tanggal YYYY-MM-DD dan jam HH:mm:ss.');
+      return;
+    }
+
     setSavingEdit(true);
 
-    const newIsoTimestamp = wibToUtcIso(editDate, editTime);
+    // 1. UPDATE SUPABASE TERLEBIH DAHULU & CEK ERROR
+    let supabaseErrorMsg = '';
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const updatePayload = {
+          timestamp: newIsoTimestamp,
+          created_at: newIsoTimestamp,
+          type: editType,
+          work_location_type: editWorkLocation
+        };
+        const { error: dbErr } = editingRecord.id
+          ? await supabase.from('attendance_logs').update(updatePayload).eq('id', editingRecord.id)
+          : await supabase
+              .from('attendance_logs')
+              .update(updatePayload)
+              .eq('employee_name', editingRecord.employee_name)
+              .eq('type', editingRecord.type)
+              .eq('timestamp', editingRecord.timestamp);
+        if (dbErr) {
+          supabaseErrorMsg = dbErr.message;
+        }
+      }
+    } catch (err: any) {
+      supabaseErrorMsg = err?.message || 'Gagal memperbarui Supabase';
+    }
 
-    // 1. UPDATE REACT STATE SECARA INSTAN
-    setHistory((prev) =>
-      prev.map((r) => {
+    // 2. UPDATE REACT STATE (history & ownRecords)
+    const applyUpdate = (list: AttendanceRecord[]) =>
+      list.map((r) => {
         const isMatch =
           (editingRecord.id && r.id === editingRecord.id) ||
           (r.employee_name === editingRecord.employee_name &&
@@ -1244,10 +1383,11 @@ export default function AttendanceModule({
               work_location_type: editWorkLocation
             }
           : r;
-      })
-    );
+      });
+    setHistory(applyUpdate);
+    setOwnRecords(applyUpdate);
 
-    // 2. SIMPAN KE LOCALSTORAGE (Map koreksi permanen)
+    // 3. SIMPAN KE LOCALSTORAGE (Map koreksi permanen)
     try {
       const origDate = toWibDate(editingRecord.timestamp);
       const correctionsRaw = localStorage.getItem('attendance_corrections_map');
@@ -1264,61 +1404,17 @@ export default function AttendanceModule({
       const local = localStorage.getItem('local_attendance_logs');
       if (local) {
         const parsed: AttendanceRecord[] = JSON.parse(local);
-        const updated = parsed.map((r) => {
-          const isMatch =
-            (editingRecord.id && r.id === editingRecord.id) ||
-            (r.employee_name === editingRecord.employee_name &&
-              r.type === editingRecord.type &&
-              r.timestamp === editingRecord.timestamp);
-          if (isMatch) {
-            return {
-              ...r,
-              timestamp: newIsoTimestamp,
-              created_at: newIsoTimestamp,
-              type: editType,
-              work_location_type: editWorkLocation
-            };
-          }
-          return r;
-        });
-        localStorage.setItem('local_attendance_logs', JSON.stringify(updated));
+        localStorage.setItem('local_attendance_logs', JSON.stringify(applyUpdate(parsed)));
       }
     } catch (e) {}
 
-    // 3. UPDATE SUPABASE DI LATAR BELAKANG
-    try {
-      if (isSupabaseConfigured && supabase) {
-        if (editingRecord.id) {
-          await supabase
-            .from('attendance_logs')
-            .update({
-              timestamp: newIsoTimestamp,
-              created_at: newIsoTimestamp,
-              type: editType,
-              work_location_type: editWorkLocation
-            })
-            .eq('id', editingRecord.id);
-        } else {
-          await supabase
-            .from('attendance_logs')
-            .update({
-              timestamp: newIsoTimestamp,
-              created_at: newIsoTimestamp,
-              type: editType,
-              work_location_type: editWorkLocation
-            })
-            .eq('employee_name', editingRecord.employee_name)
-            .eq('type', editingRecord.type)
-            .eq('timestamp', editingRecord.timestamp);
-        }
-      }
-    } catch (err) {
-      console.warn('[Supabase Update Timestamp Warning]', err);
-    }
-
     setSavingEdit(false);
     setEditingRecord(null);
-    setSubmitSuccess('Waktu, tipe, dan lokasi presensi berhasil diperbarui di database! Status kehadiran langsung terupdate. ✅');
+    if (supabaseErrorMsg) {
+      setValidationError(`Koreksi diterapkan lokal, namun gagal sinkron ke Supabase: ${supabaseErrorMsg}`);
+    } else {
+      setSubmitSuccess('Waktu, tipe, dan lokasi presensi berhasil diperbarui di database! Status kehadiran langsung terupdate. ✅');
+    }
   };
 
   // ── IT SUPER ADMIN OVERRIDE: HAPUS LOG PRESENSI PER BARIS ───────────────────
@@ -1535,10 +1631,10 @@ export default function AttendanceModule({
             <Clock className="h-5 w-5 text-emerald-600 animate-spin-slow shrink-0" />
             <div>
               <div className="text-xs font-mono font-black text-slate-800 leading-none">
-                {now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} WIB
+                {now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'Asia/Jakarta' }).replace(/\./g, ':')} WIB
               </div>
               <div className="text-[10px] text-slate-400 font-medium mt-0.5">
-                {now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
+                {now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })}
               </div>
             </div>
           </div>
@@ -1762,12 +1858,15 @@ export default function AttendanceModule({
               {/* Button Absen Masuk */}
               <button
                 type="button"
+                disabled={Boolean(capturedImage)}
                 onClick={() => {
                   setAttendanceType('Masuk');
                   setSubmitSuccess(null);
                   setValidationError(null);
                 }}
-                className={`py-3.5 px-4 rounded-xl border text-xs font-bold transition-all flex flex-col items-center gap-1.5 cursor-pointer relative ${
+                className={`py-3.5 px-4 rounded-xl border text-xs font-bold transition-all flex flex-col items-center gap-1.5 relative ${
+                  capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                } ${
                   attendanceType === 'Masuk'
                     ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-sm ring-2 ring-emerald-200'
                     : todayMasuk
@@ -1793,12 +1892,15 @@ export default function AttendanceModule({
               {/* Button Absen Pulang */}
               <button
                 type="button"
+                disabled={Boolean(capturedImage)}
                 onClick={() => {
                   setAttendanceType('Pulang');
                   setSubmitSuccess(null);
                   setValidationError(null);
                 }}
-                className={`py-3.5 px-4 rounded-xl border text-xs font-bold transition-all flex flex-col items-center gap-1.5 cursor-pointer relative ${
+                className={`py-3.5 px-4 rounded-xl border text-xs font-bold transition-all flex flex-col items-center gap-1.5 relative ${
+                  capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                } ${
                   attendanceType === 'Pulang'
                     ? 'border-sky-500 bg-sky-50 text-sky-800 shadow-sm ring-2 ring-sky-200'
                     : todayPulang
@@ -1822,6 +1924,12 @@ export default function AttendanceModule({
               </button>
             </div>
 
+            {capturedImage && (
+              <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                🔒 Mode & lokasi dikunci agar sesuai watermark foto. Klik <strong>Foto Ulang</strong> jika ingin mengubah jenis presensi atau lokasi.
+              </p>
+            )}
+
             {/* 3-Way Mode Penugasan: Kantor | On Site | WFH */}
             <div className="pt-3 border-t border-slate-100 space-y-2">
               <div className="flex items-center justify-between">
@@ -1830,7 +1938,7 @@ export default function AttendanceModule({
                   <span>Lokasi Penugasan Hari Ini:</span>
                 </label>
                 <span className="text-[10px] text-slate-400 font-medium">
-                  {workLocationType === 'Kantor' && 'Kantor Pusat ARM'}
+                  {workLocationType === 'Kantor' && 'Kantor Pusat ARP'}
                   {workLocationType === 'On Site' && 'Site Klien / Lapangan'}
                   {workLocationType === 'WFH' && 'Remote / WFH'}
                 </span>
@@ -1839,11 +1947,15 @@ export default function AttendanceModule({
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
+                  disabled={Boolean(capturedImage)}
                   onClick={() => {
+                    hasEditedLocationRef.current = true;
                     setWorkLocationType('Kantor');
                     setCustomLocationName('Kantor Pusat PT Aksara Riksa Perdana');
                   }}
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                    capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     workLocationType === 'Kantor'
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-xs ring-2 ring-emerald-200'
                       : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -1855,11 +1967,17 @@ export default function AttendanceModule({
 
                 <button
                   type="button"
+                  disabled={Boolean(capturedImage)}
                   onClick={() => {
+                    hasEditedLocationRef.current = true;
                     setWorkLocationType('On Site');
-                    setCustomLocationName(locationInfo?.buildingName || locationInfo?.road || 'Site Proyek Klien');
+                    const isOfficeFallback = locationInfo?.buildingName === 'Kantor Pusat PT Aksara Riksa Perdana';
+                    const siteCandidate = !isOfficeFallback ? (locationInfo?.buildingName || locationInfo?.road) : '';
+                    setCustomLocationName(siteCandidate || 'Site Proyek Klien');
                   }}
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                    capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     workLocationType === 'On Site'
                       ? 'border-amber-500 bg-amber-50 text-amber-800 shadow-xs ring-2 ring-amber-200'
                       : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -1871,11 +1989,15 @@ export default function AttendanceModule({
 
                 <button
                   type="button"
+                  disabled={Boolean(capturedImage)}
                   onClick={() => {
+                    hasEditedLocationRef.current = true;
                     setWorkLocationType('WFH');
                     setCustomLocationName('Kediaman Pribadi (WFH)');
                   }}
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                    capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                  } ${
                     workLocationType === 'WFH'
                       ? 'border-sky-500 bg-sky-50 text-sky-800 shadow-xs ring-2 ring-sky-200'
                       : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -1953,11 +2075,11 @@ export default function AttendanceModule({
             {/* Video or Captured Frame Container */}
             <div className="relative bg-slate-900 rounded-2xl overflow-hidden aspect-video sm:aspect-4/3 flex items-center justify-center border border-slate-800 shadow-inner">
               {capturedImage ? (
-                /* Captured Frame with Baked-in Watermark */
+                /* Captured Frame with Baked-in Watermark (object-contain agar watermark tidak terpotong) */
                 <img
                   src={capturedImage}
                   alt="Captured Selfie"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain bg-slate-950"
                 />
               ) : (
                 /* Live Video Stream */
@@ -1996,20 +2118,36 @@ export default function AttendanceModule({
               )}
             </div>
 
-            {/* Action Buttons: Capture or Retake + Submit (Thumb-friendly on mobile) */}
+            {/* Action Buttons: Capture or Retake + Submit (Thumb-friendly on mobile + always-visible Upload fallback) */}
             <div className="pt-2">
               {!capturedImage ? (
-                <button
-                  type="button"
-                  onClick={capturePhoto}
-                  disabled={!isCameraActive || gpsLoading || isSelectedTypeAlreadyDone}
-                  className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
-                >
-                  <Camera className="h-5 w-5" />
-                  <span>
-                    {isSelectedTypeAlreadyDone ? `Sudah Absen ${attendanceType} Hari Ini` : `Ambil Foto Selfie [Absen ${attendanceType}]`}
-                  </span>
-                </button>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={capturePhoto}
+                    disabled={!isCameraActive || gpsLoading || historyLoading || isSelectedTypeAlreadyDone}
+                    className="flex-1 py-3.5 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
+                  >
+                    <Camera className="h-5 w-5" />
+                    <span>
+                      {historyLoading
+                        ? 'Memeriksa Status Hari Ini...'
+                        : isSelectedTypeAlreadyDone
+                        ? `Sudah Absen ${attendanceType} Hari Ini`
+                        : `Ambil Foto Selfie [Absen ${attendanceType}]`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={historyLoading || isSelectedTypeAlreadyDone}
+                    title="Unggah foto selfie dari galeri/file (alternatif jika webcam bermasalah)"
+                    className="py-3.5 sm:py-0 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Upload className="h-4 w-4 text-emerald-600" />
+                    <span>Unggah Foto</span>
+                  </button>
+                </div>
               ) : (
                 <div className="grid grid-cols-2 gap-3">
                   <button
@@ -2065,7 +2203,7 @@ export default function AttendanceModule({
               </button>
             </div>
 
-            {gpsError ? (
+            {gpsError && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
@@ -2076,13 +2214,18 @@ export default function AttendanceModule({
                 </div>
                 <button
                   type="button"
-                  onClick={applyOfficeLocationFallback}
+                  onClick={() => {
+                    hasEditedLocationRef.current = true;
+                    applyOfficeLocationFallback(true);
+                  }}
                   className="shrink-0 text-[10px] font-bold bg-amber-200/80 hover:bg-amber-300 text-amber-900 px-2.5 py-1 rounded-lg cursor-pointer"
                 >
                   🏢 Titik Kantor
                 </button>
               </div>
-            ) : coords ? (
+            )}
+
+            {coords ? (
               <div className="space-y-2.5">
                 {/* Detected Building / Address Box */}
                 <div className="p-3 bg-emerald-50/70 border border-emerald-200/80 rounded-xl space-y-1.5">
@@ -2123,21 +2266,31 @@ export default function AttendanceModule({
                   <div className="relative">
                     <input
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      disabled={Boolean(capturedImage)}
                       value={customLocationName}
-                      onChange={(e) => setCustomLocationName(e.target.value)}
+                      onChange={(e) => {
+                        hasEditedLocationRef.current = true;
+                        setCustomLocationName(e.target.value);
+                      }}
                       placeholder="cth: Kantor Pusat / Pabrik PT ABC / Site Proyek"
-                      className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition-all font-medium"
+                      className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                   {/* Quick Preset Chips */}
                   <div className="flex flex-wrap gap-1.5 pt-0.5">
                     <button
                       type="button"
+                      disabled={Boolean(capturedImage)}
                       onClick={() => {
+                        hasEditedLocationRef.current = true;
                         setWorkLocationType('Kantor');
                         setCustomLocationName('Kantor Pusat PT Aksara Riksa Perdana');
                       }}
-                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
+                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                        capturedImage ? '' : 'cursor-pointer'
+                      } ${
                         workLocationType === 'Kantor' ? 'bg-emerald-100 text-emerald-800 font-bold border border-emerald-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                       }`}
                     >
@@ -2145,11 +2298,17 @@ export default function AttendanceModule({
                     </button>
                     <button
                       type="button"
+                      disabled={Boolean(capturedImage)}
                       onClick={() => {
+                        hasEditedLocationRef.current = true;
                         setWorkLocationType('On Site');
-                        setCustomLocationName(locationInfo?.buildingName || locationInfo?.road || 'Site Proyek Klien');
+                        const isOfficeFallback = locationInfo?.buildingName === 'Kantor Pusat PT Aksara Riksa Perdana';
+                        const siteCandidate = !isOfficeFallback ? (locationInfo?.buildingName || locationInfo?.road) : '';
+                        setCustomLocationName(siteCandidate || 'Site Proyek Klien');
                       }}
-                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
+                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                        capturedImage ? '' : 'cursor-pointer'
+                      } ${
                         workLocationType === 'On Site' ? 'bg-amber-100 text-amber-800 font-bold border border-amber-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                       }`}
                     >
@@ -2157,11 +2316,15 @@ export default function AttendanceModule({
                     </button>
                     <button
                       type="button"
+                      disabled={Boolean(capturedImage)}
                       onClick={() => {
+                        hasEditedLocationRef.current = true;
                         setWorkLocationType('WFH');
                         setCustomLocationName('Kediaman Pribadi (WFH)');
                       }}
-                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
+                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                        capturedImage ? '' : 'cursor-pointer'
+                      } ${
                         workLocationType === 'WFH' ? 'bg-sky-100 text-sky-800 font-bold border border-sky-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                       }`}
                     >
@@ -2296,7 +2459,7 @@ export default function AttendanceModule({
                   <div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-xs font-black text-amber-950">Panel IT Super Admin</span>
-                      <span className="text-[9px] bg-amber-200/80 text-amber-900 font-mono px-1.5 py-0.2 rounded font-semibold">
+                      <span className="text-[9px] bg-amber-200/80 text-amber-900 font-mono px-1.5 py-0.5 rounded font-semibold">
                         {activeUserEmail || 'IT Staff'}
                       </span>
                     </div>
@@ -2371,7 +2534,7 @@ export default function AttendanceModule({
                           </span>
                           <span className="font-bold text-slate-800">
                             {rec.employee_name || 'Presensi Karyawan'}
-                            {activeUser && (rec.employee_name || '').toLowerCase().includes(activeUser.toLowerCase()) && (
+                            {isRecordOwnedByActiveUser(rec) && (
                               <span className="ml-1 text-[9px] text-emerald-600 font-semibold">(Saya)</span>
                             )}
                           </span>
@@ -2399,12 +2562,23 @@ export default function AttendanceModule({
                         )}
 
                         <div className="text-[10px] text-slate-400 font-mono">
-                          {dateLabel} • {timeLabel} WIB
+                          {dateLabel} • {timeLabel}
                         </div>
 
-                        {/* Catatan Konfirmasi Manual (WhatsApp / Surat) */}
+                        {/* Catatan Konfirmasi Manual (WhatsApp / Surat) — terisolasi per karyawan & tanggal WIB */}
                         {manualNotes
-                          .filter((n) => n.date === safeIsoDate(rec.timestamp))
+                          .filter((n) => {
+                            const noteDate = toWibDate(n.date) || n.date;
+                            const recDate = toWibDate(rec.timestamp) || safeIsoDate(rec.timestamp);
+                            if (noteDate !== recDate) return false;
+                            const nEmail = (n.employee_email || '').trim().toLowerCase();
+                            const rEmail = (rec.employee_email || '').trim().toLowerCase();
+                            if (nEmail && rEmail) return nEmail === rEmail;
+                            const nName = (n.employee_name || '').trim().toLowerCase();
+                            const rName = (rec.employee_name || '').trim().toLowerCase();
+                            if (!nName || !rName) return false;
+                            return nName === rName || rName.startsWith(nName + ' ') || nName.startsWith(rName + ' ');
+                          })
                           .map((n) => (
                             <div
                               key={n.id}
@@ -2463,6 +2637,7 @@ export default function AttendanceModule({
                             type="button"
                             onClick={() => {
                               setTargetNoteEmp(rec.employee_name || activeUser || 'Karyawan');
+                              setTargetNoteEmail(rec.employee_email || '');
                               setTargetNoteDate(toWibDate(rec.timestamp) || safeIsoDate(rec.timestamp));
                               setNoteText('');
                               setShowNoteModal(true);
@@ -2643,31 +2818,31 @@ export default function AttendanceModule({
               </button>
             </div>
 
-            {/* Image Preview Box */}
+            {/* Image Preview Box (Pure React fallback, aman dari XSS) */}
             <div className="p-4 bg-slate-950 flex items-center justify-center overflow-auto flex-1 min-h-[260px]">
-              <img
-                src={getDriveDirectImageUrl(previewPhoto.url)}
-                alt={`Bukti Presensi ${previewPhoto.employee}`}
-                className="max-h-[50vh] w-auto object-contain rounded-xl shadow-lg border border-slate-800"
-                onError={(e) => {
-                  // Fallback jika Google Drive thumbnail terhambat oleh browser sandbox
-                  const target = e.currentTarget;
-                  target.style.display = 'none';
-                  const parent = target.parentElement;
-                  if (parent && !parent.querySelector('.drive-fallback-msg')) {
-                    const fallbackDiv = document.createElement('div');
-                    fallbackDiv.className = 'drive-fallback-msg text-center p-6 text-white space-y-3';
-                    fallbackDiv.innerHTML = `
-                      <p class="text-xs text-slate-300">Preview langsung gambar memerlukan izin cookie Google Drive.</p>
-                      <a href="${previewPhoto.url}" target="_blank" rel="noreferrer" class="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md">
-                        <span>Buka Foto di Google Drive</span>
-                        <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
-                      </a>
-                    `;
-                    parent.appendChild(fallbackDiv);
-                  }
-                }}
-              />
+              {!photoLoadError ? (
+                <img
+                  src={getDriveDirectImageUrl(previewPhoto.url)}
+                  alt={`Bukti Presensi ${previewPhoto.employee}`}
+                  className="max-h-[50vh] w-auto object-contain rounded-xl shadow-lg border border-slate-800"
+                  onError={() => setPhotoLoadError(true)}
+                />
+              ) : (
+                <div className="text-center p-6 text-white space-y-3">
+                  <p className="text-xs text-slate-300">
+                    Preview langsung gambar memerlukan izin cookie Google Drive atau sedang dibatasi browser.
+                  </p>
+                  <a
+                    href={/^https?:\/\//i.test(previewPhoto.url) ? previewPhoto.url : '#'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md"
+                  >
+                    <span>Buka Foto di Google Drive</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              )}
             </div>
 
             {/* Bottom info & actions */}

@@ -5,11 +5,11 @@ import { defineConfig, loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const convertApiSecret = 
-    process.env.VITE_CONVERTAPI_SECRET || 
-    process.env.CONVERTAPI_SECRET || 
-    env.VITE_CONVERTAPI_SECRET || 
-    env.CONVERTAPI_SECRET || 
+  const convertApiSecret =
+    process.env.VITE_CONVERTAPI_SECRET ||
+    process.env.CONVERTAPI_SECRET ||
+    env.VITE_CONVERTAPI_SECRET ||
+    env.CONVERTAPI_SECRET ||
     'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb';
 
   return {

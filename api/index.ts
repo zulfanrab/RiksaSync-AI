@@ -5,7 +5,7 @@
 
 import 'dotenv/config';
 import express from 'express';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { GoogleGenAI, Type } from '@google/genai';
 import webpush from 'web-push';
 import { google } from 'googleapis';
@@ -47,9 +47,37 @@ if (GOOGLE_CLIENT_EMAIL && GOOGLE_PRIVATE_KEY) {
 }
 
 // ── VAPID Setup for Web Push ───────────────────────────────────────────────
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:admin@aksarasync.com';
+const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || '').trim();
+const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
+const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || 'mailto:admin@aksarasync.com').trim();
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+const GAS_URL_ALLOWLIST = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
+
+let cachedAdminSupabase: SupabaseClient<any, any, any> | null = null;
+function getAdminSupabase(): SupabaseClient<any, any, any> | null {
+  if (cachedAdminSupabase) return cachedAdminSupabase;
+  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+  const supabaseKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  if (!supabaseUrl || !supabaseKey || !supabaseUrl.startsWith('https://')) {
+    return null;
+  }
+  cachedAdminSupabase = createClient(supabaseUrl, supabaseKey);
+  return cachedAdminSupabase;
+}
+
+function sanitizeManpowerForAI(manpower: Manpower[]) {
+  return manpower
+    .filter((m: any) => m.status_aktif !== false)
+    .map((m: any) => {
+      const { nik, ...safe } = m;
+      return safe;
+    });
+}
 
 let pushConfigStatus = 'Not Configured';
 
@@ -360,14 +388,18 @@ function localDeterministicPlotter(
   rescheduleAdvice: string;
   reasoning: string;
 } {
-  const { manpower, units, schedules } = dbState;
+  const { manpower, units, schedules, absences = [] } = dbState;
+  const activeManpower = manpower.filter((m: any) => m.status_aktif !== false);
   const isRiksaUji = !newSchedule.agenda_type || newSchedule.agenda_type === 'Riksa Uji';
 
   const checkOverlap = (start1: string, end1: string, start2: string, end2: string) => {
     return start1 <= end2 && end1 >= start2;
   };
 
-  let eligibleExperts = manpower;
+  const isAbsentDuring = (manpowerId: string) =>
+    absences.some(a => a.manpower_id === manpowerId && a.date >= newSchedule.start_date && a.date <= newSchedule.end_date);
+
+  let eligibleExperts = activeManpower;
   if (isRiksaUji) {
     const requiredSKPs = Array.from(new Set(
       (newSchedule.unit_ids || []).map(uid => {
@@ -375,8 +407,9 @@ function localDeterministicPlotter(
         return unit ? unit.required_skp : '';
       }).filter(Boolean)
     ));
-    eligibleExperts = manpower.filter(m => {
-      return m.skp.some(license => requiredSKPs.includes(license));
+    eligibleExperts = activeManpower.filter(m => {
+      const skpList = Array.isArray(m.skp) ? m.skp : [];
+      return requiredSKPs.length === 0 ? true : skpList.some(license => requiredSKPs.includes(license));
     });
   }
 
@@ -390,10 +423,11 @@ function localDeterministicPlotter(
   }
 
   const availableExperts = eligibleExperts.filter(expert => {
+    if (isAbsentDuring(expert.id)) return false;
     const hasConflict = schedules.some(s => {
       if (s.status === 'Cancelled') return false;
       const isBooked = s.lead_expert_id === expert.id || (s.support_ids || []).includes(expert.id);
-      return isBooked && checkOverlap(s.start_date, s.end_date, newSchedule.start_date, newSchedule.end_date);
+      return isBooked && checkOverlap(s.start_date, s.end_date || s.start_date, newSchedule.start_date, newSchedule.end_date);
     });
     return !hasConflict;
   });
@@ -405,41 +439,43 @@ function localDeterministicPlotter(
   if (availableExperts.length > 0) {
     recommendedLeadId = availableExperts[0].id;
     advice = isRiksaUji
-      ? `Menyarankan ${availableExperts[0].name} sebagai Lead Expert karena memiliki SKP yang sesuai (${availableExperts[0].skp.join(', ')}) dan tersedia pada tanggal tersebut.`
+      ? `Menyarankan ${availableExperts[0].name} sebagai Lead Expert karena memiliki SKP yang sesuai (${(availableExperts[0].skp || []).join(', ')}) dan tersedia pada tanggal tersebut.`
       : `Menyarankan ${availableExperts[0].name} sebagai penanggung jawab/peserta utama karena tidak memiliki bentrokan jadwal.`;
     reason = 'Menemukan personil yang tersedia sesuai dengan jadwal kosong.';
   } else {
     const p3Schedules = schedules.filter(s => s.priority === 'P3' && s.status !== 'Cancelled');
     const overlappingP3 = p3Schedules.find(s => {
-      const isLeadEligible = eligibleExperts.some(e => e.id === s.lead_expert_id);
-      return isLeadEligible && checkOverlap(s.start_date, s.end_date, newSchedule.start_date, newSchedule.end_date);
+      const isLeadEligible = eligibleExperts.some(e => e.id === s.lead_expert_id && !isAbsentDuring(e.id));
+      return isLeadEligible && checkOverlap(s.start_date, s.end_date || s.start_date, newSchedule.start_date, newSchedule.end_date);
     });
 
     if (overlappingP3) {
       recommendedLeadId = overlappingP3.lead_expert_id || '';
-      const expertName = manpower.find(m => m.id === recommendedLeadId)?.name || 'Ahli';
+      const expertName = activeManpower.find(m => m.id === recommendedLeadId)?.name || 'Ahli';
       advice = `[SARAN PENJADWALAN ULANG] Semua personil yang cocok sedang bertugas. Direkomendasikan untuk menjadwalkan ulang proyek P3/Medium "${overlappingP3.client_name}" (${overlappingP3.start_date} s/d ${overlappingP3.end_date}) untuk membebaskan ${expertName}.`;
       reason = 'Terjadi konflik jadwal dengan proyek prioritas rendah (P3) yang bisa disesuaikan.';
     } else {
-      recommendedLeadId = eligibleExperts[0].id;
-      advice = `Semua personil yang memenuhi kriteria sedang bertugas dan tidak ada proyek prioritas rendah (P3) yang bisa ditunda. Disarankan menjadwalkan ulang agenda baru ini.`;
-      reason = 'Semua personil penuh atau sibuk.';
+      const nonAbsentFallback = eligibleExperts.find(e => !isAbsentDuring(e.id)) || eligibleExperts[0];
+      recommendedLeadId = nonAbsentFallback.id;
+      advice = `Semua personil yang memenuhi kriteria sedang bertugas atau sedang izin/cuti/sakit dan tidak ada proyek prioritas rendah (P3) yang bisa ditunda. Disarankan menjadwalkan ulang agenda baru ini.`;
+      reason = 'Semua personil penuh, sibuk, atau sedang absen.';
     }
   }
 
-  const availableSupport = manpower.filter(m => {
+  const availableSupport = activeManpower.filter(m => {
     if (m.id === recommendedLeadId) return false;
+    if (isAbsentDuring(m.id)) return false;
     const hasConflict = schedules.some(s => {
       if (s.status === 'Cancelled') return false;
       const isBooked = s.lead_expert_id === m.id || (s.support_ids || []).includes(m.id);
-      return isBooked && checkOverlap(s.start_date, s.end_date, newSchedule.start_date, newSchedule.end_date);
+      return isBooked && checkOverlap(s.start_date, s.end_date || s.start_date, newSchedule.start_date, newSchedule.end_date);
     });
     return !hasConflict;
   });
 
   const sortedSupport = [...availableSupport].sort((a, b) => {
-    const scoreA = a.skp.length === 0 ? 2 : 1;
-    const scoreB = b.skp.length === 0 ? 2 : 1;
+    const scoreA = (a.skp || []).length === 0 ? 2 : 1;
+    const scoreB = (b.skp || []).length === 0 ? 2 : 1;
     return scoreB - scoreA;
   });
 
@@ -486,8 +522,8 @@ DATA AGENDA/PROYEK BARU:
 - Prioritas Proyek: ${newSchedule.priority}
 
 DATA UTAMA DATABASE:
-1. Daftar Manpower (Ahli dan Support):
-${JSON.stringify(dbState.manpower, null, 2)}
+1. Daftar Manpower Aktif (Ahli dan Support):
+${JSON.stringify(sanitizeManpowerForAI(dbState.manpower), null, 2)}
 
 2. Daftar Unit dan SKP yang dibutuhkan:
 ${JSON.stringify(dbState.units, null, 2)}
@@ -495,12 +531,15 @@ ${JSON.stringify(dbState.units, null, 2)}
 3. Jadwal Eksisting Saat Ini:
 ${JSON.stringify(dbState.schedules.filter(s => s.status !== 'Cancelled'), null, 2)}
 
+4. Daftar Ketidakhadiran (Sakit / Cuti / Izin):
+${JSON.stringify(dbState.absences || [], null, 2)}
+
 ATURAN BISNIS PLOTTING:
 1. Jika Jenis Agenda adalah 'Riksa Uji':
    Lead Expert WAJIB memiliki lisensi SKP yang cocok dengan 'required_skp' dari unit yang diinspeksi. Cocokkan unit_ids proyek baru dengan daftar unit untuk menemukan required_skp.
 2. Jika Jenis Agenda BUKAN 'Riksa Uji' (misalnya 'Meeting', 'Survey', atau 'Lainnya'):
-   TIDAK PERLU mengecek kecocokan SKP. Rekomendasikan personel (Lead Expert dan Support) murni berdasarkan siapa saja yang jadwalnya sedang KOSONG (tidak bertugas) pada rentang tanggal tersebut.
-3. Cek ketersediaan (availability): Seseorang dianggap sibuk jika dia bertugas sebagai Lead Expert atau berada di daftar Support pada tanggal yang tumpang tindih (overlap) dengan tanggal proyek baru (${newSchedule.start_date} s/d ${newSchedule.end_date}).
+   TIDAK PERLU mengecek kecocokan SKP. Rekomendasikan personel (Lead Expert dan Support) murni berdasarkan siapa saja yang jadwalnya sedang KOSONG (tidak bertugas dan tidak izin/cuti/sakit) pada rentang tanggal tersebut.
+3. Cek ketersediaan (availability): Seseorang dianggap sibuk/tidak tersedia jika dia bertugas sebagai Lead Expert atau Support pada tanggal tumpang tindih (${newSchedule.start_date} s/d ${newSchedule.end_date}) ATAU tercatat Sakit/Cuti/Izin di daftar ketidakhadiran pada rentang tanggal tersebut.
 4. Tim Support / Peserta: Rekomendasikan 1 s/d 2 orang support/peserta tambahan yang tersedia pada tanggal tersebut.
 5. ATURAN PENJADWALAN ULANG (CRITICAL):
    Jika semua personil yang memenuhi kriteria sedang sibuk pada tanggal tersebut:
@@ -511,7 +550,7 @@ Berikan output dalam format JSON sesuai dengan skema yang diberikan.
 `;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash',
+      model: GEMINI_MODEL,
       contents: prompt,
       config: {
         systemInstruction: 'Anda adalah asisten perencana manpower profesional yang sangat teliti dalam memeriksa jadwal, SKP, dan jenis agenda kerja lapangan.',
@@ -612,7 +651,7 @@ Analisis data penjadwalan dan manpower berikut. Berikan ringkasan eksekutif ming
 
 DATA PENJADWALAN:
 Schedules: ${JSON.stringify(dbState.schedules, null, 2)}
-Manpower: ${JSON.stringify(dbState.manpower, null, 2)}
+Manpower: ${JSON.stringify(sanitizeManpowerForAI(dbState.manpower), null, 2)}
 
 POIN YANG HARUS DIANGKAT (MAKSIMAL 3-4 KALIMAT):
 1. Jumlah total riksa uji yang dijadwalkan/aktif.
@@ -624,7 +663,7 @@ Tulis ringkasannya langsung tanpa pengantar seperti "Berikut adalah ringkasan...
 `;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash',
+      model: GEMINI_MODEL,
       contents: prompt,
       config: {
         systemInstruction: 'Anda adalah Direktur Operasional PJK3 yang merangkum status jadwal kerja tim riksa uji.',
@@ -652,6 +691,12 @@ Tulis ringkasannya langsung tanpa pengantar seperti "Berikut adalah ringkasan...
 
 // --- Express App Setup ---
 const app = express();
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
@@ -811,10 +856,11 @@ app.post('/api/convert-pdf', async (req, res) => {
       return res.status(400).json({ error: 'Missing docxBase64 payload' });
     }
 
-    const secret = 
-      process.env.CONVERTAPI_SECRET || 
-      process.env.VITE_CONVERTAPI_SECRET || 
-      'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb';
+    const secret = (
+      process.env.CONVERTAPI_SECRET ||
+      process.env.VITE_CONVERTAPI_SECRET ||
+      'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb'
+    ).trim();
 
     const docxBuffer = Buffer.from(docxBase64, 'base64');
     const formData = new FormData();
@@ -822,23 +868,34 @@ app.post('/api/convert-pdf', async (req, res) => {
     formData.append('File', blob, fileName || 'document.docx');
     formData.append('StoreFile', 'false');
 
-    const convertRes = await fetch(`https://v2.convertapi.com/convert/docx/to/pdf?Secret=${encodeURIComponent(secret)}`, {
-      method: 'POST',
-      body: formData,
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    let convertRes: Response;
+    try {
+      convertRes = await fetch(`https://v2.convertapi.com/convert/docx/to/pdf?Secret=${encodeURIComponent(secret)}`, {
+        method: 'POST',
+        body: formData,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
 
     if (!convertRes.ok) {
       const errText = await convertRes.text();
       return res.status(convertRes.status).json({ error: `ConvertAPI error: ${errText}` });
     }
 
-    const result = await convertRes.json();
+    const result: any = await convertRes.json();
     if (result.Files && result.Files.length > 0) {
       const fileItem = result.Files[0];
       if (fileItem.FileData) {
         return res.json({ pdfBase64: fileItem.FileData });
       } else if (fileItem.Url) {
         const fileRes = await fetch(fileItem.Url);
+        if (!fileRes.ok) {
+          return res.status(502).json({ error: `Gagal mengunduh PDF hasil konversi (HTTP ${fileRes.status}).` });
+        }
         const arrayBuf = await fileRes.arrayBuffer();
         const base64 = Buffer.from(arrayBuf).toString('base64');
         return res.json({ pdfBase64: base64 });
@@ -866,43 +923,50 @@ app.get('/api/ai-summary', async (req, res) => {
 // AI Interactive Chatbot endpoint (ON-DEMAND & CHAT-BASED)
 app.post('/api/ai-chat', async (req, res) => {
   try {
-    const { message, history } = req.body;
-    if (!message) {
+    const { message, history, userName, userRole } = req.body;
+    if (!message || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'Message is required.' });
     }
+
+    const cleanUserName = typeof userName === 'string' && userName.trim() ? userName.trim() : 'Tim ARP';
+    const cleanUserRole = typeof userRole === 'string' && userRole.trim() ? userRole.trim() : 'Staff Operasional';
 
     const dbState = await dbManager.getFullState();
 
     if (!isGeminiConfigured()) {
       return res.json({
-        reply: `Halo Zulfan! (Koneksi AI Lokal): Saya menerima pertanyaan Anda: "${message}". Untuk mendapatkan analisis cerdas, hubungkan GEMINI_API_KEY di Secrets panel.`
+        reply: `Halo ${cleanUserName}! (Koneksi AI Lokal): Saya menerima pertanyaan Anda: "${message}". Untuk mendapatkan analisis cerdas, hubungkan GEMINI_API_KEY di panel environment server.`
       });
     }
 
     const ai = getAIClient();
 
-    // Map frontend history to Gemini content structure
+    // Map frontend history to Gemini content structure (capped to last 20 valid turns)
     const contents: any[] = [];
     if (history && Array.isArray(history)) {
-      history.forEach((h: any) => {
-        contents.push({
-          role: h.role === 'model' ? 'model' : 'user',
-          parts: [{ text: h.text }]
+      history
+        .filter((h: any) => h && typeof h.text === 'string' && h.text.trim())
+        .slice(-20)
+        .forEach((h: any) => {
+          contents.push({
+            role: h.role === 'model' ? 'model' : 'user',
+            parts: [{ text: h.text.trim() }]
+          });
         });
-      });
     }
     contents.push({
       role: 'user',
-      parts: [{ text: message }]
+      parts: [{ text: message.trim() }]
     });
 
     const systemInstruction = `
-Anda adalah AksaraSync AI, asisten manajemen operasional PJK3 (Perusahaan Jasa Keselamatan dan Kesehatan Kerja) cerdas.
-Pengguna saat ini adalah Zulfan (IT Staff / Support Staff). Sapa dia dengan hangat dan sopan (seperti "Halo Zulfan") ketika memulai percakapan pertama kali.
+Anda adalah AksaraSync AI, asisten manajemen operasional PJK3 (Perusahaan Jasa Keselamatan dan Kesehatan Kerja) PT Aksara Riksa Perdana.
+Pengguna saat ini adalah ${cleanUserName} (${cleanUserRole}). Sapa dia dengan hangat dan sopan menggunakan namanya ("${cleanUserName}") jika relevan.
+Jam operasional kantor adalah Senin–Jumat 09:00–17:00 WIB dan Sabtu 09:00–14:00 WIB (Minggu Libur/Lembur).
 
 DATA OPERASIONAL SAAT INI (REAL-TIME DARI DATABASE SUPABASE):
-1. Daftar Manpower (Karyawan Ahli & Support):
-${JSON.stringify(dbState.manpower, null, 2)}
+1. Daftar Manpower Aktif (Karyawan Ahli & Support):
+${JSON.stringify(sanitizeManpowerForAI(dbState.manpower), null, 2)}
 
 2. Daftar Unit Alat Teknis K3:
 ${JSON.stringify(dbState.units, null, 2)}
@@ -910,15 +974,18 @@ ${JSON.stringify(dbState.units, null, 2)}
 3. Daftar Jadwal/Agenda Kerja Aktif:
 ${JSON.stringify(dbState.schedules.filter(s => s.status !== 'Cancelled'), null, 2)}
 
+4. Daftar Ketidakhadiran (Sakit / Cuti / Izin):
+${JSON.stringify(dbState.absences || [], null, 2)}
+
 Tugas Anda:
 - Jawab pertanyaan pengguna dengan akurat, tajam, profesional, dan langsung ke intinya berdasarkan data riil di atas.
-- Jika pengguna meminta ringkasan (harian, mingguan, atau bulanan), buatlah analisis operasional yang mendalam, berbobot, terstruktur, serta tunjukkan poin-poin krusial (seperti proyek berprioritas tinggi P1, personil yang sibuk atau tumpang tindih, dll.).
+- Jika pengguna meminta ringkasan (harian, mingguan, atau bulanan), buatlah analisis operasional yang mendalam, berbobot, terstruktur, serta tunjukkan poin-poin krusial (seperti proyek berprioritas tinggi P1, personil yang sibuk, izin/sakit, atau tumpang tindih).
 - Nada bicara: Optimis, profesional, solutif, amanah, dan berorientasi pada kelancaran operasi K3 di lapangan.
 - Gunakan bahasa Indonesia yang baik dan profesional.
 `;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash',
+      model: GEMINI_MODEL,
       contents: contents,
       config: {
         systemInstruction: systemInstruction
@@ -957,7 +1024,7 @@ Format output: Berikan penjelasan yang rapi menggunakan Markdown, langsung ke po
 `;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash',
+      model: GEMINI_MODEL,
       contents: prompt,
       config: {
         systemInstruction: 'Anda adalah Manajer Keselamatan Lapangan & Analis Risiko Operasional K3 senior.'
@@ -979,14 +1046,10 @@ app.post('/api/push-subscribe', async (req, res) => {
       return res.status(400).json({ error: 'Invalid subscription object.' });
     }
 
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-
-    if (!supabaseUrl || !supabaseKey) {
+    const supa = getAdminSupabase();
+    if (!supa) {
       return res.status(500).json({ error: 'Supabase credentials not configured on server.' });
     }
-
-    const supa = createClient(supabaseUrl, supabaseKey);
 
     // Upsert: update if endpoint already exists, insert if new
     const { error } = await supa.from('push_subscriptions').upsert(
@@ -1013,13 +1076,13 @@ app.post('/api/push-subscribe', async (req, res) => {
 });
 
 // ── POST /api/push-send ───────────────────────────────────────────────────
-// Called by Supabase Webhook when schedules or manpower_absences change.
-// Fetches all stored subscriptions and sends push to every device.
+// Called by Supabase Webhook or frontend when schedules change.
+// Fetches stored subscriptions and sends push notifications.
 app.post('/api/push-send', async (req, res) => {
   try {
-    const pubKey = process.env.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY;
-    const privKey = process.env.VAPID_PRIVATE_KEY || VAPID_PRIVATE_KEY;
-    const subject = process.env.VAPID_SUBJECT || VAPID_SUBJECT || 'mailto:admin@aksarasync.com';
+    const pubKey = (process.env.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY || '').trim();
+    const privKey = (process.env.VAPID_PRIVATE_KEY || VAPID_PRIVATE_KEY || '').trim();
+    const subject = (process.env.VAPID_SUBJECT || VAPID_SUBJECT || 'mailto:admin@aksarasync.com').trim();
 
     if (!pubKey || !privKey) {
       return res.status(500).json({ error: 'VAPID keys not configured in server environment.' });
@@ -1033,6 +1096,8 @@ app.post('/api/push-send', async (req, res) => {
     const table = payload?.table || 'schedules';
     const record = payload?.record || payload?.new || {};
     const eventType = payload?.type || 'INSERT';
+    const isTestPush = payload?.type === 'TEST' || payload?.action === 'test';
+    const targetEndpoint = typeof payload?.targetEndpoint === 'string' ? payload.targetEndpoint.trim() : '';
 
     // Absensi / Presensi bersifat privasi: tidak disiarkan ke push notification publik
     if (table === 'manpower_absences' || payload?.tag === 'aksarasync-attendance' || payload?.tag === 'aksarasync-absence') {
@@ -1044,7 +1109,7 @@ app.post('/api/push-send', async (req, res) => {
     let body = 'Ada pembaruan baru di database.';
     let tag = payload?.tag || 'aksarasync-general';
 
-    if (payload?.type === 'TEST' || payload?.action === 'test') {
+    if (isTestPush) {
       title = payload?.title || '🔔 Tes Notifikasi AksaraSync AI';
       body = payload?.body || 'Mantap! Notifikasi banner HP Anda berhasil terhubung dan aktif! 🎉';
       tag = 'aksarasync-test';
@@ -1061,17 +1126,21 @@ app.post('/api/push-send', async (req, res) => {
       const bulanShort = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
       const fmtDate = (d?: string) => {
         if (!d) return '';
-        const p = d.split('-');
+        const p = String(d).trim().slice(0, 10).split('-');
         if (p.length < 3) return d;
         const m = parseInt(p[1], 10) - 1;
-        return `${parseInt(p[2], 10)} ${bulanId[m] || p[1]} ${p[0]}`;
+        const dayNum = parseInt(p[2], 10);
+        if (isNaN(m) || isNaN(dayNum) || m < 0 || m > 11) return d;
+        return `${dayNum} ${bulanId[m]} ${p[0]}`;
       };
       const fmtDateShort = (d?: string) => {
         if (!d) return '';
-        const p = d.split('-');
+        const p = String(d).trim().slice(0, 10).split('-');
         if (p.length < 3) return d;
         const m = parseInt(p[1], 10) - 1;
-        return `${parseInt(p[2], 10)} ${bulanShort[m] || p[1]}`;
+        const dayNum = parseInt(p[2], 10);
+        if (isNaN(m) || isNaN(dayNum) || m < 0 || m > 11) return d;
+        return `${dayNum} ${bulanShort[m]}`;
       };
 
       const startDate = record.start_date || '';
@@ -1085,9 +1154,9 @@ app.post('/api/push-send', async (req, res) => {
         }
       }
 
-      let timeStr = '08:00 WIB';
+      let timeStr = '09:00 WIB';
       if (record.is_until_finished) {
-        timeStr = `${record.start_time || '08:00'} WIB - Selesai`;
+        timeStr = `${record.start_time || '09:00'} WIB - Selesai`;
       } else if (record.start_time && record.end_time) {
         timeStr = `${record.start_time} - ${record.end_time} WIB`;
       } else if (record.start_time) {
@@ -1153,32 +1222,33 @@ app.post('/api/push-send', async (req, res) => {
 
     const pushPayload = JSON.stringify({ title, body, tag, url: '/' });
 
-    // Fetch all subscriptions from Supabase
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-
-    if (!supabaseUrl || !supabaseKey) {
+    const supa = getAdminSupabase();
+    if (!supa) {
       return res.status(500).json({ error: 'Supabase credentials not configured on server.' });
     }
 
-    const supa = createClient(supabaseUrl, supabaseKey);
-
-    // Simpan notifikasi ke database agar tidak hilang saat app ditutup
-    try {
-      const { error: logError } = await supa.from('notifications_log').insert([{
-        title: title,
-        message: body,
-        priority: payload.priority || (tag && tag.includes('cancel') ? 'P1' : (tag && (tag.includes('riksa') || tag.includes('meeting') || tag.includes('survey')) ? 'P2' : 'P3')),
-        is_read: false
-      }]);
-      if (logError) console.error('[Push] Failed to log notification:', logError.message);
-    } catch (e) {
-      console.error('[Push] Failed to log notification (exception):', e);
+    // Simpan notifikasi nyata ke database (jangan polusi log untuk tombol TEST)
+    if (!isTestPush) {
+      try {
+        const { error: logError } = await supa.from('notifications_log').insert([{
+          title: title,
+          message: body,
+          priority: payload.priority || (tag && tag.includes('cancel') ? 'P1' : (tag && (tag.includes('riksa') || tag.includes('meeting') || tag.includes('survey')) ? 'P2' : 'P3')),
+          is_read: false
+        }]);
+        if (logError) console.error('[Push] Failed to log notification:', logError.message);
+      } catch (e) {
+        console.error('[Push] Failed to log notification (exception):', e);
+      }
     }
 
-    const { data: subscriptions, error: fetchError } = await supa
-      .from('push_subscriptions')
-      .select('*');
+    // Untuk TEST push dengan targetEndpoint, kirim hanya ke perangkat pengirim agar tidak spam HP tim lain
+    let subQuery = supa.from('push_subscriptions').select('*');
+    if (isTestPush && targetEndpoint) {
+      subQuery = subQuery.eq('endpoint', targetEndpoint);
+    }
+
+    const { data: subscriptions, error: fetchError } = await subQuery;
 
     if (fetchError) {
       console.error('[Push] Failed to fetch subscriptions from push_subscriptions:', fetchError.message);
@@ -1186,13 +1256,13 @@ app.post('/api/push-send', async (req, res) => {
     }
 
     if (!subscriptions || subscriptions.length === 0) {
-      console.warn('[Push] Zero subscriptions found in push_subscriptions table.');
+      console.warn('[Push] Zero matching subscriptions found in push_subscriptions table.');
       return res.json({ success: true, sent: 0, message: 'Belum ada perangkat yang terdaftar di database push_subscriptions.' });
     }
 
-    console.log(`[Push] Broadcasting to ${subscriptions.length} registered device(s)...`);
+    console.log(`[Push] Sending to ${subscriptions.length} registered device(s)...`);
 
-    // Send push to all subscriptions in parallel
+    // Send push to target subscriptions in parallel
     const results = await Promise.allSettled(
       subscriptions.map(async (sub: any) => {
         const pushSub = {
@@ -1201,15 +1271,16 @@ app.post('/api/push-send', async (req, res) => {
         };
         try {
           await webpush.sendNotification(pushSub, pushPayload);
+          return true;
         } catch (pushErr: any) {
           console.error('[Push Send Error for sub]:', pushErr.statusCode, pushErr.message);
-          // Remove expired/invalid subscriptions (410 Gone)
-          if (pushErr.statusCode === 410 || pushErr.statusCode === 404) {
-            console.log('[Push] Removing expired subscription:', sub.endpoint.substring(0, 60));
+          // Remove expired/invalid subscriptions (410 Gone, 404 Not Found, 401/403 Auth revoked)
+          if ([410, 404, 401, 403].includes(pushErr.statusCode)) {
+            console.log('[Push] Removing dead subscription:', sub.endpoint.substring(0, 60));
             await supa.from('push_subscriptions').delete().eq('endpoint', sub.endpoint);
-          } else {
-            throw pushErr;
           }
+          // Rethrow so failed/expired devices are NOT counted as delivered
+          throw pushErr;
         }
       })
     );
@@ -1235,9 +1306,10 @@ function bufferToStream(buffer: Buffer) {
 async function findOrCreateFolder(folderName: string, parentId?: string): Promise<string> {
   const drive = google.drive({ version: 'v3', auth: googleAuth });
   
-  let query = `name = '${folderName.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+  const escapedName = folderName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  let query = `name = '${escapedName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
   if (parentId) {
-    query += ` and '${parentId}' in parents`;
+    query += ` and '${parentId.replace(/'/g, "\\'")}' in parents`;
   }
   
   const response = await drive.files.list({
@@ -1273,7 +1345,7 @@ async function uploadToGoogleDrive(
   base64Data: string,
   clientName: string,
   category: string
-): Promise<{ fileId: string; webViewLink: string }> {
+): Promise<{ fileId: string; webViewLink: string; fileSize: number }> {
   const drive = google.drive({ version: 'v3', auth: googleAuth });
   
   // Find or Create Client Folder
@@ -1283,7 +1355,8 @@ async function uploadToGoogleDrive(
   const categoryFolderId = await findOrCreateFolder(category, clientFolderId);
   
   // Upload File
-  const base64Body = base64Data.substring(base64Data.indexOf(',') + 1);
+  const commaIdx = base64Data.indexOf(',');
+  const base64Body = commaIdx >= 0 ? base64Data.substring(commaIdx + 1) : base64Data;
   const buffer = Buffer.from(base64Body, 'base64');
   
   const media = {
@@ -1322,6 +1395,7 @@ async function uploadToGoogleDrive(
   return {
     fileId,
     webViewLink: fileInfo.data.webViewLink!,
+    fileSize: buffer.length,
   };
 }
 
@@ -1338,14 +1412,11 @@ async function deleteFromGoogleDrive(fileId: string): Promise<void> {
 app.get('/api/schedule-files/:scheduleId', async (req, res) => {
   try {
     const { scheduleId } = req.params;
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-
-    if (!supabaseUrl || !supabaseKey) {
+    const supa = getAdminSupabase();
+    if (!supa) {
       return res.status(500).json({ error: 'Supabase not configured on server.' });
     }
 
-    const supa = createClient(supabaseUrl, supabaseKey);
     const { data, error } = await supa
       .from('schedule_files')
       .select('*')
@@ -1383,18 +1454,16 @@ app.post('/api/upload-drive', async (req, res) => {
     );
 
     // 2. Insert metadata into Supabase
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-
-    if (!supabaseUrl || !supabaseKey) {
+    const supa = getAdminSupabase();
+    if (!supa) {
+      await deleteFromGoogleDrive(uploadResult.fileId).catch(() => {});
       return res.status(500).json({ error: 'Supabase not configured on server.' });
     }
 
-    const supa = createClient(supabaseUrl, supabaseKey);
     const { data, error } = await supa.from('schedule_files').insert([{
       schedule_id: scheduleId || null,
       file_name: fileName,
-      file_size: Math.round((base64Data.length * 3) / 4),
+      file_size: uploadResult.fileSize,
       category,
       google_drive_link: uploadResult.webViewLink,
       google_file_id: uploadResult.fileId
@@ -1425,14 +1494,11 @@ app.post('/api/delete-drive', async (req, res) => {
       return res.status(400).json({ error: 'Missing required parameter: fileId.' });
     }
 
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-
-    if (!supabaseUrl || !supabaseKey) {
+    const supa = getAdminSupabase();
+    if (!supa) {
       return res.status(500).json({ error: 'Supabase not configured on server.' });
     }
 
-    const supa = createClient(supabaseUrl, supabaseKey);
     const { data, error } = await supa
       .from('schedule_files')
       .select('google_file_id')
@@ -1459,44 +1525,71 @@ app.post('/api/delete-drive', async (req, res) => {
   }
 });
 
-// ── Penomoran: Sinkron Data ke Google Sheets (Single Record & Rebuild All) ──
+// ── Penomoran: Sinkron Data ke Google Sheets (Single Record, Batch Upsert & Rebuild All) ──
 app.post('/api/penomoran/sync-sheets', async (req, res) => {
   try {
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-    const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
     const gasUrl = (req.body?.gas_url || process.env.GAS_PENOMORAN_URL || process.env.VITE_GAS_PENOMORAN_URL || '').trim();
 
     if (!gasUrl) {
       return res.status(400).json({ error: 'GAS_PENOMORAN_URL belum dikonfigurasi di server atau request body.' });
     }
 
+    if (!GAS_URL_ALLOWLIST.test(gasUrl)) {
+      return res.status(400).json({ error: 'URL Google Apps Script tidak valid (harus berformat https://script.google.com/macros/s/.../exec).' });
+    }
+
+    const postToGas = async (bodyObj: Record<string, any>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30000);
+      try {
+        const gasResponse = await fetch(gasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(bodyObj),
+          signal: controller.signal
+        });
+        const text = await gasResponse.text().catch(() => '');
+        let parsed: any = null;
+        try {
+          parsed = text ? JSON.parse(text) : { success: gasResponse.ok };
+        } catch {
+          if (/<!doctype html|<html/i.test(text)) {
+            return { ok: false, status: 502, error: 'GAS mengembalikan HTML error/login page. Pastikan Web App di-deploy untuk Anyone.' };
+          }
+          parsed = { success: gasResponse.ok, raw: text };
+        }
+        if (!gasResponse.ok || parsed?.error || parsed?.success === false) {
+          return { ok: false, status: gasResponse.ok ? 502 : gasResponse.status, error: parsed?.error || parsed?.message || `GAS HTTP ${gasResponse.status}`, data: parsed };
+        }
+        return { ok: true, status: 200, data: parsed };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     // MODE 1: SINKRONISASI SINGLE RECORD (Nomor baru atau pembatalan nomor)
     if (req.body?.record) {
       const record = req.body.record;
       console.log(`[Penomoran Sync] Forwarding single record (Tab: ${record.jenis_nama || record.jenis_kode}, No: ${record.no_urut}) to GAS`);
-      
-      const gasResponse = await fetch(gasUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ record })
-      });
 
-      const gasResult = await gasResponse.json().catch(() => ({ success: true, tab: record.jenis_nama, no: record.no_urut }));
+      const gasOut = await postToGas({ record });
+      if (!gasOut.ok) {
+        return res.status(gasOut.status).json({ error: gasOut.error || 'Gagal sinkronisasi ke Google Sheets.' });
+      }
       return res.json({
         success: true,
         message: `Berhasil menyinkronkan nomor ${record.no_urut} ke Google Sheets.`,
-        gasResult
+        gasResult: gasOut.data
       });
     }
 
-    // MODE 2: REBUILD ALL TABS (Manual Rebuild / Batch Sync)
+    // MODE 2: BATCH UPSERT / REBUILD ALL TABS
     let formattedRecords = req.body?.records;
+    const requestedAction = req.body?.action === 'batch_upsert' ? 'batch_upsert' : 'rebuild_all';
+    const supa = getAdminSupabase();
 
     // Jika records tidak dikirim dari client, ambil dari Supabase jika kredensial tersedia di server
-    if (!formattedRecords && supabaseUrl && supabaseKey) {
-      const supa = createClient(supabaseUrl, supabaseKey);
-
-      // Ambil seluruh nomor dokumen yang ada di database tahun 2026
+    if (!formattedRecords && supa) {
       const { data: rows, error: fetchErr } = await supa
         .from('pn_nomor')
         .select(`
@@ -1531,9 +1624,15 @@ app.post('/api/penomoran/sync-sheets', async (req, res) => {
         if (u.auth_id) userMap.set(u.auth_id, u.full_name || u.username);
       });
 
+      const idToNoUrut = new Map<string, number>();
+      (rows || []).forEach((r: any) => {
+        if (r.id) idToNoUrut.set(r.id, r.no_urut);
+      });
+
       formattedRecords = (rows || []).map((r: any) => ({
         jenis_kode: r.pn_jenis?.kode || '',
         jenis_nama: r.pn_jenis?.nama || '',
+        pad_digit: r.pn_jenis?.pad_digit ?? null,
         tahun: r.tahun,
         no_urut: r.no_urut,
         tanggal: r.tanggal,
@@ -1541,7 +1640,7 @@ app.post('/api/penomoran/sync-sheets', async (req, res) => {
         klien: r.klien || '',
         perihal: r.perihal || '',
         ref: r.ref || '',
-        revisi_dari_no: r.revisi_dari ? r.revisi_dari.no_urut : null,
+        revisi_dari_no: r.revisi_dari ? (idToNoUrut.get(r.revisi_dari) ?? null) : null,
         status: r.status,
         alasan_batal: r.alasan_batal || ''
       }));
@@ -1561,23 +1660,21 @@ app.post('/api/penomoran/sync-sheets', async (req, res) => {
       return res.status(400).json({ error: 'Tidak ada data rekaman (records) yang diberikan untuk sinkronisasi.' });
     }
 
-    // Kirim bulk payload ke Google Apps Script Web App dengan header text/plain (CORS-friendly)
-    const gasResponse = await fetch(gasUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'rebuild_all',
-        records: formattedRecords
-      })
+    // Kirim bulk payload ke Google Apps Script Web App sesuai action ('batch_upsert' atau 'rebuild_all')
+    const gasOut = await postToGas({
+      action: requestedAction,
+      records: formattedRecords
     });
 
-    const gasResult = await gasResponse.json().catch(() => ({ success: true, count: formattedRecords.length }));
+    if (!gasOut.ok) {
+      return res.status(gasOut.status).json({ error: gasOut.error || 'Gagal menyinkronkan batch ke Google Sheets.' });
+    }
 
     return res.json({
       success: true,
       message: `Berhasil menyinkronkan ${formattedRecords.length} nomor ke Google Sheets.`,
       count: formattedRecords.length,
-      gasResult
+      gasResult: gasOut.data
     });
   } catch (err: any) {
     console.error('[Penomoran Sync Sheets Error]:', err);

@@ -3,14 +3,16 @@
  * SPDX-License-Identifier: Apache-2.5
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   X, Plus, Trash2, Edit2, User, Check, Briefcase, Award, 
-  Search, RefreshCw, AlertCircle, CalendarDays, KeyRound, ShieldAlert 
+  Search, RefreshCw, AlertCircle, CalendarDays, KeyRound, ShieldAlert, Lock 
 } from 'lucide-react';
 import { Manpower, ManpowerAbsence } from '../types';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useUser } from '../context/UserContext';
+import { toWibDate } from '../lib/dateUtils';
+import { isAllowedAttendanceAdmin } from './AttendanceRecapModule';
 
 interface ManpowerManagementProps {
   manpowerList: Manpower[];
@@ -35,13 +37,49 @@ export default function ManpowerManagement({
   onRefreshAll, 
   onClose 
 }: ManpowerManagementProps) {
-  const { appUsers = [], refreshUsers } = useUser();
+  const { activeUser, activeUserEmail, currentUser, appUsers = [], refreshUsers } = useUser();
   const [activeTab, setActiveTab] = useState<'manpower' | 'absences' | 'login_profiles'>('manpower');
+
+  // Gate Otoritas Administrasi (IT Admin, Manager, Leader, Owner/Direktur, Marsya, Aulia)
+  const canManageAdmin = useMemo(() => {
+    const uname = (activeUser || currentUser?.username || '').toLowerCase().trim();
+    const email = (activeUserEmail || currentUser?.email || '').toLowerCase().trim();
+    const role = (currentUser?.role || '').toLowerCase();
+    const division = (currentUser?.division || '').toLowerCase();
+    return Boolean(
+      isAllowedAttendanceAdmin(uname) ||
+      isAllowedAttendanceAdmin(email) ||
+      uname === 'angga' ||
+      uname.includes('nisa') ||
+      /\bit\b/i.test(role) ||
+      division === 'it' ||
+      role.includes('leader') ||
+      role.includes('manager') ||
+      role.includes('superadmin') ||
+      role.includes('admin') ||
+      role.includes('direktur') ||
+      role.includes('director') ||
+      role.includes('owner')
+    );
+  }, [activeUser, activeUserEmail, currentUser]);
 
   // UI state
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const msgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const formContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const scheduleClearSuccess = (ms = 3000) => {
+    if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    msgTimerRef.current = setTimeout(() => setSuccessMsg(null), ms);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    };
+  }, []);
 
   // ==========================================
   // TAB 1: MANPOWER DIRECTORY STATE & HANDLERS
@@ -124,6 +162,9 @@ export default function ManpowerManagement({
     setSelectedSkps(person.skp || []);
     setError(null);
     setSuccessMsg(null);
+    setTimeout(() => {
+      formContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 50);
   };
 
   const handleSaveManpower = async (e: React.FormEvent) => {
@@ -182,7 +223,7 @@ export default function ManpowerManagement({
 
       await onRefreshAll();
       resetForm();
-      setTimeout(() => setSuccessMsg(null), 3000);
+      scheduleClearSuccess(3000);
     } catch (err: any) {
       console.error('[Manpower Save Error]:', err);
       setError(err?.message || 'Gagal menyimpan data ke database.');
@@ -219,7 +260,7 @@ export default function ManpowerManagement({
       if (editingId === person.id) {
         resetForm();
       }
-      setTimeout(() => setSuccessMsg(null), 3000);
+      scheduleClearSuccess(3000);
     } catch (err: any) {
       console.error('[Manpower Delete Error]:', err);
       setError(err?.message || 'Gagal menghapus data dari database.');
@@ -232,9 +273,14 @@ export default function ManpowerManagement({
   // TAB 2: LEAVES & ABSENCES STATE & HANDLERS
   // ==========================================
   const [absenceManpowerId, setAbsenceManpowerId] = useState('');
-  const [absenceDate, setAbsenceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [absenceDate, setAbsenceDate] = useState(() => toWibDate(new Date()));
   const [absenceType, setAbsenceType] = useState<'Sakit' | 'Cuti' | 'Izin'>('Sakit');
   const [absenceReason, setAbsenceReason] = useState('');
+
+  const activeManpowerForAbsence = useMemo(
+    () => manpowerList.filter(m => m.status_aktif !== false),
+    [manpowerList]
+  );
 
   const handleSaveAbsence = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -259,15 +305,27 @@ export default function ManpowerManagement({
     };
 
     try {
-      // 1. Attempt Supabase insert
+      // 1. Attempt Supabase upsert (hindari duplikat untuk manpower_id + date yang sama)
       if (isSupabaseConfigured && supabase) {
-        const { error: dbErr } = await supabase
+        const { error: upsertErr } = await supabase
           .from('manpower_absences')
-          .insert([newAbsenceObj]);
+          .upsert([newAbsenceObj], { onConflict: 'manpower_id,date' });
 
-        if (dbErr) {
-          console.warn('[Absence Supabase Error] Table might not exist yet, falling back to LocalStorage:', dbErr);
-          throw dbErr;
+        if (upsertErr) {
+          // Fallback: hapus baris lama lalu insert jika tabel belum punya unique index (manpower_id, date)
+          await supabase
+            .from('manpower_absences')
+            .delete()
+            .match({ manpower_id: absenceManpowerId, date: absenceDate });
+
+          const { error: insertErr } = await supabase
+            .from('manpower_absences')
+            .insert([newAbsenceObj]);
+
+          if (insertErr) {
+            console.warn('[Absence Supabase Error] Falling back to LocalStorage:', insertErr);
+            throw insertErr;
+          }
         }
         setSuccessMsg('Berhasil mencatat ketidakhadiran di cloud database.');
       } else {
@@ -316,10 +374,12 @@ export default function ManpowerManagement({
         }
       } catch (e) {}
 
-      await onRefreshAll();
+      try {
+        await onRefreshAll();
+      } catch (e) {}
       setAbsenceReason('');
       setLoading(false);
-      setTimeout(() => setSuccessMsg(null), 3000);
+      scheduleClearSuccess(3000);
     }
   };
 
@@ -338,58 +398,71 @@ export default function ManpowerManagement({
           .match({ manpower_id: manpowerId, date: date });
 
         if (dbErr) {
-          console.warn('[Absence Delete DB Warning]:', dbErr);
+          throw new Error(`Gagal menghapus dari database cloud: ${dbErr.message}`);
         }
       }
-    } catch (e) {}
 
-    // Always mirror/cleanup in LocalStorage
-    const local = localStorage.getItem('local_manpower_absences');
-    if (local) {
-      try {
-        let localList = JSON.parse(local);
-        localList = localList.filter((a: any) => !(a.manpower_id === manpowerId && a.date === date) && a.id !== id);
-        localStorage.setItem('local_manpower_absences', JSON.stringify(localList));
-      } catch (e) {}
-    }
-
-    // Mirror delete to Google Apps Script if connected
-    try {
-      const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbwJ7Cj-z2P14FGZbN2J_hFfwRA8-6LMmWShJTV_2Med6TUEfCfYfywqbwLmS3gsrk34IA/exec';
-      const gasUrl = localStorage.getItem('gas_attendance_url') || (import.meta as any).env?.VITE_GAS_ATTENDANCE_URL || DEFAULT_GAS_URL;
-      if (gasUrl) {
-        const selectedPerson = manpowerList.find(m => m.id === manpowerId);
-        fetch(gasUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'delete_absence',
-            employee_name: selectedPerson?.name || '',
-            date: date
-          })
-        }).catch(err => console.warn('[GAS Absence Delete Warning]', err));
+      // Always mirror/cleanup in LocalStorage
+      const local = localStorage.getItem('local_manpower_absences');
+      if (local) {
+        try {
+          let localList = JSON.parse(local);
+          localList = localList.filter((a: any) => !(a.manpower_id === manpowerId && a.date === date) && a.id !== id);
+          localStorage.setItem('local_manpower_absences', JSON.stringify(localList));
+        } catch (e) {}
       }
-    } catch (e) {}
 
-    setSuccessMsg('Berhasil menghapus pencatatan absensi.');
-    await onRefreshAll();
-    setLoading(false);
-    setTimeout(() => setSuccessMsg(null), 3000);
+      // Mirror delete to Google Apps Script if connected
+      try {
+        const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbwJ7Cj-z2P14FGZbN2J_hFfwRA8-6LMmWShJTV_2Med6TUEfCfYfywqbwLmS3gsrk34IA/exec';
+        const gasUrl = localStorage.getItem('gas_attendance_url') || (import.meta as any).env?.VITE_GAS_ATTENDANCE_URL || DEFAULT_GAS_URL;
+        if (gasUrl) {
+          const selectedPerson = manpowerList.find(m => m.id === manpowerId);
+          fetch(gasUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'delete_absence',
+              employee_name: selectedPerson?.nama_lengkap || selectedPerson?.name || '',
+              date: date
+            })
+          }).catch(err => console.warn('[GAS Absence Delete Warning]', err));
+        }
+      } catch (e) {}
+
+      setSuccessMsg('Berhasil menghapus pencatatan absensi.');
+      await onRefreshAll();
+      scheduleClearSuccess(3000);
+    } catch (err: any) {
+      console.error('[Absence Delete Error]:', err);
+      setError(err?.message || 'Gagal menghapus pencatatan absensi.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   // ==========================================
   // TAB 3: LOGIN PROFILES STATE & HANDLERS
   // ==========================================
   const [newUsername, setNewUsername] = useState('');
+  const [newFullName, setNewFullName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserRole, setNewUserRole] = useState('Ahli Spesialis');
 
   const handleAddLoginProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedUser = newUsername.trim();
+    const trimmedUser = newUsername.trim().replace(/\s+/g, '');
     if (!trimmedUser) {
-      setError('Nama profil tidak boleh kosong.');
+      setError('Username profil tidak boleh kosong.');
       return;
     }
+    if (/\s/.test(newUsername.trim())) {
+      setError('Username tidak boleh mengandung spasi (contoh: habsi, fatwa, ayu).');
+      return;
+    }
+
+    const emailToSave = (newUserEmail.trim() || `${trimmedUser.toLowerCase()}@aksarariksapjk3.com`).toLowerCase();
+    const fullNameToSave = newFullName.trim() || trimmedUser;
 
     setLoading(true);
     setError(null);
@@ -400,10 +473,13 @@ export default function ManpowerManagement({
         throw new Error('Supabase tidak terhubung. Tidak bisa menambahkan profil login.');
       }
 
-      // Check if username already exists
-      const exists = appUsers.some(u => u.username.toLowerCase() === trimmedUser.toLowerCase());
+      // Check if username or email already exists
+      const exists = appUsers.some(u =>
+        u.username.toLowerCase() === trimmedUser.toLowerCase() ||
+        (u.email && u.email.toLowerCase() === emailToSave)
+      );
       if (exists) {
-        throw new Error(`Profil login "${trimmedUser}" sudah terdaftar.`);
+        throw new Error(`Profil login "${trimmedUser}" atau email "${emailToSave}" sudah terdaftar.`);
       }
 
       const newId = 'u_' + Math.random().toString(36).substring(2, 9);
@@ -412,24 +488,35 @@ export default function ManpowerManagement({
         .insert([{
           id: newId,
           username: trimmedUser,
+          full_name: fullNameToSave,
+          email: emailToSave,
           role: newUserRole
         }]);
 
       if (dbErr) throw dbErr;
 
-      setSuccessMsg(`Berhasil mendaftarkan akun login baru: ${trimmedUser}`);
+      setSuccessMsg(`Berhasil mendaftarkan profil akun: ${trimmedUser} (${emailToSave})`);
       setNewUsername('');
+      setNewFullName('');
+      setNewUserEmail('');
       await refreshUsers();
+      scheduleClearSuccess(3500);
     } catch (err: any) {
       console.error('[Add Login Profile Error]:', err);
       setError(err?.message || 'Gagal mendaftarkan profil login.');
     } finally {
       setLoading(false);
-      setTimeout(() => setSuccessMsg(null), 3500);
     }
   };
 
   const handleDeleteLoginProfile = async (userId: string, userName: string) => {
+    if (
+      currentUser?.id === userId ||
+      (activeUser && activeUser.toLowerCase() === userName.toLowerCase())
+    ) {
+      setError('Anda tidak dapat menghapus akun yang sedang Anda gunakan saat ini.');
+      return;
+    }
     if (appUsers.length <= 1) {
       setError('Gagal menghapus. Minimal harus menyisakan 1 profil login di sistem.');
       return;
@@ -456,14 +543,35 @@ export default function ManpowerManagement({
 
       setSuccessMsg(`Berhasil menghapus akun login: ${userName}`);
       await refreshUsers();
+      scheduleClearSuccess(3000);
     } catch (err: any) {
       console.error('[Delete Login Profile Error]:', err);
       setError(err?.message || 'Gagal menghapus profil login.');
     } finally {
       setLoading(false);
-      setTimeout(() => setSuccessMsg(null), 3000);
     }
   };
+
+  if (!canManageAdmin) {
+    return (
+      <div className="bg-white rounded-3xl border border-rose-200 shadow-2xl max-w-md w-full p-8 text-center space-y-4">
+        <div className="inline-flex items-center justify-center p-4 bg-rose-50 border border-rose-100 rounded-2xl text-rose-500 mx-auto">
+          <Lock className="h-8 w-8" />
+        </div>
+        <h2 className="text-lg font-black text-slate-800 tracking-tight">Akses Administrasi Terbatas</h2>
+        <p className="text-xs text-slate-500 leading-relaxed">
+          Modul <strong>Pusat Administrasi & Kelola Manpower</strong> hanya dapat diakses oleh Administrator, IT, Leader, atau Manajemen PT Aksara Riksa Perdana.
+        </p>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-all cursor-pointer"
+        >
+          Tutup
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden max-w-5xl w-full flex flex-col max-h-[90vh]">
@@ -492,7 +600,7 @@ export default function ManpowerManagement({
           onClick={() => { setActiveTab('manpower'); setError(null); setSuccessMsg(null); }}
           className={`py-3.5 px-4 font-bold text-xs tracking-tight border-b-2 transition-all flex items-center gap-2 cursor-pointer shrink-0 ${
             activeTab === 'manpower' 
-              ? 'border-emerald-600 text-emerald-750' 
+              ? 'border-emerald-600 text-emerald-700' 
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
@@ -503,7 +611,7 @@ export default function ManpowerManagement({
           onClick={() => { setActiveTab('absences'); setError(null); setSuccessMsg(null); }}
           className={`py-3.5 px-4 font-bold text-xs tracking-tight border-b-2 transition-all flex items-center gap-2 cursor-pointer shrink-0 ${
             activeTab === 'absences' 
-              ? 'border-emerald-600 text-emerald-750' 
+              ? 'border-emerald-600 text-emerald-700' 
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
@@ -514,7 +622,7 @@ export default function ManpowerManagement({
           onClick={() => { setActiveTab('login_profiles'); setError(null); setSuccessMsg(null); }}
           className={`py-3.5 px-4 font-bold text-xs tracking-tight border-b-2 transition-all flex items-center gap-2 cursor-pointer shrink-0 ${
             activeTab === 'login_profiles' 
-              ? 'border-emerald-600 text-emerald-750' 
+              ? 'border-emerald-600 text-emerald-700' 
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
@@ -550,13 +658,13 @@ export default function ManpowerManagement({
         {activeTab === 'manpower' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-full">
             {/* Form Section */}
-            <div className="lg:col-span-5 bg-slate-50/50 border border-slate-150 rounded-2xl p-5 space-y-4 h-fit">
+            <div ref={formContainerRef} className="lg:col-span-5 bg-slate-50/50 border border-slate-200 rounded-2xl p-5 space-y-4 h-fit">
               <h3 className="font-bold text-xs uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                 {editingId ? <Edit2 className="h-3.5 w-3.5 text-amber-500" /> : <Plus className="h-3.5 w-3.5 text-emerald-500" />}
                 {editingId ? 'Edit Data Manpower' : 'Tambah Manpower Baru'}
               </h3>
 
-              <form onSubmit={handleSaveManpower} className="space-y-3.5">
+              <form onSubmit={handleSaveManpower} autoComplete="off" className="space-y-3.5">
                 {/* 1. Nama Panggilan (UI Label) */}
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
@@ -568,12 +676,15 @@ export default function ManpowerManagement({
                     </span>
                     <input
                       type="text"
+                      name="mp_nickname"
+                      autoComplete="off"
+                      data-lpignore="true"
                       required
                       placeholder="Contoh: Habsi, Angga, Arya"
                       value={namaPanggilan}
                       onChange={(e) => {
                         setNamaPanggilan(e.target.value);
-                        if (!name) setName(e.target.value);
+                        setName(e.target.value);
                       }}
                       className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all placeholder:text-slate-400"
                     />
@@ -587,6 +698,9 @@ export default function ManpowerManagement({
                   </label>
                   <input
                     type="text"
+                    name="mp_fullname"
+                    autoComplete="off"
+                    data-lpignore="true"
                     required
                     placeholder="Contoh: Habsi Syauqi, S.T."
                     value={namaLengkap}
@@ -602,6 +716,9 @@ export default function ManpowerManagement({
                   </label>
                   <input
                     type="text"
+                    name="mp_nik"
+                    autoComplete="off"
+                    data-lpignore="true"
                     placeholder="Contoh: 3201012345670001"
                     value={nik}
                     onChange={(e) => setNik(e.target.value)}
@@ -616,6 +733,9 @@ export default function ManpowerManagement({
                   </label>
                   <input
                     type="text"
+                    name="mp_jabatan"
+                    autoComplete="off"
+                    data-lpignore="true"
                     required
                     placeholder="Contoh: Ahli K3 Spesialis Pesawat Angkat & Angkut"
                     value={jabatanResmi}
@@ -703,7 +823,7 @@ export default function ManpowerManagement({
                   <button
                     type="submit"
                     disabled={loading}
-                    className="flex-2 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer h-10"
+                    className="flex-[2] py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer h-10"
                   >
                     {loading ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -821,7 +941,7 @@ export default function ManpowerManagement({
                                 person.skp.map((skpVal) => (
                                   <span
                                     key={skpVal}
-                                    className="text-[8px] bg-slate-100 border border-slate-200 font-mono font-bold px-1.5 py-0.2 rounded text-slate-600"
+                                    className="text-[8px] bg-slate-100 border border-slate-200 font-mono font-bold px-1.5 py-0.5 rounded text-slate-600"
                                   >
                                     {skpVal}
                                   </span>
@@ -864,13 +984,13 @@ export default function ManpowerManagement({
         {activeTab === 'absences' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-full">
             {/* Absence Record Form */}
-            <div className="lg:col-span-5 bg-slate-50/50 border border-slate-150 rounded-2xl p-5 space-y-4 h-fit">
+            <div className="lg:col-span-5 bg-slate-50/50 border border-slate-200 rounded-2xl p-5 space-y-4 h-fit">
               <h3 className="font-bold text-xs uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                 <CalendarDays className="h-3.5 w-3.5 text-emerald-500" />
                 Catat Ketidakhadiran (Sakit / Cuti / Izin)
               </h3>
 
-              <form onSubmit={handleSaveAbsence} className="space-y-4">
+              <form onSubmit={handleSaveAbsence} autoComplete="off" className="space-y-4">
                 {/* Manpower Dropdown Selection */}
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Pilih Manpower</label>
@@ -880,8 +1000,8 @@ export default function ManpowerManagement({
                     onChange={(e) => setAbsenceManpowerId(e.target.value)}
                     className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all h-10 text-slate-700"
                   >
-                    <option value="">-- Pilih Anggota Tim --</option>
-                    {manpowerList.map(m => (
+                    <option value="">-- Pilih Anggota Tim Aktif --</option>
+                    {activeManpowerForAbsence.map(m => (
                       <option key={m.id} value={m.id}>
                         {m.nama_panggilan || m.nama_lengkap || m.name} ({m.jabatan_resmi || m.role})
                       </option>
@@ -931,6 +1051,7 @@ export default function ManpowerManagement({
                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Keterangan / Alasan (Opsional)</label>
                   <input
                     type="text"
+                    autoComplete="off"
                     placeholder="Contoh: Demam, Cuti Tahunan, Urusan Keluarga"
                     value={absenceReason}
                     onChange={(e) => setAbsenceReason(e.target.value)}
@@ -958,11 +1079,11 @@ export default function ManpowerManagement({
               <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white max-h-[380px] overflow-y-auto">
                 {absences.length === 0 ? (
                   <div className="p-8 text-center text-slate-400">
-                    <CalendarDays className="h-8 w-8 mx-auto stroke-1 mb-2 text-slate-300 animate-bounce" />
+                    <CalendarDays className="h-8 w-8 mx-auto stroke-1 mb-2 text-slate-300" />
                     <p className="text-xs font-medium">Belum ada data tim yang sakit, cuti, atau izin.</p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-150">
+                  <div className="divide-y divide-slate-200">
                     {[...absences]
                       .sort((a, b) => b.date.localeCompare(a.date))
                       .map((abs) => {
@@ -980,7 +1101,7 @@ export default function ManpowerManagement({
                                 <span className="font-bold text-slate-800 text-xs">
                                   {person?.nama_lengkap || person?.nama_panggilan || person?.name || 'Unknown Staff'}
                                 </span>
-                                <span className={`text-[8px] font-extrabold px-1.5 py-0.2 rounded border uppercase tracking-wider ${styleClass}`}>
+                                <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border uppercase tracking-wider ${styleClass}`}>
                                   {abs.absence_type === 'Sakit' ? '🔴 Sakit' : abs.absence_type === 'Cuti' ? '🔵 Cuti' : '🟡 Izin'}
                                 </span>
                               </div>
@@ -995,7 +1116,7 @@ export default function ManpowerManagement({
                             <button
                               onClick={() => handleDeleteAbsence(abs.id, abs.manpower_id, abs.date)}
                               title="Hapus ketidakhadiran"
-                              className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-650 rounded-lg border border-transparent hover:border-rose-200 transition-all cursor-pointer shrink-0"
+                              className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg border border-transparent hover:border-rose-200 transition-all cursor-pointer shrink-0"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -1015,32 +1136,73 @@ export default function ManpowerManagement({
         {activeTab === 'login_profiles' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-full animate-in fade-in">
             {/* Create Login Profile Form */}
-            <div className="lg:col-span-5 bg-slate-50/50 border border-slate-150 rounded-2xl p-5 space-y-4 h-fit">
+            <div className="lg:col-span-5 bg-slate-50/50 border border-slate-200 rounded-2xl p-5 space-y-4 h-fit">
               <h3 className="font-bold text-xs uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                <KeyRound className="h-3.5 w-3.5 text-emerald-500 animate-pulse" />
-                Registrasi Akun Login Baru
+                <KeyRound className="h-3.5 w-3.5 text-emerald-500" />
+                Registrasi Profil Akun Baru
               </h3>
 
               <div className="p-3 bg-indigo-50/50 border border-indigo-100 rounded-xl space-y-1">
                 <p className="text-[10px] font-extrabold uppercase tracking-wide text-indigo-700 flex items-center gap-1">
-                  <ShieldAlert className="h-3.5 w-3.5" /> Secure Password-less Login
+                  <ShieldAlert className="h-3.5 w-3.5" /> Registrasi Direktori Profil Akun
                 </p>
-                <p className="text-[9px] text-indigo-850 leading-relaxed font-semibold">
-                  Aplikasi ini menggunakan teknologi password-less. Pengguna baru dapat langsung login ke dashboard hanya dengan memilih atau mengetikkan nama mereka di layar utama.
+                <p className="text-[10px] text-indigo-800 leading-relaxed font-medium">
+                  Menambahkan profil di sini mendaftarkan hak akses pengguna ke direktori <code className="bg-white px-1 rounded">app_users</code>. Pastikan email akun juga telah dibuat pada <strong>Supabase Authentication</strong> agar pengguna bisa masuk dengan kata sandi.
                 </p>
               </div>
 
-              <form onSubmit={handleAddLoginProfile} className="space-y-4">
+              <form onSubmit={handleAddLoginProfile} autoComplete="off" className="space-y-3.5">
                 {/* Username */}
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Nama Profil Pengguna</label>
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Username (Tanpa Spasi)</label>
                   <input
                     type="text"
+                    name="new_profile_identifier"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-form-type="other"
                     required
-                    placeholder="Contoh: Pak Habsi, Pak Fatwa, Ayu"
+                    placeholder="Contoh: habsi, fatwa, ayu"
                     value={newUsername}
-                    onChange={(e) => setNewUsername(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewUsername(val);
+                      const clean = val.trim().toLowerCase().replace(/\s+/g, '');
+                      if (clean && !newUserEmail) {
+                        setNewUserEmail(`${clean}@aksarariksapjk3.com`);
+                      }
+                    }}
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all placeholder:text-slate-400 h-10"
+                  />
+                </div>
+
+                {/* Full Name */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Nama Lengkap</label>
+                  <input
+                    type="text"
+                    name="new_profile_fullname"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    placeholder="Contoh: Habsi Syauqi"
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all placeholder:text-slate-400 h-10"
+                  />
+                </div>
+
+                {/* Email */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Email Korporat</label>
+                  <input
+                    type="email"
+                    name="new_profile_email"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    placeholder="contoh@aksarariksapjk3.com"
+                    value={newUserEmail}
+                    onChange={(e) => setNewUserEmail(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-medium focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all placeholder:text-slate-400 h-10"
                   />
                 </div>
 
@@ -1055,6 +1217,7 @@ export default function ManpowerManagement({
                     <option value="Direktur Utama">Direktur Utama</option>
                     <option value="Manager Operasional">Manager Operasional</option>
                     <option value="Ahli Spesialis">Ahli Spesialis K3</option>
+                    <option value="Support Staff">Support Staff / Admin</option>
                     <option value="Staff IT / Admin">Staff IT / Admin</option>
                   </select>
                 </div>
@@ -1065,7 +1228,7 @@ export default function ManpowerManagement({
                   className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer h-10"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Mendaftarkan Akun Baru
+                  Daftarkan Profil Akun
                 </button>
               </form>
             </div>
@@ -1078,27 +1241,40 @@ export default function ManpowerManagement({
 
               <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white max-h-[380px] overflow-y-auto">
                 <div className="divide-y divide-slate-100">
-                  {appUsers.map((user) => (
-                    <div key={user.id} className="p-3.5 hover:bg-slate-50/50 flex items-center justify-between gap-4 transition-all">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="h-9 w-9 bg-slate-100 border border-slate-200 text-slate-500 rounded-xl flex items-center justify-center shrink-0">
-                          <User className="h-4.5 w-4.5 text-slate-500" />
+                  {appUsers.map((user) => {
+                    const isSelf =
+                      currentUser?.id === user.id ||
+                      (activeUser && activeUser.toLowerCase() === user.username.toLowerCase());
+                    return (
+                      <div key={user.id} className="p-3.5 hover:bg-slate-50/50 flex items-center justify-between gap-4 transition-all">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="h-9 w-9 bg-slate-100 border border-slate-200 text-slate-500 rounded-xl flex items-center justify-center shrink-0">
+                            <User className="h-4.5 w-4.5 text-slate-500" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-slate-800 text-xs truncate">{user.full_name || user.username}</span>
+                              {isSelf && (
+                                <span className="text-[9px] bg-emerald-100 text-emerald-700 font-bold px-1.5 py-0.5 rounded">Anda</span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-400 font-semibold block mt-0.5 truncate">
+                              @{user.username} • {user.role}{user.email ? ` • ${user.email}` : ''}
+                            </span>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <span className="font-bold text-slate-800 text-xs block truncate">{user.username}</span>
-                          <span className="text-[10px] text-slate-400 font-semibold block mt-0.5">{user.role}</span>
-                        </div>
-                      </div>
 
-                      <button
-                        onClick={() => handleDeleteLoginProfile(user.id, user.username)}
-                        title="Hapus akun login"
-                        className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg border border-transparent hover:border-rose-200 transition-all cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          onClick={() => handleDeleteLoginProfile(user.id, user.username)}
+                          disabled={Boolean(isSelf)}
+                          title={isSelf ? 'Akun aktif Anda tidak bisa dihapus' : 'Hapus akun login'}
+                          className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg border border-transparent hover:border-rose-200 transition-all cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>

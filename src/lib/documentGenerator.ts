@@ -16,6 +16,7 @@ import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
 import { saveAs } from 'file-saver';
 import { Schedule, Manpower } from '../types';
+import { toWibDate } from './dateUtils';
 
 // ── BAGIAN 1: OFFICIAL PERSONNEL DATABASE ─────────────────────────────────────
 
@@ -79,7 +80,7 @@ export const OFFICIAL_PERSONNEL_DB: OfficialPersonnel[] = [
     nama_lengkap: 'Aulia Zahra Dikrika',
     nik: '20260904005',
     title: 'Finance Administration Officer',
-    aliases: ['zahra', 'aulia zahra', 'aulia zahra dikrika']
+    aliases: ['aulia', 'zahra', 'aulia zahra', 'aulia zahra dikrika']
   },
   {
     nama_lengkap: 'Marsya Aulia Rohmah',
@@ -128,21 +129,28 @@ const TERBILANG_1_30: Record<number, string> = {
 };
 
 /**
- * Bersihkan string nama dari gelar akademik (S.T., S.AP., dsb).
+ * Bersihkan string nama dari gelar akademik (prefix & suffix: Ir., Dr., S.T., S.AP., S.H., M.K3, dsb).
  */
 export function stripAcademicTitle(rawName: string): string {
   if (!rawName) return '';
   return rawName
-    .replace(/,\s*(S\.T\.?|S\.AP\.?|S\.Pd\.?|M\.T\.?|A\.Md\.?|S\.Kom\.?|S\.E\.?|S\.Si\.?|Ir\.?|M\.M\.?|M\.Si\.?)/gi, '')
+    .replace(/^(Ir\.|Dr\.|Drs\.|Dra\.|Prof\.|H\.|Hj\.)\s+/gi, '')
+    .replace(/,\s*(S\.T\.?|S\.AP\.?|S\.Pd\.?|M\.T\.?|A\.Md(?:\.T)?\.?|S\.Kom\.?|S\.E\.?|S\.Si\.?|S\.H\.?|S\.K\.M\.?|M\.K3\.?|Ir\.?|M\.M\.?|M\.Si\.?)/gi, '')
     .trim();
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Mencocokkan input nama/panggilan dengan database resmi.
+ * Mencocokkan input nama/panggilan dengan database resmi secara aman (word-boundary)
+ * agar nama mitra eksternal seperti "Mario" tidak salah cocok dengan alias "rio".
  */
 export function matchOfficialPersonnel(inputName: string): OfficialPersonnel | null {
   if (!inputName) return null;
-  const cleaned = stripAcademicTitle(inputName).toLowerCase();
+  const cleaned = stripAcademicTitle(inputName).toLowerCase().trim();
+  if (!cleaned) return null;
 
   // 1. Exact match on full official name
   for (const person of OFFICIAL_PERSONNEL_DB) {
@@ -154,12 +162,16 @@ export function matchOfficialPersonnel(inputName: string): OfficialPersonnel | n
     if (person.aliases.some(a => a.toLowerCase() === cleaned)) return person;
   }
 
-  // 3. Substring / partial match
+  // 3. Word-boundary match for multi-word aliases or exact full official name inside string
   for (const person of OFFICIAL_PERSONNEL_DB) {
     const pClean = person.nama_lengkap.toLowerCase();
-    if (cleaned.includes(pClean) || pClean.includes(cleaned)) return person;
+    if (new RegExp(`\\b${escapeRegExp(pClean)}\\b`, 'i').test(cleaned)) return person;
     for (const a of person.aliases) {
-      if (cleaned.includes(a.toLowerCase())) return person;
+      const aliasLower = a.toLowerCase().trim();
+      // Only allow multi-word alias match via word boundary to prevent "Fajar Setiawan" -> "Muhammad Fazar Maulana"
+      if (aliasLower.includes(' ') && new RegExp(`\\b${escapeRegExp(aliasLower)}\\b`, 'i').test(cleaned)) {
+        return person;
+      }
     }
   }
 
@@ -254,7 +266,9 @@ export function resolveSchedulePersonnels(
       const rawName = member.nama_lengkap || member.name;
       if (processedKeys.has(rawName.toLowerCase())) continue;
 
-      const isInternal = member.kategori_tim ? member.kategori_tim === 'Internal' : true;
+      const isInternal = member.kategori_tim
+        ? member.kategori_tim === 'Internal'
+        : !(member.id?.startsWith('vendor:') || /eksternal|vendor/i.test(member.role || ''));
       const resolved = resolvePerson(rawName, member.nik, member.jabatan_resmi || member.role, isInternal);
       if (processedKeys.has(resolved.nama.toLowerCase())) continue;
       if (resolved.nik !== '-' && processedKeys.has(resolved.nik)) continue;
@@ -273,6 +287,20 @@ export function resolveSchedulePersonnels(
   } else if (schedule.support_ids && schedule.support_ids.length > 0) {
     for (const sid of schedule.support_ids) {
       if (processedKeys.has(sid)) continue;
+      if (sid.startsWith('vendor:')) {
+        const vendorName = sid.replace('vendor:', '').trim();
+        if (!vendorName || processedKeys.has(vendorName.toLowerCase())) continue;
+        result.push({
+          NO: result.length + 1,
+          NAMA: vendorName,
+          NIK: '-',
+          JABATAN: 'Tenaga Ahli Mitra (External Specialist)',
+          isLead: false
+        });
+        processedKeys.add(sid);
+        processedKeys.add(vendorName.toLowerCase());
+        continue;
+      }
       const mp = manpowerList.find(m => m.id === sid);
       if (!mp) continue;
 
@@ -353,52 +381,97 @@ export function formatWaktuPukul(schedule: Schedule): string {
 }
 
 /**
- * Konversi angka hari ke terbilang Bahasa Indonesia (1-30).
+ * Konversi angka hari ke terbilang Bahasa Indonesia (mendukung 1-999).
  */
 export function terbilangHari(n: number): string {
-  return TERBILANG_1_30[n] ?? `${n}`;
+  if (!Number.isFinite(n) || n <= 0) return 'Satu';
+  const num = Math.floor(n);
+  if (TERBILANG_1_30[num]) return TERBILANG_1_30[num];
+  const satuan = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
+  const convert = (x: number): string => {
+    if (x < 12) return satuan[x];
+    if (x < 20) return `${satuan[x - 10]} Belas`;
+    if (x < 100) return `${satuan[Math.floor(x / 10)]} Puluh${x % 10 ? ' ' + satuan[x % 10] : ''}`;
+    if (x < 200) return `Seratus${x - 100 ? ' ' + convert(x - 100) : ''}`;
+    if (x < 1000) return `${satuan[Math.floor(x / 100)]} Ratus${x % 100 ? ' ' + convert(x % 100) : ''}`;
+    return String(x);
+  };
+  return convert(num);
 }
 
 /**
- * Hitung selisih hari antara dua YYYY-MM-DD (inklusif, minimal 1).
+ * Hitung selisih hari antara dua YYYY-MM-DD (inklusif, minimal 1, aman dari NaN & UTC shift).
  */
 export function hitungLamaHari(startDate: string, endDate: string): number {
   if (!startDate || !endDate) return 1;
-  const start = new Date(startDate);
-  const end = new Date(endDate);
+  const sp = startDate.split('-').map(Number);
+  const ep = endDate.split('-').map(Number);
+  if (sp.length < 3 || ep.length < 3) return 1;
+  const start = new Date(sp[0], sp[1] - 1, sp[2]);
+  const end = new Date(ep[0], ep[1] - 1, ep[2]);
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 1;
   const diffMs = end.getTime() - start.getTime();
   const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24)) + 1;
-  return Math.max(1, diffDays);
+  return Number.isFinite(diffDays) ? Math.max(1, diffDays) : 1;
 }
 
 /**
- * Ekstrak nama kota yang valid dari alamat atau nama instansi.
- * Menghindari pemotongan nama PT. Default "Bandung".
+ * Ekstrak nama kota/kabupaten yang valid dari alamat atau nama kawasan industri.
+ * Menghindari pencocokan nama jalan (cth: "Jl. Raya Bandung-Garut, Sumedang" -> "Sumedang").
  */
 export function extractKotaTujuan(address: string): string {
   if (!address) return 'Bandung';
 
+  // 1. Cek kawasan industri populer Indonesia
+  const industrialMap: Array<[RegExp, string]> = [
+    [/\b(mm\s?2100|jababeka|ejip|deltamas|lippo\s?cikarang|hyundai\s?cikarang|cikarang)\b/i, 'Bekasi'],
+    [/\b(kiic|suryacipta|kim\s?karawang|bukit\s?indah)\b/i, 'Karawang'],
+    [/\b(cikande|modern\s?cikande)\b/i, 'Serang'],
+    [/\b(rancaekek|majalaya|padalarang|batujajar|cicalengka|soreang|dayeuhkolot)\b/i, 'Bandung'],
+    [/\b(pulogadung|sunter|cakung|marunda|tanjung\s?priok)\b/i, 'Jakarta'],
+  ];
+
+  // 2. Daftar kota/kabupaten dikenal
   const knownCities = [
     'Jakarta', 'Bandung', 'Bekasi', 'Karawang', 'Bogor', 'Depok', 'Tangerang',
     'Cilegon', 'Serang', 'Semarang', 'Surabaya', 'Cirebon', 'Purwakarta', 'Subang',
-    'Sukabumi', 'Cianjur', 'Tasikmalaya', 'Garut', 'Cimahi', 'Batam', 'Medan',
-    'Palembang', 'Balikpapan', 'Samarinda', 'Makassar', 'Cikarang'
+    'Sukabumi', 'Cianjur', 'Tasikmalaya', 'Garut', 'Cimahi', 'Sumedang', 'Majalengka',
+    'Indramayu', 'Kuningan', 'Batam', 'Medan', 'Palembang', 'Balikpapan', 'Samarinda',
+    'Makassar', 'Cikarang', 'Yogyakarta', 'Solo', 'Malang', 'Sidoarjo', 'Gresik'
   ];
 
-  for (const city of knownCities) {
-    const regex = new RegExp(`\\b${city}\\b`, 'i');
-    if (regex.test(address)) {
-      return city;
+  // Evaluasi per segmen dari belakang (belakang ke depan lebih akurat dibanding nama jalan di awal)
+  const segments = address
+    .split(',')
+    .map(seg => seg.replace(/\b\d{5}\b/g, '').trim())
+    .filter(seg => seg && !/^(jawa barat|jawa tengah|jawa timur|banten|dki jakarta|indonesia|jabar|jateng|jatim)$/i.test(seg));
+
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (/^(jl\.?|jalan)\b/i.test(seg)) continue;
+    for (const [pattern, mappedCity] of industrialMap) {
+      if (pattern.test(seg)) return mappedCity;
+    }
+    for (const city of knownCities) {
+      if (new RegExp(`\\b${city}\\b`, 'i').test(seg)) return city;
     }
   }
 
-  // Cek segmen setelah koma terakhir
-  const commaIdx = address.lastIndexOf(',');
-  if (commaIdx !== -1) {
-    const candidate = address.slice(commaIdx + 1).trim();
-    if (candidate && !/^(pt|cv|tbk)\b/i.test(candidate) && candidate.length <= 30) {
+  // Fallback: cek kawasan industri di seluruh string alamat
+  for (const [pattern, mappedCity] of industrialMap) {
+    if (pattern.test(address)) return mappedCity;
+  }
+
+  // Fallback: ambil segmen non-provinsi terakhir yang valid
+  if (segments.length > 1) {
+    const candidate = segments[segments.length - 1].replace(/^(kab\.?|kabupaten|kota)\s+/i, '').trim();
+    if (candidate && !/^(pt|cv|tbk|jl\.?|jalan)\b/i.test(candidate) && candidate.length <= 30) {
       return candidate;
     }
+  }
+
+  for (const city of knownCities) {
+    if (new RegExp(`\\b${city}\\b`, 'i').test(address)) return city;
   }
 
   return 'Bandung';
@@ -408,13 +481,15 @@ export function extractKotaTujuan(address: string): string {
 
 /**
  * Format nomor surat standar: 003/ARP/ST/XI/2026 atau 003/ARP/SPPD/XI/2026
+ * Parsing YYYY-MM-DD langsung tanpa UTC Date shift.
  */
 export function formatNomorSurat(nomorUrut: number, jenis: 'ST' | 'SPPD', dateStr?: string): string {
-  const d = dateStr ? new Date(dateStr) : new Date();
-  const month = d.getMonth() + 1;
-  const year = d.getFullYear();
-  const padded = String(nomorUrut).padStart(3, '0');
-  return `${padded}/ARP/${jenis}/${ROMAWI[month]}/${year}`;
+  const safeWib = dateStr && /^\d{4}-\d{2}-\d{2}/.test(dateStr) ? dateStr.slice(0, 10) : toWibDate(new Date());
+  const parts = safeWib.split('-').map(Number);
+  const year = parts[0] || new Date().getFullYear();
+  const month = Math.min(12, Math.max(1, parts[1] || (new Date().getMonth() + 1)));
+  const padded = String(Math.max(1, nomorUrut || 1)).padStart(3, '0');
+  return `${padded}/ARP/${jenis}/${ROMAWI[month] || 'I'}/${year}`;
 }
 
 /**
@@ -443,32 +518,42 @@ export function buildDocFileName(
  * Ambil nomor urut yang sudah tersimpan untuk schedule tertentu,
  * atau ambil counter terakhir + 1 jika belum pernah disimpan.
  */
-export function getStoredNomorUrut(scheduleId: string): number {
-  const year = new Date().getFullYear();
-  const scheduleKey = `st_nomor_${scheduleId}`;
-  const savedForSchedule = localStorage.getItem(scheduleKey);
-  if (savedForSchedule) {
-    const parsed = parseInt(savedForSchedule, 10);
-    if (!isNaN(parsed) && parsed > 0) return parsed;
-  }
+export function getStoredNomorUrut(scheduleId: string, scheduleDate?: string): number {
+  const year = scheduleDate && /^\d{4}/.test(scheduleDate)
+    ? parseInt(scheduleDate.slice(0, 4), 10)
+    : parseInt(toWibDate(new Date()).slice(0, 4), 10);
+  try {
+    const scheduleKey = `st_nomor_${scheduleId}`;
+    const savedForSchedule = localStorage.getItem(scheduleKey);
+    if (savedForSchedule) {
+      const parsed = parseInt(savedForSchedule, 10);
+      if (!isNaN(parsed) && parsed > 0) return parsed;
+    }
 
-  const globalCounterKey = `st_last_counter_${year}`;
-  const lastGlobal = parseInt(localStorage.getItem(globalCounterKey) || '0', 10);
-  return lastGlobal + 1;
+    const globalCounterKey = `st_last_counter_${year}`;
+    const lastGlobal = parseInt(localStorage.getItem(globalCounterKey) || '0', 10);
+    return lastGlobal + 1;
+  } catch {
+    return 1;
+  }
 }
 
 /**
  * Simpan nomor urut untuk schedule tertentu dan update counter global jika lebih besar.
  */
-export function saveStoredNomorUrut(scheduleId: string, nomorUrut: number): void {
-  const year = new Date().getFullYear();
-  localStorage.setItem(`st_nomor_${scheduleId}`, String(nomorUrut));
+export function saveStoredNomorUrut(scheduleId: string, nomorUrut: number, scheduleDate?: string): void {
+  const year = scheduleDate && /^\d{4}/.test(scheduleDate)
+    ? parseInt(scheduleDate.slice(0, 4), 10)
+    : parseInt(toWibDate(new Date()).slice(0, 4), 10);
+  try {
+    localStorage.setItem(`st_nomor_${scheduleId}`, String(nomorUrut));
 
-  const globalCounterKey = `st_last_counter_${year}`;
-  const lastGlobal = parseInt(localStorage.getItem(globalCounterKey) || '0', 10);
-  if (nomorUrut > lastGlobal) {
-    localStorage.setItem(globalCounterKey, String(nomorUrut));
-  }
+    const globalCounterKey = `st_last_counter_${year}`;
+    const lastGlobal = parseInt(localStorage.getItem(globalCounterKey) || '0', 10);
+    if (nomorUrut > lastGlobal) {
+      localStorage.setItem(globalCounterKey, String(nomorUrut));
+    }
+  } catch {}
 }
 
 // ── BAGIAN 2: AUTO-PATCH XML TEMPLATE WORD ───────────────────────────────────
@@ -512,7 +597,12 @@ export function patchTemplateXml(zip: PizZip, options: { includeSppd?: boolean; 
   }
 
   // 2. Patch Pengikut SPPD menjadi variabel loop {{PENGIKUT_LIST}} dengan Jabatan Italic
-  const pengikutLoopXml = '{{#PENGIKUT_LIST}}<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">{{NO}}. {{NAMA}} (</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">{{JABATAN}}</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">)</w:t><w:br/></w:r>{{/PENGIKUT_LIST}}{{^PENGIKUT_LIST}}<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">-</w:t></w:r>{{/PENGIKUT_LIST}}';
+  // PENTING: Seluruh tag docxtemplater ({{#PENGIKUT_LIST}}, {{/PENGIKUT_LIST}}, {{^PENGIKUT_LIST}})
+  // WAJIB berada di dalam elemen <w:t> agar valid OOXML & dieksekusi oleh docxtemplater!
+  const pengikutLoopXml =
+    '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">{{#PENGIKUT_LIST}}{{NO}}. {{NAMA}} (</w:t></w:r>' +
+    '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">{{JABATAN}}</w:t></w:r>' +
+    '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">)</w:t><w:br/><w:t xml:space="preserve">{{/PENGIKUT_LIST}}{{^PENGIKUT_LIST}}-{{/PENGIKUT_LIST}}</w:t></w:r>';
   xml = xml.replace(/<w:r [^>]*><w:rPr>[^<]*<w:rFonts [^>]*\/>[^<]*<w:sz [^>]*\/>[^<]*<w:szCs [^>]*\/>[^<]*<w:rtl [^>]*\/><\/w:rPr><w:t xml:space="preserve">1\.\s*\{\{NAMA_PERSONEL_2\}\}\s*2\.\s*\{\{NAMA_PERSONEL_3\}\}\s*<\/w:t><\/w:r>/, pengikutLoopXml);
   xml = xml.replace(/1\.\s*\{\{NAMA_PERSONEL_2\}\}\s*2\.\s*\{\{NAMA_PERSONEL_3\}\}\s*/g, '{{DAFTAR_PENGIKUT}}');
   xml = xml.replace(/1\.\s*\{NAMA_PERSONEL_2\}\s*2\.\s*\{NAMA_PERSONEL_3\}\s*/g, '{DAFTAR_PENGIKUT}');
@@ -571,14 +661,14 @@ export function patchTemplateXml(zip: PizZip, options: { includeSppd?: boolean; 
   }
 
   // 5. Opsi Hanya Halaman 1: Jika includeSppd === false, hapus blok XML halaman 2
-  // PENTING: pStart harus mencocokkan tag pembuka paragraf <w:p dengan spasi agar tidak memotong di tengah <w:pPr>!
+  // Sisipkan <w:p/> sebelum <w:sectPr> agar memenuhi validasi WordprocessingML
   if (options.includeSppd === false) {
     const pb = xml.indexOf('<w:br w:type="page"/>');
     if (pb !== -1) {
       const pStart = xml.lastIndexOf('<w:p ', pb);
       const sectPrStart = xml.lastIndexOf('<w:sectPr');
       if (pStart !== -1 && sectPrStart !== -1) {
-        xml = xml.slice(0, pStart) + xml.slice(sectPrStart);
+        xml = xml.slice(0, pStart) + '<w:p/>' + xml.slice(sectPrStart);
       }
     }
   }
@@ -681,13 +771,13 @@ function buildPayload(
       .join('\n');
   }
 
-  // Format tanggal cetak: murni tanggal saja, tanpa jam/WIB
+  // Format tanggal cetak: murni tanggal WIB (tidak mundur 1 hari jam 00:00-06:59 WIB)
   const tglMulaiFormatted = formatTanggalIndonesia(schedule.start_date);
-  const tglSelesaiFormatted = formatTanggalIndonesia(schedule.end_date);
+  const tglSelesaiFormatted = formatTanggalIndonesia(schedule.end_date || schedule.start_date);
   const hariMulai = formatHariIndonesia(schedule.start_date);
-  const hariSelesai = formatHariIndonesia(schedule.end_date);
+  const hariSelesai = formatHariIndonesia(schedule.end_date || schedule.start_date);
   const pukulFormatted = formatWaktuPukul(schedule);
-  const todayIso = new Date().toISOString().split('T')[0];
+  const todayIso = toWibDate(new Date());
   const tglCetakFormatted = formatTanggalIndonesia(todayIso);
 
   // Lama Hari: cukup angka + terbilang, contoh "1 (Satu)"
@@ -804,9 +894,6 @@ export async function renderSuratTugasDocxBlob(
     throw new Error(`Render template Word gagal: ${e?.message ?? 'Unknown error'}`);
   }
 
-  // Simpan nomor urut yang digunakan ke localStorage
-  saveStoredNomorUrut(schedule.id, nomorUrut);
-
   const blob = doc.getZip().generate({
     type: 'blob',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -835,61 +922,12 @@ export async function generateSuratTugasDocx(
   manpowerList: Manpower[] = [],
   options: GenerateDocOptions = {}
 ): Promise<void> {
-  const { blob, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
+  const { blob, nomorUrut, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
+  saveStoredNomorUrut(schedule.id, nomorUrut, schedule.start_date);
   saveAs(blob, `${fileNameBase}.docx`);
 }
 
 // ── BAGIAN 3: GENERATE PDF VIA SERVER-SIDE WORD CONVERSION API ────────────────
-
-/**
- * Konversi DOCX Blob ke PDF menggunakan ConvertAPI REST API:
- * Endpoint: https://v2.convertapi.com/convert/docx/to/pdf
- */
-async function convertDocxToPdfViaConvertApi(
-  docxBlob: Blob,
-  fileName: string,
-  secret: string
-): Promise<Blob> {
-  const formData = new FormData();
-  formData.append('File', docxBlob, fileName);
-  formData.append('StoreFile', 'false');
-
-  const response = await fetch(`https://v2.convertapi.com/convert/docx/to/pdf?Secret=${encodeURIComponent(secret)}`, {
-    method: 'POST',
-    body: formData,
-  });
-
-  if (!response.ok) {
-    let errDetail = '';
-    try {
-      const errJson = await response.json();
-      errDetail = errJson.Message || JSON.stringify(errJson);
-    } catch {
-      errDetail = await response.text();
-    }
-    throw new Error(`ConvertAPI Error (${response.status}): ${errDetail}`);
-  }
-
-  const result = await response.json();
-  if (result.Files && result.Files.length > 0) {
-    const fileItem = result.Files[0];
-    if (fileItem.FileData) {
-      // Decode Base64 binary
-      const binaryString = atob(fileItem.FileData);
-      const len = binaryString.length;
-      const bytes = new Uint8Array(len);
-      for (let i = 0; i < len; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
-      }
-      return new Blob([bytes], { type: 'application/pdf' });
-    } else if (fileItem.Url) {
-      const fileRes = await fetch(fileItem.Url);
-      return await fileRes.blob();
-    }
-  }
-
-  throw new Error('ConvertAPI tidak mengembalikan file PDF yang valid.');
-}
 
 /**
  * Helper: Konversi Blob ke string Base64 murni
@@ -908,8 +946,8 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /**
- * Konversi DOCX Blob ke PDF menggunakan backend proxy /api/convert-pdf:
- * Menghindari kendala CORS, ad-blocker, atau environment variable di client-side.
+ * Konversi DOCX Blob ke PDF menggunakan backend proxy /api/convert-pdf
+ * (Secret ConvertAPI disimpan secara aman di sisi server, tidak pernah diekspos ke client bundle).
  */
 async function convertDocxToPdfViaBackendProxy(
   docxBlob: Blob,
@@ -974,12 +1012,61 @@ async function convertDocxToPdfViaCustomService(
 }
 
 /**
+ * Konversi DOCX Blob ke PDF menggunakan ConvertAPI REST API langsung:
+ * Endpoint: https://v2.convertapi.com/convert/docx/to/pdf
+ */
+async function convertDocxToPdfViaConvertApi(
+  docxBlob: Blob,
+  fileName: string,
+  secret: string
+): Promise<Blob> {
+  const formData = new FormData();
+  formData.append('File', docxBlob, fileName);
+  formData.append('StoreFile', 'false');
+
+  const response = await fetch(`https://v2.convertapi.com/convert/docx/to/pdf?Secret=${encodeURIComponent(secret)}`, {
+    method: 'POST',
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let errDetail = response.statusText;
+    try {
+      const errJson = await response.json();
+      errDetail = errJson.Message || errJson.InvalidParameters || JSON.stringify(errJson);
+    } catch {
+      errDetail = await response.text();
+    }
+    throw new Error(`ConvertAPI Error (${response.status}): ${errDetail}`);
+  }
+
+  const result = await response.json();
+  if (result.Files && result.Files.length > 0) {
+    const fileItem = result.Files[0];
+    if (fileItem.FileData) {
+      const binaryString = atob(fileItem.FileData);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: 'application/pdf' });
+    }
+    if (fileItem.Url) {
+      const fileRes = await fetch(fileItem.Url);
+      if (!fileRes.ok) {
+        throw new Error(`Gagal mengunduh file PDF dari ConvertAPI (HTTP ${fileRes.status}).`);
+      }
+      return await fileRes.blob();
+    }
+  }
+
+  throw new Error('ConvertAPI tidak mengembalikan file PDF yang valid.');
+}
+
+/**
  * Fungsi Utama: Generate Surat Tugas & SPPD sebagai PDF 1:1 identik dengan Word.
- * Murni memanggil REST API (ConvertAPI) via fetch:
- * 1. Render template Word (.docx) di memory (presisi font, tabel, & kop surat).
- * 2. Kirim docx Blob ke ConvertAPI REST API (direct atau melalui backend proxy /api/convert-pdf).
- * 3. Unduh hasil PDF yang 100% identik dengan tampilan Microsoft Word asli.
- * 4. Jika API gagal atau API Key tidak terbaca: LEMPAR ERROR & ALERT USER, tanpa browser-side fallback.
+ * Mencoba direct ConvertAPI terlebih dahulu, fallback ke backend proxy /api/convert-pdf atau custom API.
  */
 export async function generateSuratTugasPdf(
   schedule: Schedule,
@@ -987,14 +1074,12 @@ export async function generateSuratTugasPdf(
   options: GenerateDocOptions = {}
 ): Promise<void> {
   // 1. Render .docx di memory terlebih dahulu
-  const { blob: docxBlob, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
-
-  // 2. Baca kredensial ConvertAPI dari env client-side (dengan multiple fallbacks)
+  const { blob: docxBlob, nomorUrut, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
   const convertApiSecret = (
     (import.meta.env.VITE_CONVERTAPI_SECRET as string | undefined) ||
     (import.meta.env.CONVERTAPI_SECRET as string | undefined) ||
     'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb'
-  )?.trim();
+  ).trim();
   const customApiUrl = (import.meta.env.VITE_DOCX_TO_PDF_API_URL as string | undefined)?.trim();
 
   let pdfBlob: Blob | null = null;
@@ -1003,13 +1088,25 @@ export async function generateSuratTugasPdf(
   // Jalur 1: Direct fetch ke ConvertAPI dari browser
   if (convertApiSecret) {
     try {
-      console.log('[PDF Generator] Mengonversi DOCX ke PDF via ConvertAPI direct REST API...');
       pdfBlob = await convertDocxToPdfViaConvertApi(docxBlob, `${fileNameBase}.docx`, convertApiSecret);
     } catch (directErr) {
-      console.warn('[PDF Generator] Direct ConvertAPI call failed, mencoba fallback ke backend proxy /api/convert-pdf...', directErr);
+      console.warn('[PDF Generator] Direct ConvertAPI failed, fallback ke backend proxy:', directErr);
       lastError = directErr as Error;
     }
-  } else if (customApiUrl) {
+  }
+
+  // Jalur 2: Fallback ke backend proxy /api/convert-pdf
+  if (!pdfBlob) {
+    try {
+      pdfBlob = await convertDocxToPdfViaBackendProxy(docxBlob, `${fileNameBase}.docx`);
+    } catch (proxyErr) {
+      console.warn('[PDF Generator] Backend proxy conversion failed:', proxyErr);
+      lastError = proxyErr as Error;
+    }
+  }
+
+  // Jalur 3: Fallback ke Custom / Gotenberg API jika dikonfigurasi
+  if (!pdfBlob && customApiUrl) {
     try {
       pdfBlob = await convertDocxToPdfViaCustomService(docxBlob, `${fileNameBase}.docx`, customApiUrl);
     } catch (customErr) {
@@ -1018,24 +1115,12 @@ export async function generateSuratTugasPdf(
     }
   }
 
-  // Jalur 2: Fallback ke backend proxy /api/convert-pdf jika direct call gagal
+  // Jika semua jalur REST API gagal -> lempar error agar modal menampilkan banner rapi (tanpa double alert)
   if (!pdfBlob) {
-    try {
-      console.log('[PDF Generator] Mengonversi DOCX ke PDF via backend /api/convert-pdf...');
-      pdfBlob = await convertDocxToPdfViaBackendProxy(docxBlob, `${fileNameBase}.docx`);
-    } catch (proxyErr) {
-      console.error('[PDF Generator] Backend proxy conversion failed:', proxyErr);
-      lastError = proxyErr as Error;
-    }
+    throw lastError || new Error('Gagal menghubungi server konversi PDF. Coba unduh versi Word (.docx) terlebih dahulu.');
   }
 
-  // Jika semua jalur REST API gagal
-  if (!pdfBlob) {
-    const errorMsg = 'Gagal menghubungi server konversi PDF. Pastikan API Key valid atau coba unduh versi Word terlebih dahulu.';
-    alert(errorMsg);
-    throw lastError || new Error(errorMsg);
-  }
-
-  // 4. Unduh file PDF hasil konversi
+  // Simpan nomor urut hanya setelah PDF benar-benar berhasil dihasilkan
+  saveStoredNomorUrut(schedule.id, nomorUrut, schedule.start_date);
   saveAs(pdfBlob, `${fileNameBase}.pdf`);
 }

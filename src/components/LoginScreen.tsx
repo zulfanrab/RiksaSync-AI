@@ -21,19 +21,26 @@ export default function LoginScreen() {
     );
   }
 
-  // Handle Login
-  const handleSubmit = async (e: React.FormEvent) => {
+  // Handle Login (reads FormData fallback so browser password-manager autofill always works)
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!identifier.trim()) {
+    const formData = new FormData(e.currentTarget);
+    const resolvedIdentifier = String(formData.get('username') ?? identifier).trim();
+    const resolvedPassword = String(formData.get('password') ?? password);
+
+    if (!resolvedIdentifier) {
       setErrorMsg('Harap masukkan username atau email Anda.');
       return;
     }
+
+    if (resolvedIdentifier !== identifier) setIdentifier(resolvedIdentifier);
+    if (resolvedPassword !== password) setPassword(resolvedPassword);
 
     setSubmitting(true);
     setErrorMsg(null);
 
     try {
-      await login(identifier.trim(), password);
+      await login(resolvedIdentifier, resolvedPassword);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Username atau password tidak sesuai. Silakan periksa kembali.');
     } finally {
@@ -54,7 +61,7 @@ export default function LoginScreen() {
           <div className="inline-flex items-center justify-center mb-1">
             <Logo className="h-14 w-14 sm:h-16 sm:w-16" />
           </div>
-          <h1 className="text-2xl font-black text-slate-800 tracking-tight">RiksaSync AI</h1>
+          <h1 className="text-2xl font-black text-slate-800 tracking-tight">AksaraSync AI</h1>
           <p className="text-xs text-slate-500 font-medium">
             PT Aksara Riksa Perdana • Portal Internal
           </p>
@@ -72,13 +79,19 @@ export default function LoginScreen() {
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Field Username / Email */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700">Username / Email Karyawan</label>
+            <label htmlFor="login-username" className="text-xs font-bold text-slate-700">Username / Email Karyawan</label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                 <User className="h-4 w-4" />
               </div>
               <input
+                id="login-username"
+                name="username"
                 type="text"
+                inputMode="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={identifier}
                 onChange={(e) => {
                   setIdentifier(e.target.value);
@@ -101,13 +114,15 @@ export default function LoginScreen() {
           {/* Field Password */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-700">Password</label>
+              <label htmlFor="login-password" className="text-xs font-bold text-slate-700">Password</label>
             </div>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                 <Lock className="h-4 w-4" />
               </div>
               <input
+                id="login-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => {
@@ -121,9 +136,9 @@ export default function LoginScreen() {
               />
               <button
                 type="button"
+                aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
-                tabIndex={-1}
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
@@ -134,7 +149,7 @@ export default function LoginScreen() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer active:scale-[0.99] pt-2.5 mt-2"
+            className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer active:scale-[0.99] mt-2"
           >
             {submitting ? (
               <>

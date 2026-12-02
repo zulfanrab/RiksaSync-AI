@@ -204,7 +204,16 @@ export default function DivisionLinksModule({
   const [linkPin, setLinkPin] = useState('');
   const [showDivisionPinPreview, setShowDivisionPinPreview] = useState(false);
   const [isSavingLink, setIsSavingLink] = useState(false);
+  const [linkSaveError, setLinkSaveError] = useState<string | null>(null);
   const savingLockRef = useRef(false);
+
+  const supportsWebkitTextSecurity = useMemo(() => {
+    try {
+      return typeof CSS !== 'undefined' && CSS.supports('-webkit-text-security', 'disc');
+    } catch {
+      return false;
+    }
+  }, []);
 
   // PIN Settings Modal State
   const [isPinSettingsOpen, setIsPinSettingsOpen] = useState(false);
@@ -237,43 +246,18 @@ export default function DivisionLinksModule({
     }
   };
 
-  // Filtered links
-  const filteredLinks = useMemo(() => {
-    return quickLinks.filter(l => {
-      // Division match
-      const div = l.division || 'Umum / Shared';
-      if (selectedDivision !== 'all' && div !== selectedDivision) {
-        return false;
-      }
-      // Search match
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchTitle = l.title.toLowerCase().includes(q);
-        const matchUrl = l.url.toLowerCase().includes(q);
-        const matchDiv = div.toLowerCase().includes(q);
-        return matchTitle || matchUrl || matchDiv;
-      }
-      return true;
-    });
-  }, [quickLinks, selectedDivision, searchQuery]);
-
-  // Dynamic divisions list (Predefined + Any custom existing divisions)
-  const allAvailableDivisions = useMemo(() => {
-    const set = new Set<string>(LINK_DIVISIONS);
-    quickLinks.forEach(l => {
-      if (l.division && l.division.trim()) {
-        set.add(l.division.trim());
-      }
-    });
-    return Array.from(set);
-  }, [quickLinks]);
+  // Helper normalisasi nama divisi ('Umum' -> 'Umum / Shared')
+  const normalizeDivName = (division?: string): string => {
+    const trimmed = (division || '').trim();
+    if (!trimmed || trimmed === 'Umum') return 'Umum / Shared';
+    return trimmed;
+  };
 
   // Helper Lookup PIN & Status Kunci
   const getDivisionPin = (division?: string): string => {
-    const div = division || 'Umum / Shared';
+    const div = normalizeDivName(division);
     return (
       pinsConfig.divisionPins?.[div] ||
-      (div === 'Umum' ? pinsConfig.divisionPins?.['Umum / Shared'] : undefined) ||
       pinsConfig.masterPin ||
       '0000'
     );
@@ -296,9 +280,38 @@ export default function DivisionLinksModule({
     if (unlockedLinkIds.has(link.id)) return true;
     const customPin = resolveLinkCustomPin(link);
     if (customPin) return false;
-    const div = link.division || 'Umum';
-    return unlockedDivisions.has(div) || (div === 'Umum' && unlockedDivisions.has('Umum / Shared'));
+    const div = normalizeDivName(link.division);
+    return unlockedDivisions.has(div) || unlockedDivisions.has('Umum');
   };
+
+  // Filtered links (cegah search oracle membocorkan URL rahasia tautan terkunci)
+  const filteredLinks = useMemo(() => {
+    return quickLinks.filter(l => {
+      const div = normalizeDivName(l.division);
+      if (selectedDivision !== 'all' && div !== selectedDivision) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const matchTitle = (l.title || '').toLowerCase().includes(q);
+        const matchDiv = div.toLowerCase().includes(q);
+        const canSearchUrl = l.is_locked === false || isLinkCurrentlyUnlocked(l) || isPinAdmin;
+        const matchUrl = canSearchUrl && (l.url || '').toLowerCase().includes(q);
+        return matchTitle || matchUrl || matchDiv;
+      }
+      return true;
+    });
+  }, [quickLinks, selectedDivision, searchQuery, unlockedLinkIds, unlockedDivisions, pinsConfig, isPinAdmin]);
+
+  // Dynamic divisions list (Predefined + Any custom existing divisions, dinormalisasi)
+  const allAvailableDivisions = useMemo(() => {
+    const set = new Set<string>(LINK_DIVISIONS);
+    quickLinks.forEach(l => {
+      const div = normalizeDivName(l.division);
+      if (div) set.add(div);
+    });
+    return Array.from(set);
+  }, [quickLinks]);
 
   // Statistics
   const stats = useMemo(() => {
@@ -322,14 +335,25 @@ export default function DivisionLinksModule({
   const handleSavePinsConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isPinAdmin) return;
-    setIsSavingPins(true);
     setPinSettingsError(null);
 
-    const cleanMaster = tempMasterPin.replace(/\D/g, '').slice(0, 4) || '0000';
+    const cleanMaster = tempMasterPin.replace(/\D/g, '').slice(0, 4);
+    if (cleanMaster.length !== 4) {
+      setPinSettingsError('Master PIN Global wajib terdiri dari tepat 4 digit angka (0-9).');
+      return;
+    }
+
     const cleanDivPins: Record<string, string> = {};
     for (const [k, v] of Object.entries(tempDivisionPins)) {
-      cleanDivPins[k] = String(v ?? '').replace(/\D/g, '').slice(0, 4) || cleanMaster;
+      const digits = String(v ?? '').replace(/\D/g, '').slice(0, 4);
+      if (digits.length > 0 && digits.length !== 4) {
+        setPinSettingsError(`PIN Divisi "${k}" harus tepat 4 digit angka atau dikosongkan untuk mengikuti Master PIN.`);
+        return;
+      }
+      cleanDivPins[k] = digits.length === 4 ? digits : cleanMaster;
     }
+
+    setIsSavingPins(true);
 
     const newConfig: QuickLinkPinsConfig = {
       masterPin: cleanMaster,
@@ -424,12 +448,23 @@ export default function DivisionLinksModule({
     setLinkTitle('');
     setLinkUrl('');
     setLinkEmoji('🔗');
-    setLinkDivision(selectedDivision !== 'all' ? selectedDivision : 'Teknik & Operasional');
-    setCustomDivision('');
+    if (selectedDivision !== 'all') {
+      if (LINK_DIVISIONS.includes(selectedDivision)) {
+        setLinkDivision(selectedDivision);
+        setCustomDivision('');
+      } else {
+        setLinkDivision('Kustom');
+        setCustomDivision(selectedDivision);
+      }
+    } else {
+      setLinkDivision('Teknik & Operasional');
+      setCustomDivision('');
+    }
     setLinkIsLocked(true);
     setUseCustomPin(false);
     setLinkPin('');
     setShowDivisionPinPreview(false);
+    setLinkSaveError(null);
     setIsLinkModalOpen(true);
   };
 
@@ -447,12 +482,13 @@ export default function DivisionLinksModule({
     setLinkTitle(link.title);
     setLinkUrl(link.url);
     setLinkEmoji(link.emoji || '🔗');
-    if (LINK_DIVISIONS.includes(link.division || '')) {
-      setLinkDivision(link.division || 'Umum / Shared');
+    const normDiv = normalizeDivName(link.division);
+    if (LINK_DIVISIONS.includes(normDiv)) {
+      setLinkDivision(normDiv);
       setCustomDivision('');
     } else {
       setLinkDivision('Kustom');
-      setCustomDivision(link.division || '');
+      setCustomDivision(normDiv);
     }
     setLinkIsLocked(link.is_locked !== false);
     const activeCustomPin = resolveLinkCustomPin(link);
@@ -464,28 +500,38 @@ export default function DivisionLinksModule({
       setLinkPin('');
     }
     setShowDivisionPinPreview(false);
+    setLinkSaveError(null);
     setIsLinkModalOpen(true);
   };
 
   const handleSaveQuickLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!linkTitle || !linkUrl) return;
+    const trimmedTitle = linkTitle.trim();
+    const trimmedUrl = linkUrl.trim();
+    if (!trimmedTitle || !trimmedUrl) return;
+
+    const cleanCustomPin = linkPin.replace(/\D/g, '').slice(0, 4);
+    if (isPinAdmin && linkIsLocked && useCustomPin && cleanCustomPin.length !== 4) {
+      setLinkSaveError('Custom PIN khusus harus tepat 4 digit angka.');
+      return;
+    }
+
     if (savingLockRef.current || isSavingLink) return;
     savingLockRef.current = true;
     setIsSavingLink(true);
+    setLinkSaveError(null);
 
-    const resolvedDiv = linkDivision === 'Kustom' ? (customDivision.trim() || 'Umum') : linkDivision;
+    const resolvedDiv = linkDivision === 'Kustom' ? normalizeDivName(customDivision) : normalizeDivName(linkDivision);
 
     // Hanya Zulfan yang dapat mengatur status kunci atau custom PIN;
     // Staf lain mempertahankan pengaturan PIN yang sudah ada (atau otomatis terkunci PIN Divisi untuk link baru)
-    const cleanCustomPin = linkPin.replace(/\D/g, '').slice(0, 4);
     let resolvedLocked: boolean;
     let resolvedPin: string;
     let resolvedIsCustomPin: boolean;
 
     if (isPinAdmin) {
       resolvedLocked = linkIsLocked;
-      resolvedIsCustomPin = Boolean(resolvedLocked && useCustomPin && cleanCustomPin.length > 0);
+      resolvedIsCustomPin = Boolean(resolvedLocked && useCustomPin && cleanCustomPin.length === 4);
       resolvedPin = resolvedIsCustomPin ? cleanCustomPin : '';
     } else if (editingLink) {
       resolvedLocked = editingLink.is_locked !== false;
@@ -506,10 +552,11 @@ export default function DivisionLinksModule({
       cp: resolvedIsCustomPin
     });
 
+    const normalizedUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
     const linkPayload: QuickLink = {
       id: editingLink ? editingLink.id : ('ql-' + Date.now()),
-      title: linkTitle.trim(),
-      url: linkUrl.startsWith('http') ? linkUrl.trim() : `https://${linkUrl.trim()}`,
+      title: trimmedTitle,
+      url: normalizedUrl,
       emoji: linkEmoji || '🔗',
       division: resolvedDiv,
       is_locked: resolvedLocked,
@@ -519,6 +566,7 @@ export default function DivisionLinksModule({
       created_at: editingLink ? editingLink.created_at : new Date().toISOString()
     };
 
+    let cloudSaveFailed = false;
     try {
       if (editingLink && !editingLink.id.startsWith('ql-')) {
         const { error } = await supabase.from('quick_links').update({
@@ -532,12 +580,13 @@ export default function DivisionLinksModule({
         }).eq('id', editingLink.id);
 
         if (error) {
-          await supabase.from('quick_links').update({
+          const { error: fbErr } = await supabase.from('quick_links').update({
             title: linkPayload.title,
             url: linkPayload.url,
             emoji: linkPayload.emoji,
             created_by: authorMetadata
           }).eq('id', editingLink.id);
+          if (fbErr) throw fbErr;
         }
       } else {
         const { data, error } = await supabase.from('quick_links').insert([{
@@ -553,12 +602,13 @@ export default function DivisionLinksModule({
         if (error) {
           const isSchemaErr = error.code === '42703' || error.code === 'PGRST204' || /column/i.test(error.message || '');
           if (isSchemaErr) {
-            const { data: fbData } = await supabase.from('quick_links').insert([{
+            const { data: fbData, error: fbErr } = await supabase.from('quick_links').insert([{
               title: linkPayload.title,
               url: linkPayload.url,
               emoji: linkPayload.emoji,
               created_by: authorMetadata
             }]).select();
+            if (fbErr) throw fbErr;
             if (fbData && fbData[0]) {
               linkPayload.id = fbData[0].id;
             }
@@ -570,6 +620,7 @@ export default function DivisionLinksModule({
         }
       }
     } catch (err: any) {
+      cloudSaveFailed = true;
       console.warn('Fallback save quick link locally:', err);
     }
 
@@ -582,6 +633,9 @@ export default function DivisionLinksModule({
     } finally {
       savingLockRef.current = false;
       setIsSavingLink(false);
+      if (cloudSaveFailed) {
+        alert('Perhatian: Koneksi ke cloud database bermasalah. Tautan sementara hanya tersimpan di browser lokal perangkat ini.');
+      }
       setIsLinkModalOpen(false);
       setEditingLink(null);
     }
@@ -636,7 +690,8 @@ export default function DivisionLinksModule({
 
   const handleVerifyPin = (link: QuickLink, enteredDigits: string[]) => {
     const entered = enteredDigits.join('');
-    const div = link.division || 'Umum';
+    if (entered.length !== 4) return;
+    const div = normalizeDivName(link.division);
     const divPin = getDivisionPin(div);
     const master = pinsConfig.masterPin || '0000';
     const customPin = resolveLinkCustomPin(link);
@@ -657,7 +712,6 @@ export default function DivisionLinksModule({
       const updatedDivs = new Set(unlockedDivisions);
       if (!customPin) {
         updatedDivs.add(div);
-        if (div === 'Umum') updatedDivs.add('Umum / Shared');
         setUnlockedDivisions(updatedDivs);
       }
 
@@ -668,11 +722,12 @@ export default function DivisionLinksModule({
         }
       } catch {}
 
+      // Buka URL secara sinkron dalam konteks interaksi user agar tidak diblokir popup blocker Safari/iOS/mobile!
+      window.open(link.url, '_blank', 'noopener,noreferrer');
       setTimeout(() => {
-        window.open(link.url, '_blank', 'noopener,noreferrer');
         setPinModalLink(null);
         setPinSuccess(false);
-      }, 350);
+      }, 250);
     } else {
       setPinError('PIN salah! Silakan coba lagi.');
       setPinDigits(['', '', '', '']);
@@ -691,7 +746,8 @@ export default function DivisionLinksModule({
       pinInputs[index + 1]?.current?.focus();
     }
 
-    if (char && index === 3 && pinModalLink) {
+    // Hanya auto-verifikasi bila keempat digit sudah terisi penuh
+    if (char && index === 3 && pinModalLink && newDigits.every(d => d.length === 1)) {
       handleVerifyPin(pinModalLink, newDigits);
     }
   };
@@ -723,17 +779,30 @@ export default function DivisionLinksModule({
     }
   };
 
-  const handleRelockDivision = (division: string, e: React.MouseEvent) => {
+  const handleRelockLinkOrDivision = (link: QuickLink, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const updatedDivs = new Set(unlockedDivisions);
-    updatedDivs.delete(division);
-    if (division === 'Umum') updatedDivs.delete('Umum / Shared');
-    setUnlockedDivisions(updatedDivs);
+    const hasCustomPin = Boolean(resolveLinkCustomPin(link));
+    const div = normalizeDivName(link.division);
 
     const updatedLinks = new Set(unlockedLinkIds);
+    if (hasCustomPin) {
+      // Custom PIN: kunci ulang link ini saja tanpa mengunci link divisi lain
+      updatedLinks.delete(link.id);
+      setUnlockedLinkIds(updatedLinks);
+      try {
+        sessionStorage.setItem('unlocked_quick_links', JSON.stringify(Array.from(updatedLinks)));
+      } catch {}
+      return;
+    }
+
+    const updatedDivs = new Set(unlockedDivisions);
+    updatedDivs.delete(div);
+    updatedDivs.delete('Umum');
+    setUnlockedDivisions(updatedDivs);
+
     quickLinks.forEach(l => {
-      if ((l.division || 'Umum') === division) {
+      if (normalizeDivName(l.division) === div && !resolveLinkCustomPin(l)) {
         updatedLinks.delete(l.id);
       }
     });
@@ -745,16 +814,36 @@ export default function DivisionLinksModule({
     } catch {}
   };
 
-  const handleCopyLink = (link: QuickLink, e: React.MouseEvent) => {
+  const handleCopyLink = async (link: QuickLink, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (link.is_locked !== false && !isLinkCurrentlyUnlocked(link) && !isPinAdmin) {
       handleOpenLink(link, e);
       return;
     }
-    navigator.clipboard.writeText(link.url);
-    setCopiedId(link.id);
-    setTimeout(() => setCopiedId(null), 1500);
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(link.url);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link.url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    if (ok) {
+      setCopiedId(link.id);
+      setTimeout(() => setCopiedId(null), 1500);
+    }
   };
 
   return (
@@ -782,6 +871,16 @@ export default function DivisionLinksModule({
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto">
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="p-2.5 bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-xl transition-all cursor-pointer disabled:opacity-50"
+            title="Muat ulang daftar tautan dari server"
+          >
+            <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin text-indigo-600' : ''}`} />
+          </button>
+
           {isPinAdmin && (
             <button
               onClick={openPinSettingsModal}
@@ -817,7 +916,7 @@ export default function DivisionLinksModule({
               }`}
             >
               <span>🌐 Semua Divisi</span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
                 selectedDivision === 'all' ? 'bg-indigo-700/60 text-white' : 'bg-slate-200 text-slate-600'
               }`}>
                 {quickLinks.length}
@@ -825,7 +924,7 @@ export default function DivisionLinksModule({
             </button>
 
             {allAvailableDivisions.map(divName => {
-              const count = quickLinks.filter(l => (l.division || 'Umum / Shared') === divName).length;
+              const count = quickLinks.filter(l => normalizeDivName(l.division) === divName).length;
               const isSelected = selectedDivision === divName;
               const style = getDivisionStyle(divName);
               return (
@@ -840,7 +939,7 @@ export default function DivisionLinksModule({
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${style.badge}`} />
                   <span>{divName}</span>
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
                     isSelected ? 'bg-indigo-700/60 text-white' : 'bg-white text-slate-600 border border-slate-200'
                   }`}>
                     {count}
@@ -1040,9 +1139,9 @@ export default function DivisionLinksModule({
                     {/* Re-lock button if currently unlocked */}
                     {isLocked && isUnlocked && (
                       <button
-                        onClick={(e) => handleRelockDivision(div, e)}
+                        onClick={(e) => handleRelockLinkOrDivision(link, e)}
                         className="p-1.5 text-amber-600 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
-                        title="Kunci kembali seluruh link di divisi ini"
+                        title={resolveLinkCustomPin(link) ? 'Kunci kembali tautan ini' : 'Kunci kembali seluruh link di divisi ini'}
                       >
                         <Lock className="h-3.5 w-3.5" />
                       </button>
@@ -1111,33 +1210,42 @@ export default function DivisionLinksModule({
               >
                 <div className="flex items-center gap-3 justify-center mb-2" onPaste={handleDigitPaste}>
                   {[0, 1, 2, 3].map(i => (
-                    <input
-                      key={i}
-                      ref={pinInputs[i]}
-                      id={`pin-unlock-digit-${i}`}
-                      name={`pin-unlock-digit-${i}`}
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={1}
-                      autoComplete="one-time-code"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-form-type="other"
-                      value={pinDigits[i]}
-                      onChange={e => handleDigitChange(i, e.target.value)}
-                      onKeyDown={e => handleDigitKeyDown(i, e)}
-                      style={!showPinMask ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
-                      className={`w-12 h-14 text-center text-2xl font-bold font-mono rounded-xl border transition-all focus:outline-none shadow-xs ${
-                        pinError
-                          ? 'border-rose-400 bg-rose-50/50 text-rose-700 animate-shake'
-                          : pinSuccess
-                          ? 'border-emerald-400 bg-emerald-50/50 text-emerald-700'
-                          : pinDigits[i]
-                          ? 'border-indigo-400 bg-indigo-50/30 text-indigo-700'
-                          : 'border-slate-200 bg-slate-50 text-slate-800 focus:border-indigo-500 focus:bg-white'
-                      }`}
-                    />
+                    <div key={i} className="relative">
+                      <input
+                        ref={pinInputs[i]}
+                        id={`pin-unlock-digit-${i}`}
+                        name={`pin-unlock-digit-${i}`}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={1}
+                        autoComplete="off"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-form-type="other"
+                        value={pinDigits[i]}
+                        onChange={e => handleDigitChange(i, e.target.value)}
+                        onKeyDown={e => handleDigitKeyDown(i, e)}
+                        style={!showPinMask && supportsWebkitTextSecurity ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
+                        className={`w-12 h-14 text-center text-2xl font-bold font-mono rounded-xl border transition-all focus:outline-none shadow-xs ${
+                          !showPinMask && !supportsWebkitTextSecurity ? 'text-transparent caret-indigo-600' : ''
+                        } ${
+                          pinError
+                            ? 'border-rose-400 bg-rose-50/50 text-rose-700 animate-shake'
+                            : pinSuccess
+                            ? 'border-emerald-400 bg-emerald-50/50 text-emerald-700'
+                            : pinDigits[i]
+                            ? 'border-indigo-400 bg-indigo-50/30 text-indigo-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-800 focus:border-indigo-500 focus:bg-white'
+                        }`}
+                      />
+                      {/* Firefox masking fallback (since Firefox ignores -webkit-text-security) */}
+                      {!showPinMask && !supportsWebkitTextSecurity && pinDigits[i] && (
+                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-2xl font-bold text-slate-800">
+                          •
+                        </span>
+                      )}
+                    </div>
                   ))}
                 </div>
 
@@ -1393,6 +1501,12 @@ export default function DivisionLinksModule({
               </div>
 
               <div className="p-6 overflow-y-auto space-y-4">
+                {linkSaveError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-bold flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                    <span>{linkSaveError}</span>
+                  </div>
+                )}
                 <form id="link-form" onSubmit={handleSaveQuickLink} autoComplete="off" className="space-y-4">
                   {/* Title & Emoji Picker */}
                   <div className="space-y-1.5">
@@ -1412,6 +1526,8 @@ export default function DivisionLinksModule({
                       </div>
                       <input
                         type="text"
+                        autoComplete="off"
+                        data-lpignore="true"
                         value={linkTitle}
                         onChange={e => setLinkTitle(e.target.value)}
                         placeholder="Contoh: Google Drive Laporan Riksa 2026"
@@ -1445,6 +1561,8 @@ export default function DivisionLinksModule({
                     </label>
                     <input
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       value={linkUrl}
                       onChange={e => setLinkUrl(e.target.value)}
                       placeholder="https://drive.google.com/... atau https://app.example.com"
@@ -1472,6 +1590,8 @@ export default function DivisionLinksModule({
                     {linkDivision === 'Kustom' && (
                       <input
                         type="text"
+                        autoComplete="off"
+                        data-lpignore="true"
                         value={customDivision}
                         onChange={e => setCustomDivision(e.target.value)}
                         className="w-full mt-2 bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-800 focus:outline-none focus:border-indigo-500 shadow-2xs"

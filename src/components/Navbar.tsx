@@ -4,10 +4,11 @@
  */
 
 import React from 'react';
-import { HelpCircle, RefreshCw, LogOut, Sparkles } from 'lucide-react';
+import { HelpCircle, RefreshCw, LogOut, Sparkles, Users } from 'lucide-react';
 import Logo from './Logo';
 import { useUser } from '../context/UserContext';
 import NotificationCenter from './NotificationCenter';
+import { Manpower, Unit } from '../types';
 
 interface NavbarProps {
   supabaseConnected: boolean;
@@ -16,6 +17,10 @@ interface NavbarProps {
   isRefreshing: boolean;
   onOpenGuide: () => void;
   onToggleAi?: () => void;
+  manpowerList?: Manpower[];
+  units?: Unit[];
+  canManageAdmin?: boolean;
+  onOpenManpowerMgmt?: () => void;
 }
 
 export default function Navbar({
@@ -24,30 +29,51 @@ export default function Navbar({
   onRefreshAll,
   isRefreshing,
   onOpenGuide,
-  onToggleAi
+  onToggleAi,
+  manpowerList,
+  units,
+  canManageAdmin = false,
+  onOpenManpowerMgmt
 }: NavbarProps) {
   const { activeUser, activeUserRole, logout } = useUser();
 
+  const handleLogoutClick = () => {
+    if (window.confirm(`Keluar dari sesi ${activeUser || 'pengguna saat ini'}?`)) {
+      logout();
+    }
+  };
+
   return (
-    <header className="bg-white border-b border-slate-200 relative md:sticky md:top-0 z-50 px-3.5 py-2.5 sm:px-6 sm:py-4 shadow-xs">
+    <header className="bg-white/95 backdrop-blur-md border-b border-slate-200 sticky top-0 z-40 px-3.5 py-2.5 sm:px-6 sm:py-3.5 shadow-xs">
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
         {/* Brand Logo & Name */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <Logo className="h-8 w-8 sm:h-11 sm:w-11 shrink-0" />
-          <div>
-            <h1 className="font-sans font-extrabold text-sm sm:text-lg text-slate-800 tracking-tight leading-none">
+          <div className="min-w-0">
+            <h1 className="font-sans font-extrabold text-sm sm:text-lg text-slate-800 tracking-tight leading-none truncate">
               AksaraSync <span className="text-emerald-600 font-mono text-[10px] sm:text-xs uppercase font-bold">AI</span>
             </h1>
-            <p className="hidden xs:block text-[9px] text-slate-400 mt-0.5 font-sans font-medium uppercase tracking-widest">
-              Manpower & Inspection Engine
+            <p className="hidden xs:block text-[9px] text-slate-400 mt-0.5 font-sans font-medium uppercase tracking-widest truncate">
+              Manpower &amp; Inspection Engine
             </p>
           </div>
         </div>
 
         {/* Integration Status & Actions */}
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {/* Notification Center (Tampil di Desktop & HP) */}
-          <NotificationCenter />
+          <NotificationCenter manpowerList={manpowerList} units={units} />
+
+          {/* Mobile Quick Admin Manpower Button (Khusus Admin di layar < md) */}
+          {canManageAdmin && onOpenManpowerMgmt && (
+            <button
+              onClick={onOpenManpowerMgmt}
+              className="md:hidden flex items-center justify-center p-1.5 bg-slate-50 hover:bg-emerald-50 text-emerald-700 rounded-lg border border-slate-200 transition-all cursor-pointer active:scale-95"
+              title="Kelola Manpower & Akun"
+            >
+              <Users className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           {/* AI Assistant Quick Trigger */}
           {onToggleAi && (
@@ -68,7 +94,7 @@ export default function Navbar({
             title="Buku Panduan Penggunaan Aplikasi"
           >
             <HelpCircle className="h-3.5 w-3.5" />
-            <span className="hidden xs:inline">Panduan</span>
+            <span className="hidden sm:inline">Panduan</span>
           </button>
 
           {/* Quick Action Button */}
@@ -76,6 +102,7 @@ export default function Navbar({
             onClick={onRefreshAll}
             disabled={isRefreshing}
             className="flex items-center gap-1 bg-slate-50 hover:bg-slate-100 text-slate-700 hover:text-slate-900 font-bold text-[11px] sm:text-xs px-2 py-1.5 sm:px-3 sm:py-1.5 rounded-lg border border-slate-200 transition-all disabled:opacity-50 cursor-pointer"
+            title="Sinkronkan Ulang Data"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Sync Data</span>
@@ -83,15 +110,22 @@ export default function Navbar({
 
           {/* User Badge & Switch Account */}
           {activeUser && (
-            <div className="flex items-center gap-2 border-l border-slate-200 pl-2 sm:pl-3">
+            <div className="flex items-center gap-1.5 sm:gap-2 border-l border-slate-200 pl-2 sm:pl-3">
+              {/* Compact mobile user pill */}
+              <span
+                className="sm:hidden max-w-[68px] truncate text-[10px] font-bold text-slate-700 bg-slate-100 px-2 py-1 rounded-md border border-slate-200"
+                title={`${activeUser} (${activeUserRole || 'Staff'})`}
+              >
+                {activeUser}
+              </span>
               <div className="hidden sm:block text-right">
                 <span className="text-xs font-bold text-slate-800 block leading-none">{activeUser}</span>
                 <span className="text-[9px] text-emerald-600 font-bold block mt-0.5 uppercase tracking-wider">{activeUserRole || 'Staff'}</span>
               </div>
               <button
-                onClick={logout}
+                onClick={handleLogoutClick}
                 title="Ganti Profil Pengguna (Keluar)"
-                className="p-1.5 bg-slate-50 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-400 rounded-lg border border-slate-200 transition-all flex items-center justify-center shrink-0 active:scale-95"
+                className="p-1.5 bg-slate-50 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-400 rounded-lg border border-slate-200 transition-all flex items-center justify-center shrink-0 active:scale-95 cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>

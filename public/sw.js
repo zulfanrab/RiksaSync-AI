@@ -1,5 +1,5 @@
-// AksaraSync AI - Service Worker v8 (Rich Activity-based Notification Narratives)
-const CACHE_NAME = 'aksarasync-v8';
+// AksaraSync AI - Service Worker v9 (Network-Only /api/*, Safe Offline Fallback & Clean Navigation)
+const CACHE_NAME = 'aksarasync-v9';
 const STATIC_ASSETS = ['/', '/index.html', '/logo-AksaraSyncAI.png', '/custom-notification.mp3'];
 
 // ── Install: pre-cache static assets ──────────────────────────────────────
@@ -20,19 +20,24 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// ── Fetch: network-first for HTML, cache-first for static ─────────────────
+// ── Fetch: bypass /api/*, network-first for HTML, cache-first for static ──
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+
+  // NEVER cache API requests (prevents stale JSON for /api/ai-summary, /api/schedules, etc.)
+  if (url.pathname.startsWith('/api/')) return;
 
   // Network-First for HTML/Navigation requests to ensure app gets latest version
   if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          if (response && response.ok && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
           return response;
         })
         .catch(() => {
@@ -44,17 +49,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First for static assets (JS, CSS, Images)
+  // Cache-First for static assets (JS, CSS, Images) with offline error guard
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
-      return fetch(event.request).then((response) => {
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return response;
-      });
+      return fetch(event.request)
+        .then((response) => {
+          if (response && response.ok && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return response;
+        })
+        .catch(() => new Response('Offline', { status: 503 }));
     })
   );
 });
@@ -102,9 +109,12 @@ self.addEventListener('notificationclick', (event) => {
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      // Kalau app sudah terbuka, fokus ke sana
+      // Kalau app sudah terbuka, fokus ke sana & navigasi jika URL berbeda
       for (const client of windowClients) {
         if (client.url.includes(self.location.origin) && 'focus' in client) {
+          if (targetUrl && targetUrl !== '/' && 'navigate' in client) {
+            client.navigate(targetUrl).catch(() => {});
+          }
           return client.focus();
         }
       }

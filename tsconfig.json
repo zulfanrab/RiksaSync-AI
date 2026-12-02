@@ -23,5 +23,12 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "types": ["vite/client"]
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "oldApp.tsx",
+    "server_db.ts",
+    "supabase/functions"
+  ]
 }

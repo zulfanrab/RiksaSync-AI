@@ -82,7 +82,7 @@ export default function GuideModal({ onClose }: GuideModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-250/20 transition-all cursor-pointer border-0 bg-transparent"
+            className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/60 transition-all cursor-pointer border-0 bg-transparent"
           >
             <X className="h-5 w-5" />
           </button>

@@ -1,11 +1,12 @@
 /**
- * Crash-proof Date and Number Utilities
- * Prevents "RangeError: Invalid time value" and "TypeError: toFixed is not a function"
+ * Crash-proof Date and Number Utilities (Strict Asia/Jakarta WIB Normalization)
+ * Prevents "RangeError: Invalid time value", "TypeError: toFixed is not a function",
+ * and UTC vs WIB off-by-one day bugs between 00:00-06:59 WIB.
  */
 
 /**
  * Safely parse a date value from string, number, or Date.
- * Handles partial time strings (e.g., "08:30", "08:30:00") and ISO strings.
+ * Handles partial time strings (e.g., "8:30", "08:30", "08:30:00") and ISO strings.
  */
 export function safeParseDate(val: any): Date | null {
   if (!val) return null;
@@ -22,6 +23,12 @@ export function safeParseDate(val: any): Date | null {
     const trimmed = val.trim();
     if (!trimmed) return null;
 
+    // Pure YYYY-MM-DD: parse as WIB noon to avoid UTC midnight day-shift across timezones
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const d = new Date(`${trimmed}T12:00:00+07:00`);
+      if (!isNaN(d.getTime())) return d;
+    }
+
     // Direct parse
     let d = new Date(trimmed);
     if (!isNaN(d.getTime())) return d;
@@ -32,10 +39,14 @@ export function safeParseDate(val: any): Date | null {
       if (!isNaN(d.getTime())) return d;
     }
 
-    // Handle time-only like "08:30" or "08:30:00" -> attach today's date
+    // Handle time-only like "8:30", "08:30", or "08:30:00" -> attach today's WIB date
     if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(trimmed)) {
-      const today = new Date().toISOString().split('T')[0];
-      d = new Date(`${today}T${trimmed}`);
+      const timeParts = trimmed.split(':');
+      const hh = timeParts[0].padStart(2, '0');
+      const mm = timeParts[1].padStart(2, '0');
+      const ss = (timeParts[2] || '00').padStart(2, '0');
+      const todayWib = toWibDate(new Date());
+      d = new Date(`${todayWib}T${hh}:${mm}:${ss}+07:00`);
       if (!isNaN(d.getTime())) return d;
     }
   }
@@ -44,23 +55,39 @@ export function safeParseDate(val: any): Date | null {
 }
 
 /**
- * Returns safe YYYY-MM-DD date string. Never throws!
+ * Returns safe YYYY-MM-DD date string strictly in Asia/Jakarta (WIB) timezone.
+ * Pure YYYY-MM-DD strings are returned as-is; full ISO timestamps are converted to WIB.
  */
-export function safeIsoDate(val: any, fallback: string = ''): string {
+export function toWibDate(val: any, fallback: string = ''): string {
   if (!val) return fallback;
-  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}/.test(val.trim())) {
-    return val.trim().substring(0, 10);
+  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+    return val.trim();
   }
   const d = safeParseDate(val);
   if (!d) return fallback;
   try {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+    return formatter.format(d);
   } catch {
-    return fallback;
+    const wibMs = d.getTime() + 7 * 60 * 60 * 1000;
+    const wibD = new Date(wibMs);
+    const y = wibD.getUTCFullYear();
+    const m = String(wibD.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(wibD.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
+}
+
+/**
+ * Returns safe YYYY-MM-DD date string in WIB. Never throws!
+ */
+export function safeIsoDate(val: any, fallback: string = ''): string {
+  return toWibDate(val, fallback);
 }
 
 /**
@@ -77,49 +104,36 @@ export function safeIsoString(val: any, fallback: string = ''): string {
 }
 
 /**
- * Returns formatted time string (e.g. "08:30 WIB"). Never throws!
+ * Returns formatted time string strictly in WIB (e.g. "08.30 WIB"). Never throws!
  */
 export function safeFormatTime(val: any, fallback: string = '-'): string {
   const d = safeParseDate(val);
   if (!d) return fallback;
   try {
-    return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
+    return d.toLocaleTimeString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }) + ' WIB';
   } catch {
     return fallback;
   }
 }
 
 /**
- * Returns formatted full date string (e.g. "Rab, 21 Okt 2026"). Never throws!
+ * Returns formatted full date string strictly in WIB (e.g. "Rab, 21 Okt 2026"). Never throws!
  */
 export function safeFormatDate(val: any, options?: Intl.DateTimeFormatOptions, fallback: string = '-'): string {
   const d = safeParseDate(val);
   if (!d) return fallback;
   try {
-    return d.toLocaleDateString('id-ID', options || { day: '2-digit', month: 'short', year: 'numeric' });
+    return d.toLocaleDateString('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      ...(options || { day: '2-digit', month: 'short', year: 'numeric' })
+    });
   } catch {
     return fallback;
-  }
-}
-
-/**
- * Returns safe YYYY-MM-DD date string strictly converted to Asia/Jakarta (WIB) timezone.
- * Handles UTC ISO timestamps from Supabase correctly without off-by-one day bugs.
- */
-export function toWibDate(val: any, fallback: string = ''): string {
-  if (!val) return fallback;
-  const d = safeParseDate(val);
-  if (!d) return fallback;
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Jakarta',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    });
-    return formatter.format(d);
-  } catch {
-    return safeIsoDate(val, fallback);
   }
 }
 
@@ -145,36 +159,57 @@ export function getWibTimeParts(val: any): { hour: number; minute: number; secon
     const timeStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
     return { hour, minute, second, timeStr };
   } catch {
-    const hour = d.getHours();
-    const minute = d.getMinutes();
-    const second = d.getSeconds();
+    const wibMs = d.getTime() + 7 * 60 * 60 * 1000;
+    const wibD = new Date(wibMs);
+    const hour = wibD.getUTCHours();
+    const minute = wibD.getUTCMinutes();
+    const second = wibD.getUTCSeconds();
     const timeStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
     return { hour, minute, second, timeStr };
   }
 }
 
 /**
+ * Returns day-of-week index (0 = Sunday, 6 = Saturday) strictly in Asia/Jakarta (WIB).
+ */
+export function getWibDayOfWeek(val: any): number {
+  const dateStr = toWibDate(val);
+  if (!dateStr) return new Date().getDay();
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d).getDay();
+}
+
+/**
  * Converts a WIB date (YYYY-MM-DD) and time (HH:mm[:ss]) to an accurate UTC ISO string.
+ * Returns empty string on invalid input so callers don't silently corrupt records with current time.
  */
 export function wibToUtcIso(dateWib: string, timeWib: string): string {
-  const timeWithSec = timeWib.includes(':') && timeWib.split(':').length === 2 ? `${timeWib}:00` : timeWib;
-  const parsed = safeParseDate(`${dateWib}T${timeWithSec}+07:00`);
-  if (parsed && !isNaN(parsed.getTime())) {
+  if (!dateWib || !timeWib) return '';
+  const timeParts = timeWib.trim().split(':');
+  if (timeParts.length < 2) return '';
+  const hh = timeParts[0].padStart(2, '0');
+  const mm = timeParts[1].padStart(2, '0');
+  const ss = (timeParts[2] || '00').padStart(2, '0');
+  const parsed = new Date(`${dateWib.trim()}T${hh}:${mm}:${ss}+07:00`);
+  if (!isNaN(parsed.getTime())) {
     return parsed.toISOString();
   }
-  return new Date().toISOString();
+  return '';
 }
 
 /**
  * Calculates late minutes based on 09:00 WIB (540 minutes).
+ * Seconds past 09:00:00 (e.g., 09:00:30) count as 1 minute late; returns 0 on Sundays or invalid timestamps.
  */
 export function checkLateMinutesWib(timestampStr: string): number {
   try {
-    const parts = getWibTimeParts(timestampStr);
-    const totalMinutes = parts.hour * 60 + parts.minute;
-    const targetMinute = 9 * 60; // 09:00 WIB
-    if (totalMinutes > targetMinute) {
-      return totalMinutes - targetMinute;
+    const d = safeParseDate(timestampStr);
+    if (!d) return 0;
+    const parts = getWibTimeParts(d);
+    const totalSeconds = parts.hour * 3600 + parts.minute * 60 + parts.second;
+    const targetSeconds = 9 * 3600; // 09:00:00 WIB
+    if (totalSeconds > targetSeconds) {
+      return Math.ceil((totalSeconds - targetSeconds) / 60);
     }
     return 0;
   } catch {
@@ -195,12 +230,13 @@ export function formatDurationHours(durationMs: number): string {
 }
 
 /**
- * Calculates minutes from midnight (0 - 1439). Returns -1 if invalid.
+ * Calculates minutes from midnight (0 - 1439) in WIB. Returns -1 if invalid.
  */
 export function safeMinutesOfDay(val: any): number {
   const d = safeParseDate(val);
   if (!d) return -1;
-  return d.getHours() * 60 + d.getMinutes();
+  const parts = getWibTimeParts(d);
+  return parts.hour * 60 + parts.minute;
 }
 
 /**

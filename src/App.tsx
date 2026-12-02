@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Navbar from './components/Navbar';
@@ -20,10 +20,9 @@ import { useUser } from './context/UserContext';
 import LoginScreen from './components/LoginScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import GuideModal from './components/GuideModal';
-import NotificationCenter from './components/NotificationCenter';
 import AttendanceModule from './components/AttendanceModule';
 import PenomoranModule from './components/PenomoranModule';
-import { safeIsoDate } from './lib/dateUtils';
+import { safeIsoDate, toWibDate, getWibTimeParts, getWibDayOfWeek } from './lib/dateUtils';
 import { sendPushNotification, formatScheduleNotification } from './lib/pushNotifier';
 
 const INITIAL_MANPOWER: Manpower[] = [
@@ -117,13 +116,51 @@ const saveLocalSchedules = (list: Schedule[]) => {
 };
 
 export default function App() {
-  const { activeUser, activeUserEmail, loading, logout, error: authError } = useUser();
+  const { activeUser, activeUserEmail, activeUserRole, currentUser, loading, logout, error: authError } = useUser();
+
+  // Otoritas Admin / Manager / IT / Leader (untuk akses Kelola Manpower & Akun)
+  const canManageAdmin = useMemo(() => {
+    const uname = (currentUser?.username || activeUser || '').toLowerCase().trim();
+    const fname = (currentUser?.full_name || '').toLowerCase().trim();
+    const role = (currentUser?.role || activeUserRole || '').toLowerCase().trim();
+    return (
+      uname === 'zulfan' ||
+      uname === 'angga' ||
+      uname === 'marsya' ||
+      uname === 'aulia' ||
+      uname.includes('nisa') ||
+      fname.includes('nisa') ||
+      role.includes('leader') ||
+      role.includes('manager') ||
+      role.includes('admin') ||
+      role.includes('owner') ||
+      role.includes('director') ||
+      role.includes('direktur') ||
+      /\bit\b/i.test(role)
+    );
+  }, [activeUser, activeUserRole, currentUser]);
+
+  // Helper exact identity matcher (mencegah bentrok substring seperti Aulia vs Marsya Aulia)
+  const isAttendanceRecordOwnedByUser = (record: any): boolean => {
+    const emailNorm = (activeUserEmail || currentUser?.email || '').toLowerCase().trim();
+    const recEmail = (record?.employee_email || record?.email || '').toLowerCase().trim();
+    if (emailNorm && recEmail) {
+      return emailNorm === recEmail;
+    }
+    const candidates = new Set(
+      [activeUser, currentUser?.username, currentUser?.full_name]
+        .filter(Boolean)
+        .map(v => String(v).toLowerCase().trim())
+    );
+    const recName = (record?.employee_name || '').toLowerCase().trim();
+    return Boolean(recName && candidates.has(recName));
+  };
 
   // Database States
   const [manpowerList, setManpowerList] = useState<Manpower[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [clients, setClients] = useState<{ id: string; client_name: string; pic_name: string; pic_phone: string }[]>([]);
+  const [clients, setClients] = useState<{ id: string; client_name: string; pic_name: string; pic_phone: string; client_address?: string }[]>([]);
   const [absences, setAbsences] = useState<ManpowerAbsence[]>([]);
   const [tasks, setTasks] = useState<TeamTask[]>([]);
   const [quickLinks, setQuickLinks] = useState<QuickLink[]>(() => {
@@ -137,41 +174,48 @@ export default function App() {
     return [];
   });
   const [activeTab, setActiveTab] = useState<'calendar' | 'tasks' | 'links' | 'attendance' | 'penomoran'>('calendar');
+  // Lazy-mount tabs on first visit, then preserve keep-alive (eliminates eager 10k-row Penomoran query on login)
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set(['calendar']));
+  useEffect(() => {
+    setVisitedTabs(prev => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
+  useEffect(() => {
+    if (!activeUser) {
+      setVisitedTabs(new Set(['calendar']));
+    }
+  }, [activeUser]);
   const [dbError, setDbError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Deteksi status absensi user hari ini (WIB) untuk tombol melayang mobile
+  // Deteksi status absensi user hari ini (WIB) untuk indikator mobile dock
   const [hasAttendedToday, setHasAttendedToday] = useState(false);
+  const didAutoRouteAttendanceRef = useRef(false);
 
   // AI Assistant Drawer / Floating Window Open State (Opsional)
   const [isAiChatOpen, setIsAiChatOpen] = useState(false);
 
-  // Global Keyboard Shortcut: Ctrl+J / Cmd+J toggle AI Chat, Escape to close
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
-        e.preventDefault();
-        setIsAiChatOpen(prev => !prev);
-      }
-      if (e.key === 'Escape' && isAiChatOpen) {
-        setIsAiChatOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAiChatOpen]);
-
+  // Check status kehadiran user hari ini (WIB) untuk badge absensi
   useEffect(() => {
     const checkTodayAttendance = () => {
+      if (!activeUser) {
+        setHasAttendedToday(false);
+        return;
+      }
       try {
-        const todayWib = new Intl.DateTimeFormat('en-CA', {
-          timeZone: 'Asia/Jakarta',
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit'
-        }).format(new Date());
+        const todayWib = toWibDate(new Date());
+        const username = activeUser.toLowerCase().trim();
+        const fullNameNorm = (currentUser?.full_name || '').toLowerCase().trim();
 
-        const username = activeUser ? activeUser.toLowerCase().trim() : '';
+        // Minggu = hari libur operasional, tidak perlu badge pengingat absen
+        if (getWibDayOfWeek(new Date()) === 0) {
+          setHasAttendedToday(true);
+          return;
+        }
 
         // 1. Cek dari direct flag
         if (username && localStorage.getItem(`aksara_attended_${todayWib}_${username}`) === 'true') {
@@ -179,32 +223,34 @@ export default function App() {
           return;
         }
 
-        // 2. Cek apakah ada record di local_attendance_logs
+        // 2. Cek apakah ada record di local_attendance_logs (exact match email/nama)
         const rawLogs = localStorage.getItem('local_attendance_logs');
-        if (rawLogs && username) {
+        if (rawLogs) {
           const logs = JSON.parse(rawLogs);
-          const found = logs.some((l: any) => {
-            const lDate = l.timestamp ? new Intl.DateTimeFormat('en-CA', {
-              timeZone: 'Asia/Jakarta',
-              year: 'numeric',
-              month: '2-digit',
-              day: '2-digit'
-            }).format(new Date(l.timestamp)) : l.date;
-            const matchName = l.employee_name && l.employee_name.toLowerCase().trim() === username;
-            const matchEmail = activeUserEmail && l.email && l.email.toLowerCase().trim() === activeUserEmail.toLowerCase().trim();
-            return lDate === todayWib && (matchName || matchEmail) && l.type === 'Masuk';
-          });
-          if (found) {
-            setHasAttendedToday(true);
-            return;
+          if (Array.isArray(logs)) {
+            const found = logs.some((l: any) => {
+              const lDate = l.timestamp ? safeIsoDate(l.timestamp) : (l.date || '');
+              return lDate === todayWib && isAttendanceRecordOwnedByUser(l) && l.type === 'Masuk';
+            });
+            if (found) {
+              setHasAttendedToday(true);
+              return;
+            }
           }
         }
 
         // 3. Cek apakah user sedang Sakit/Cuti/Izin di tabel absences
-        if (username && manpowerList && absences) {
-          const currentManpower = manpowerList.find(
-            (m) => m.name.toLowerCase().trim() === username
-          );
+        if (manpowerList.length > 0 && absences.length > 0) {
+          const currentManpower = manpowerList.find((m) => {
+            const mName = (m.name || '').toLowerCase().trim();
+            const mCall = (m.nama_panggilan || '').toLowerCase().trim();
+            const mFull = (m.nama_lengkap || '').toLowerCase().trim();
+            return (
+              mName === username ||
+              (mCall && mCall === username) ||
+              (fullNameNorm && (mName === fullNameNorm || mFull === fullNameNorm))
+            );
+          });
           if (currentManpower) {
             const hasLeave = absences.some(
               (a) => a.manpower_id === currentManpower.id && a.date === todayWib
@@ -217,7 +263,7 @@ export default function App() {
         }
 
         setHasAttendedToday(false);
-      } catch (e) {
+      } catch {
         setHasAttendedToday(false);
       }
     };
@@ -229,7 +275,7 @@ export default function App() {
       window.removeEventListener('storage', checkTodayAttendance);
       window.removeEventListener('aksara_attendance_updated', checkTodayAttendance);
     };
-  }, [activeUser, activeUserEmail, manpowerList, absences]);
+  }, [activeUser, activeUserEmail, currentUser, manpowerList, absences]);
 
   // System status
   const [supabaseConnected, setSupabaseConnected] = useState(false);
@@ -473,16 +519,32 @@ ALTER TABLE team_tasks ADD CONSTRAINT team_tasks_status_check CHECK (status IN (
 ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 `;
 
-  const handleCopySql = () => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(SQL_SEED_SCRIPT);
+  const copyTextSafe = async (text: string) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
       setIsCopied(true);
       setTimeout(() => setIsCopied(false), 2000);
-    }
+    } catch {}
   };
 
-  // App UI state
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const handleCopySql = () => {
+    copyTextSafe(SQL_SEED_SCRIPT);
+  };
+
+  // App UI state (Strict WIB initialization)
+  const [selectedDate, setSelectedDate] = useState<string>(() => toWibDate(new Date()));
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isManpowerMgmtOpen, setIsManpowerMgmtOpen] = useState(false);
   const [isSqlEditorOpen, setIsSqlEditorOpen] = useState(false);
@@ -493,6 +555,26 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [summaryTrigger, setSummaryTrigger] = useState(0);
 
+  // Global Keyboard Shortcut: Ctrl+J / Cmd+J toggle AI Chat, Escape closes topmost modal
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setIsAiChatOpen(prev => !prev);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (isAiChatOpen) { setIsAiChatOpen(false); return; }
+        if (isGuideOpen) { setIsGuideOpen(false); return; }
+        if (isSqlEditorOpen) { setIsSqlEditorOpen(false); return; }
+        if (isManpowerMgmtOpen) { setIsManpowerMgmtOpen(false); return; }
+        if (isFormOpen) { setIsFormOpen(false); setEditingSchedule(null); return; }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAiChatOpen, isGuideOpen, isSqlEditorOpen, isManpowerMgmtOpen, isFormOpen]);
+
   useEffect(() => {
     const hasSeen = localStorage.getItem('aksara_welcome_seen');
     if (!hasSeen && activeUser) {
@@ -500,31 +582,65 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     }
   }, [activeUser]);
 
-  // UX Otomatis: Arahkan ke tab 'Absensi' jika belum absen masuk, atau saat jam pulang belum absen pulang
+  // UX Otomatis (1x per sesi login, Strict WIB): Arahkan ke tab 'Absensi' jika belum absen masuk/pulang pada hari kerja & tidak sedang Cuti/Sakit/Izin
   useEffect(() => {
-    if (!activeUser) return;
+    if (!activeUser) {
+      didAutoRouteAttendanceRef.current = false;
+      return;
+    }
+    if (didAutoRouteAttendanceRef.current) return;
+    didAutoRouteAttendanceRef.current = true;
 
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const wibDay = getWibDayOfWeek(new Date());
+      // Minggu = libur operasional, tetap di Kalender
+      if (wibDay === 0) return;
+
+      const todayStr = toWibDate(new Date());
+      const username = activeUser.toLowerCase().trim();
+      const fullNameNorm = (currentUser?.full_name || '').toLowerCase().trim();
+
+      // Cek apakah ada direct flag attended hari ini
+      const hasDirectFlag = localStorage.getItem(`aksara_attended_${todayStr}_${username}`) === 'true';
+
+      // Cek apakah sedang Sakit/Cuti/Izin di cache/state
+      let absenceSource: ManpowerAbsence[] = absences;
+      if (absenceSource.length === 0) {
+        try {
+          absenceSource = JSON.parse(localStorage.getItem('local_manpower_absences') || '[]');
+        } catch { absenceSource = []; }
+      }
+      if (manpowerList.length > 0 && absenceSource.length > 0) {
+        const me = manpowerList.find(m => {
+          const mName = (m.name || '').toLowerCase().trim();
+          const mCall = (m.nama_panggilan || '').toLowerCase().trim();
+          const mFull = (m.nama_lengkap || '').toLowerCase().trim();
+          return mName === username || (mCall && mCall === username) || (fullNameNorm && (mName === fullNameNorm || mFull === fullNameNorm));
+        });
+        if (me && absenceSource.some(a => a.manpower_id === me.id && a.date === todayStr)) {
+          return;
+        }
+      }
+
       const localAttendance = JSON.parse(localStorage.getItem('local_attendance_logs') || '[]');
-      const userToday = localAttendance.filter((r) => {
-        const d = r.timestamp ? safeIsoDate(r.timestamp) : '';
-        const matchName = r.employee_name && r.employee_name.toLowerCase() === activeUser.toLowerCase();
-        return d === todayStr && matchName;
-      });
+      const userToday = Array.isArray(localAttendance)
+        ? localAttendance.filter((r: any) => {
+            const d = r.timestamp ? safeIsoDate(r.timestamp) : (r.date || '');
+            return d === todayStr && isAttendanceRecordOwnedByUser(r);
+          })
+        : [];
 
-      const hasMasuk = userToday.some((r) => r.type === 'Masuk');
-      const hasPulang = userToday.some((r) => r.type === 'Pulang');
+      const hasMasuk = hasDirectFlag || userToday.some((r: any) => r.type === 'Masuk');
+      const hasPulang = userToday.some((r: any) => r.type === 'Pulang');
 
-      // Jika hari ini belum absen masuk, langsung buka tab absensi
+      // Jika hari kerja & belum absen masuk, langsung buka tab absensi
       if (!hasMasuk) {
         setActiveTab('attendance');
       } else {
-        // Jika sudah masuk tapi sudah sore dan belum absen pulang, arahkan ke absensi
-        const hour = new Date().getHours();
-        const isSat = new Date().getDay() === 6;
-        const targetPulangHour = isSat ? 14 : 17;
-        if (hour >= targetPulangHour && !hasPulang) {
+        // Jika sudah masuk tapi sudah jam pulang (Senin-Jumat >= 17:00 WIB, Sabtu >= 14:00 WIB) dan belum absen pulang
+        const { hour: wibHour } = getWibTimeParts(new Date());
+        const targetPulangHour = wibDay === 6 ? 14 : 17;
+        if (wibHour >= targetPulangHour && !hasPulang) {
           setActiveTab('attendance');
         }
       }
@@ -792,9 +908,27 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     }
   };
 
+  // Hanya fetch data setelah user terautentikasi; bersihkan state & modal saat logout
   useEffect(() => {
+    if (!activeUser) {
+      setIsFormOpen(false);
+      setIsManpowerMgmtOpen(false);
+      setIsSqlEditorOpen(false);
+      setIsGuideOpen(false);
+      setIsAiChatOpen(false);
+      setEditingSchedule(null);
+      setActiveTab('calendar');
+      setManpowerList([]);
+      setUnits([]);
+      setSchedules([]);
+      setClients([]);
+      setAbsences([]);
+      setTasks([]);
+      setQuickLinks([]);
+      return;
+    }
     loadAllData();
-  }, []);
+  }, [activeUser]);
 
   // Handle saving a schedule directly on Supabase
   const handleSaveSchedule = async (scheduleData: Omit<Schedule, 'id'> & { id?: string }) => {
@@ -805,24 +939,52 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         throw new Error('Supabase client is not configured. Cannot save schedule.');
       }
 
-      // Check if client is new and automatically insert into the clients table
+      // Check if client is new (or has empty/placeholder PIC) and automatically insert/enrich in clients table
       if (scheduleData.client_name) {
         const trimmedClient = scheduleData.client_name.trim();
-        const clientExists = clients.some(
+        const existingClient = clients.find(
           c => c.client_name.toLowerCase() === trimmedClient.toLowerCase()
         );
-        if (!clientExists && trimmedClient !== '') {
+        if (!existingClient && trimmedClient !== '') {
           try {
-            await supabase.from('clients').insert([
+            const { error: insertClientErr } = await supabase.from('clients').insert([
               {
                 client_name: trimmedClient,
                 pic_name: scheduleData.pic_name || 'Staff PIC',
-                pic_phone: scheduleData.pic_phone || '-'
+                pic_phone: scheduleData.pic_phone || '-',
+                client_address: scheduleData.client_address || undefined
               }
             ]);
-            console.log('Successfully auto-inserted new client to database:', trimmedClient);
+            if (insertClientErr) {
+              // Fallback if clients table doesn't have client_address column yet
+              const { error: fbClientErr } = await supabase.from('clients').insert([
+                {
+                  client_name: trimmedClient,
+                  pic_name: scheduleData.pic_name || 'Staff PIC',
+                  pic_phone: scheduleData.pic_phone || '-'
+                }
+              ]);
+              if (fbClientErr) {
+                console.warn('Auto insert new client failed:', fbClientErr.message);
+              }
+            }
           } catch (clientErr) {
             console.warn('Auto insert new client failed (table clients might be missing or trigger error):', clientErr);
+          }
+        } else if (existingClient && trimmedClient !== '') {
+          // Refresh placeholder PIC/phone on existing client record if newer info was entered
+          const needsUpdate =
+            (!existingClient.pic_name || existingClient.pic_name === '-' || existingClient.pic_name === 'Staff PIC') && scheduleData.pic_name
+            || (!existingClient.pic_phone || existingClient.pic_phone === '-') && scheduleData.pic_phone;
+          if (needsUpdate) {
+            supabase
+              .from('clients')
+              .update({
+                pic_name: scheduleData.pic_name || existingClient.pic_name,
+                pic_phone: scheduleData.pic_phone || existingClient.pic_phone
+              })
+              .eq('id', existingClient.id)
+              .then(() => {}, () => {});
           }
         }
       }
@@ -997,6 +1159,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
   // Quick Status Update directly from Calendar without opening the full form
   const handleUpdateScheduleStatus = async (id: string, newStatus: Schedule['status']) => {
+    const targetSchedule = schedules.find(s => s.id === id);
     try {
       setIsRefreshing(true);
       setActionError(null);
@@ -1012,6 +1175,33 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
         if (error) {
           throw new Error(error.message);
+        }
+
+        // Kirim notifikasi perubahan status ke perangkat tim
+        if (targetSchedule) {
+          const updatedSchedule = { ...targetSchedule, status: newStatus };
+          const statusLabel = newStatus === 'Completed'
+            ? '✅ Selesai'
+            : newStatus === 'Cancelled'
+              ? '❌ Dibatalkan'
+              : newStatus === 'Scheduled'
+                ? '📅 Dijadwalkan Kembali'
+                : newStatus;
+          const notifMeta = formatScheduleNotification(
+            updatedSchedule,
+            'UPDATE',
+            manpowerList,
+            units
+          );
+          sendPushNotification({
+            table: 'schedules',
+            type: 'UPDATE',
+            title: `${statusLabel} • ${targetSchedule.client_name}`,
+            body: notifMeta.body,
+            tag: `status-${id}-${newStatus}`,
+            priority: targetSchedule.priority,
+            record: { ...updatedSchedule, id }
+          }).catch(() => {});
         }
       } else {
         const localSchedules = getLocalSchedules();
@@ -1046,9 +1236,9 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     setIsFormOpen(true);
   };
 
-  // Calculated widgets statistics - Actionable Monthly & Daily Operational Breakdown
+  // Calculated widgets statistics - Actionable Monthly & Daily Operational Breakdown (Strict WIB)
   const stats = React.useMemo(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = toWibDate(new Date());
     const currentMonthStr = todayStr.substring(0, 7); // YYYY-MM
 
     // 1. Today's schedules
@@ -1117,7 +1307,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </p>
           </div>
 
-          <div className="p-5 bg-rose-50 border border-rose-150 rounded-2xl space-y-2 font-mono text-xs">
+          <div className="p-5 bg-rose-50 border border-rose-200 rounded-2xl space-y-2 font-mono text-xs">
             <p className="font-bold text-rose-800">Detail Kesalahan:</p>
             <p className="text-rose-700 leading-relaxed break-all whitespace-pre-wrap">{dbErrorCombined}</p>
           </div>
@@ -1187,10 +1377,14 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         isRefreshing={isRefreshing}
         onOpenGuide={() => setIsGuideOpen(true)}
         onToggleAi={() => setIsAiChatOpen(prev => !prev)}
+        manpowerList={manpowerList}
+        units={units}
+        canManageAdmin={canManageAdmin}
+        onOpenManpowerMgmt={() => setIsManpowerMgmtOpen(true)}
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 py-3 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 pb-20 md:pb-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 py-3 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 pb-24 md:pb-6">
 
         {/* New user welcome and guide recommendation banner */}
         {showWelcomeBanner && (
@@ -1200,13 +1394,13 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             
             <div className="space-y-1 relative z-10">
               <div className="flex items-center gap-1.5 bg-emerald-700/40 px-2.5 py-0.5 rounded-full border border-emerald-500/20 w-fit">
-                <Sparkles className="h-3 w-3 text-emerald-250 animate-pulse" />
-                <span className="text-[9px] uppercase font-bold tracking-widest text-emerald-100">Selamat & Selamat Datang!</span>
+                <Sparkles className="h-3 w-3 text-emerald-200 animate-pulse" />
+                <span className="text-[9px] uppercase font-bold tracking-widest text-emerald-100">Selamat &amp; Selamat Datang!</span>
               </div>
               <h3 className="text-xs font-black tracking-tight md:text-sm">
                 Aplikasi AksaraSync AI Berhasil Terkonfigurasi! 🎉
               </h3>
-              <p className="text-[10px] text-emerald-150 leading-relaxed max-w-2xl font-medium">
+              <p className="text-[10px] text-emerald-100 leading-relaxed max-w-2xl font-medium">
                 Selamat, database Supabase dan integrasi lokal Anda telah terhubung secara real-time. Sebagai pengguna baru, kami sangat menyarankan Anda membaca <strong>Buku Panduan Penggunaan</strong> terlebih dahulu agar dapat memanfaatkan fitur AI Plotter, Absensi, dan WhatsApp Dispatcher secara maksimal!
               </p>
             </div>
@@ -1248,7 +1442,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                   <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800">
                     Masalah Sinkronisasi Database
                   </h3>
-                  <p className="text-xs text-amber-750 leading-relaxed mt-1 whitespace-pre-wrap">
+                  <p className="text-xs text-amber-800 leading-relaxed mt-1 whitespace-pre-wrap">
                     {actionError}
                   </p>
                 </div>
@@ -1260,7 +1454,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 Tutup
               </button>
             </div>
-            <div className="flex items-center gap-3 pt-2 border-t border-amber-150">
+            <div className="flex items-center gap-3 pt-2 border-t border-amber-200">
               <button
                 onClick={handleCopySql}
                 className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] px-3 py-1.5 rounded-lg shadow-sm transition-all active:scale-95 cursor-pointer shrink-0"
@@ -1268,7 +1462,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 <ClipboardList className="h-3.5 w-3.5" />
                 {isCopied ? 'Tersalin!' : 'Salin SQL Migrasi'}
               </button>
-              <span className="text-[10px] text-amber-650 font-medium font-sans">
+              <span className="text-[10px] text-amber-700 font-medium font-sans">
                 Lalu jalankan di dashboard Supabase SQL Editor untuk memperbarui struktur tabel schedules secara instan.
               </span>
             </div>
@@ -1276,13 +1470,13 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         )}
         
         {/* Welcome Section */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-slate-200 p-6 rounded-2xl shadow-sm">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 bg-white border border-slate-200 p-4 sm:p-6 rounded-2xl shadow-sm">
           <div>
             <div className="flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
               <p className="text-[10px] text-emerald-600 uppercase font-bold tracking-widest">Ruang Kerja Penjadwalan</p>
             </div>
-            <h2 className="text-xl font-bold font-sans tracking-tight text-slate-800 mt-1">
+            <h2 className="text-lg sm:text-xl font-bold font-sans tracking-tight text-slate-800 mt-1">
               Selamat Datang kembali, <span className="text-emerald-600">{activeUser}</span>
             </h2>
             <p className="text-xs text-slate-500 mt-1">
@@ -1290,10 +1484,11 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full md:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            {/* Tombol Absensi & Penomoran cepat khusus desktop (di HP sudah ada di Bottom Dock) */}
             <button
               onClick={() => setActiveTab('attendance')}
-              className={`w-full sm:w-auto flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
+              className={`hidden md:flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
                 activeTab === 'attendance'
                   ? 'bg-emerald-600 text-white border-emerald-600 shadow-emerald-500/20'
                   : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
@@ -1305,7 +1500,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
             <button
               onClick={() => setActiveTab('penomoran')}
-              className={`w-full sm:w-auto flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
+              className={`hidden md:flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
                 activeTab === 'penomoran'
                   ? 'bg-emerald-600 text-white border-emerald-600 shadow-emerald-500/20'
                   : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
@@ -1320,7 +1515,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 setEditingSchedule(null);
                 setIsFormOpen(true);
               }}
-              className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[#D4AF37] hover:bg-[#B8860B] text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 cursor-pointer"
+              className="w-full md:w-auto flex items-center justify-center gap-2 bg-[#D4AF37] hover:bg-[#B8860B] text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 cursor-pointer"
             >
               <Plus className="h-4 w-4 text-white" />
               Tambah Plotting Baru
@@ -1328,7 +1523,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 border-b border-slate-200 pb-px overflow-x-auto scrollbar-none">
+        {/* Desktop Tab Bar (Di HP navigasi utama menggunakan Bottom Navigation Dock agar layar lebih lega) */}
+        <div className="hidden md:flex items-center gap-1.5 border-b border-slate-200 pb-px overflow-x-auto scrollbar-none">
           <button
             onClick={() => setActiveTab('calendar')}
             className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
@@ -1359,13 +1555,15 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           >
             🔗 Akses Cepat Divisi
           </button>
-          <button
-            onClick={() => setIsManpowerMgmtOpen(true)}
-            className="px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50 flex items-center gap-1.5"
-          >
-            <Users className="h-3.5 w-3.5 text-emerald-600" />
-            <span>👥 Kelola Manpower</span>
-          </button>
+          {canManageAdmin && (
+            <button
+              onClick={() => setIsManpowerMgmtOpen(true)}
+              className="px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50 flex items-center gap-1.5"
+            >
+              <Users className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Kelola Manpower</span>
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('attendance')}
             className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
@@ -1537,39 +1735,47 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </div>
           </div>
 
-        {/* TASKS VIEW */}
-        <div className={activeTab === 'tasks' ? 'h-full flex-1' : 'hidden'}>
-          <TaskBoard
-            tasks={tasks}
-            quickLinks={quickLinks}
-            manpowerList={manpowerList}
-            activeUser={activeUser}
-            onRefreshAll={loadAllData}
-          />
-        </div>
+        {/* TASKS VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
+        {visitedTabs.has('tasks') && (
+          <div className={activeTab === 'tasks' ? 'h-full flex-1' : 'hidden'}>
+            <TaskBoard
+              tasks={tasks}
+              manpowerList={manpowerList}
+              activeUser={activeUser}
+              onRefreshAll={loadAllData}
+            />
+          </div>
+        )}
 
-        {/* LINKS VIEW */}
-        <div className={activeTab === 'links' ? 'h-full flex-1' : 'hidden'}>
-          <DivisionLinksModule
-            quickLinks={quickLinks}
-            activeUser={activeUser}
-            onRefreshAll={loadAllData}
-          />
-        </div>
+        {/* LINKS VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
+        {visitedTabs.has('links') && (
+          <div className={activeTab === 'links' ? 'h-full flex-1' : 'hidden'}>
+            <DivisionLinksModule
+              quickLinks={quickLinks}
+              activeUser={activeUser}
+              onRefreshAll={loadAllData}
+            />
+          </div>
+        )}
 
-        {/* ATTENDANCE VIEW */}
-        <div className={activeTab === 'attendance' ? 'h-full flex-1' : 'hidden'}>
-          <AttendanceModule
-            absences={absences}
-            manpowerList={manpowerList}
-            onOpenManpowerMgmt={() => setIsManpowerMgmtOpen(true)}
-          />
-        </div>
+        {/* ATTENDANCE VIEW (Lazy-mounted on first visit, camera/GPS gated via isActive) */}
+        {visitedTabs.has('attendance') && (
+          <div className={activeTab === 'attendance' ? 'h-full flex-1' : 'hidden'}>
+            <AttendanceModule
+              isActive={activeTab === 'attendance'}
+              absences={absences}
+              manpowerList={manpowerList}
+              onOpenManpowerMgmt={canManageAdmin ? () => setIsManpowerMgmtOpen(true) : undefined}
+            />
+          </div>
+        )}
 
-        {/* PENOMORAN VIEW */}
-        <div className={activeTab === 'penomoran' ? 'h-full flex-1' : 'hidden'}>
-          <PenomoranModule />
-        </div>
+        {/* PENOMORAN VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
+        {visitedTabs.has('penomoran') && (
+          <div className={activeTab === 'penomoran' ? 'h-full flex-1' : 'hidden'}>
+            <PenomoranModule />
+          </div>
+        )}
       </main>
 
       {/* Modal Slideover for Creating/Modifying Plotting */}
@@ -1578,7 +1784,15 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           <GuideModal onClose={() => setIsGuideOpen(false)} />
         )}
         {isFormOpen && (
-          <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/40 backdrop-blur-sm">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setIsFormOpen(false);
+                setEditingSchedule(null);
+              }
+            }}
+            className="fixed inset-0 z-50 overflow-y-auto flex items-start sm:items-center justify-center p-2.5 sm:p-4 bg-slate-900/40 backdrop-blur-sm"
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1604,7 +1818,14 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         )}
 
         {isManpowerMgmtOpen && (
-          <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setIsManpowerMgmtOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm"
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1623,7 +1844,14 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         )}
 
         {isSqlEditorOpen && (
-          <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setIsSqlEditorOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm"
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1678,13 +1906,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Script SQL Generator (Dapat Diedit/Disalin)</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (navigator.clipboard) {
-                          navigator.clipboard.writeText(customSql);
-                          setIsCopied(true);
-                          setTimeout(() => setIsCopied(false), 2000);
-                        }
-                      }}
+                      onClick={() => copyTextSafe(customSql)}
                       className="text-xs font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1.5 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20 transition-all active:scale-95 cursor-pointer border-0"
                     >
                       <Copy className="h-3.5 w-3.5" />
@@ -1742,11 +1964,11 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         <p className="mt-1 text-slate-500">Dikembangkan khusus sebagai Solusi Manajemen Sumber Daya PJK3</p>
       </footer>
 
-      {/* Floating AI Assistant Action Button (FAB) - Khusus Desktop (Hidden di HP agar layar mobile lega & tidak sempit) */}
+      {/* Floating AI Assistant Action Button (FAB) - Khusus Desktop (>= md agar tidak menumpuk dengan Mobile Bottom Nav) */}
       {!isAiChatOpen && (
         <button
           onClick={() => setIsAiChatOpen(true)}
-          className="hidden sm:flex fixed sm:bottom-6 sm:right-6 z-40 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs sm:px-4 sm:py-3 rounded-full shadow-xl hover:shadow-2xl border-2 border-emerald-300/40 items-center gap-2 transition-all duration-200 active:scale-90 group cursor-pointer"
+          className="hidden md:flex fixed bottom-6 right-6 z-40 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs px-4 py-3 rounded-full shadow-xl hover:shadow-2xl border-2 border-emerald-300/40 items-center gap-2 transition-all duration-200 active:scale-90 group cursor-pointer"
           title="Buka AksaraSync AI Assistant (Ctrl+J)"
         >
           <span className="relative flex h-2.5 w-2.5">
@@ -1779,27 +2001,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               transition={{ type: 'spring', damping: 26, stiffness: 320 }}
               className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:right-6 sm:bottom-6 z-50 h-[88vh] sm:h-[640px] sm:max-h-[86vh] sm:w-[480px] w-full"
             >
-              <SummaryWidget onClose={() => setIsAiChatOpen(false)} isFloating={true} />
+              <SummaryWidget
+                onClose={() => setIsAiChatOpen(false)}
+                isFloating={true}
+                summaryTrigger={summaryTrigger}
+              />
             </motion.div>
           </>
         )}
       </AnimatePresence>
 
-      {/* Mobile Floating Quick Action (HANYA tampil jika user BELUM absen hari ini) */}
-      {activeTab !== 'attendance' && !hasAttendedToday && (
-        <div className="md:hidden fixed bottom-18 left-1/2 -translate-x-1/2 z-40 animate-bounce">
-          <button
-            onClick={() => setActiveTab('attendance')}
-            className="flex items-center gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-bold text-xs px-4 py-2 rounded-full shadow-xl border border-emerald-400 active:scale-95 cursor-pointer whitespace-nowrap"
-          >
-            <span className="text-sm">📍</span>
-            <span>Buka Kamera Absensi</span>
-          </button>
-        </div>
-      )}
-
-      {/* Mobile Bottom Navigation Dock (Thumb-friendly untuk pengguna HP) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 flex items-center justify-around shadow-2xl">
+      {/* Mobile Bottom Navigation Dock (Thumb-friendly dengan safe-area iOS & indikator absensi) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl">
         <button
           onClick={() => setActiveTab('calendar')}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
@@ -1820,15 +2033,21 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           <span>Tugas</span>
         </button>
 
-        {/* Highlighted Attendance Button in Center */}
+        {/* Highlighted Attendance Button in Center (dengan dot pengingat halus bila belum absen hari ini) */}
         <button
           onClick={() => setActiveTab('attendance')}
-          className={`flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-2xl text-[10px] font-black transition-all cursor-pointer -mt-3 shadow-lg ${
+          className={`relative flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-2xl text-[10px] font-black transition-all cursor-pointer -mt-3 shadow-lg ${
             activeTab === 'attendance'
               ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white ring-2 ring-emerald-300 scale-105'
               : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
           }`}
         >
+          {!hasAttendedToday && activeTab !== 'attendance' && (
+            <span className="absolute -top-1 -right-1 flex h-3 w-3" title="Belum absen hari ini">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-500 border-2 border-white" />
+            </span>
+          )}
           <span className="text-base leading-none">📍</span>
           <span>Absensi</span>
         </button>

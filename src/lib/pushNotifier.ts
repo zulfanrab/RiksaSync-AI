@@ -18,30 +18,36 @@ const BULAN_SHORT = [
 
 export function formatDateId(isoDateStr?: string): string {
   if (!isoDateStr) return '';
-  const parts = isoDateStr.split('-');
+  const datePart = String(isoDateStr).trim().slice(0, 10);
+  const parts = datePart.split('-');
   if (parts.length < 3) return isoDateStr;
   const year = parts[0];
   const monthIdx = parseInt(parts[1], 10) - 1;
   const day = parseInt(parts[2], 10);
-  return `${day} ${BULAN_ID[monthIdx] || parts[1]} ${year}`;
+  if (isNaN(day) || isNaN(monthIdx) || monthIdx < 0 || monthIdx > 11) return isoDateStr;
+  return `${day} ${BULAN_ID[monthIdx]} ${year}`;
 }
 
 export function formatDateShortId(isoDateStr?: string): string {
   if (!isoDateStr) return '';
-  const parts = isoDateStr.split('-');
+  const datePart = String(isoDateStr).trim().slice(0, 10);
+  const parts = datePart.split('-');
   if (parts.length < 3) return isoDateStr;
   const monthIdx = parseInt(parts[1], 10) - 1;
   const day = parseInt(parts[2], 10);
-  return `${day} ${BULAN_SHORT[monthIdx] || parts[1]}`;
+  if (isNaN(day) || isNaN(monthIdx) || monthIdx < 0 || monthIdx > 11) return isoDateStr;
+  return `${day} ${BULAN_SHORT[monthIdx]}`;
 }
 
 export interface PushNotificationPayload {
   title?: string;
   body?: string;
   tag?: string;
+  priority?: 'P1' | 'P2' | 'P3';
   table?: 'schedules' | 'manpower_absences';
   type?: 'INSERT' | 'UPDATE' | 'TEST';
   record?: any;
+  targetEndpoint?: string;
 }
 
 /**

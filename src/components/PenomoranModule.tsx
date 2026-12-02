@@ -23,6 +23,7 @@ import {
   exportPenomoranToCSV,
   copyPenomoranTableToClipboard
 } from '../lib/penomoranExport';
+import { toWibDate } from '../lib/dateUtils';
 
 const KELOMPOK_TITLES: Record<PnKelompok, { title: string; color: string; badge: string }> = {
   tagihan: { title: '1. Dokumen Tagihan & Komersial', color: 'emerald', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
@@ -40,12 +41,10 @@ export default function PenomoranModule() {
   const { activeUser, currentUser } = useUser();
 
   // Role detection:
-  // 1. Akses Penuh (termasuk 1. Dokumen Tagihan & Komersial): Marsya, Aulia, Zulfan (Developer), serta Bu Nisa / Owner
-  // 2. Akses Standar (2. Pemeriksaan & Riksa Uji, 3. Dokumen Umum & Pengajuan, 4. Surat Tugas Lapangan): Arya, Fazar, & staf internal lainnya
-  const isAdmin = useMemo(() => {
-    return Boolean(activeUser || currentUser);
-  }, [activeUser, currentUser]);
-
+  // 1. Akses Penuh & Otoritas Admin (termasuk 1. Dokumen Tagihan & Komersial, Pembatalan, Sinkron Sheets):
+  //    Marsya, Aulia, Zulfan (Developer), serta Bu Nisa / Owner / Direktur
+  // 2. Akses Standar (2. Pemeriksaan & Riksa Uji, 3. Dokumen Umum & Pengajuan, 4. Surat Tugas Lapangan):
+  //    Arya, Fazar, & staf internal lainnya
   const canAccessTagihan = useMemo(() => {
     const uname = (currentUser?.username || activeUser || '').toLowerCase().trim();
     const fname = (currentUser?.full_name || '').toLowerCase().trim();
@@ -61,6 +60,8 @@ export default function PenomoranModule() {
       role.includes('direktur')
     );
   }, [activeUser, currentUser]);
+
+  const isAdmin = canAccessTagihan;
 
   // Main Tab Navigation: 'catalog' = Katalog Jenis Dokumen, 'recap' = Rekapitulasi & Export
   const [mainTab, setMainTab] = useState<'catalog' | 'recap'>('catalog');
@@ -124,8 +125,11 @@ export default function PenomoranModule() {
   // Modal states
   const [showFormModal, setShowFormModal] = useState(false);
   const [formJenisTarget, setFormJenisTarget] = useState<PnJenis | null>(null);
+  const [allowFormJenisChange, setAllowFormJenisChange] = useState(false);
   const [formRevisiTarget, setFormRevisiTarget] = useState<PnNomor | null>(null);
   const [detailNomorTarget, setDetailNomorTarget] = useState<PnNomor | null>(null);
+  const [detailJenisTarget, setDetailJenisTarget] = useState<PnJenis | null>(null);
+  const [counters, setCounters] = useState<{ jenis_id: string; tahun: number; last_no: number }[]>([]);
 
   // Google Sheets sync state
   const [syncingSheets, setSyncingSheets] = useState(false);
@@ -134,7 +138,7 @@ export default function PenomoranModule() {
   const [copiedNoId, setCopiedNoId] = useState<string | null>(null);
   const [copyTableFeedback, setCopyTableFeedback] = useState(false);
 
-  // ─── 1. FETCH DATA DARI SUPABASE ─────────────────────────────────────────────
+  // ─── 1. FETCH DATA DARI SUPABASE (DENGAN PAGINASI 1000 ROW + COUNTER) ─────────
   const loadData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
       setErrorMsg('Koneksi database Supabase belum terkonfigurasi.');
@@ -146,45 +150,73 @@ export default function PenomoranModule() {
     setErrorMsg(null);
 
     try {
-      // Parallelize Supabase requests for 3x faster loading without sequential waterfall
-      const [jenisRes, nomorRes, usersRes] = await Promise.all([
+      // Ambil master jenis, daftar pengguna, counter tahunan, dan paginasi penuh pn_nomor
+      const fetchAllNomorPaginated = async (): Promise<PnNomor[]> => {
+        const PAGE_SIZE = 1000;
+        const collected: PnNomor[] = [];
+        let from = 0;
+
+        while (true) {
+          const { data, error } = await supabase!
+            .from('pn_nomor')
+            .select('*')
+            .order('tahun', { ascending: false })
+            .order('no_urut', { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
+
+          if (error) throw error;
+          const batch = (data || []) as PnNomor[];
+          collected.push(...batch);
+          if (batch.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+          // Safety ceiling (50,000 rows) to prevent infinite loop
+          if (from >= 50000) break;
+        }
+        return collected;
+      };
+
+      const [jenisRes, nomorList, usersRes, counterRes] = await Promise.all([
         supabase
           .from('pn_jenis')
           .select('*')
           .order('urutan', { ascending: true }),
-        supabase
-          .from('pn_nomor')
-          .select('*')
-          .order('tahun', { ascending: false })
-          .order('no_urut', { ascending: false })
-          .limit(10000),
+        fetchAllNomorPaginated(),
         supabase
           .from('app_users')
-          .select('auth_id, username, full_name')
+          .select('auth_id, username, full_name'),
+        (async () => {
+          try {
+            return await supabase!.from('pn_counter').select('jenis_id, tahun, last_no');
+          } catch {
+            return { data: [], error: null };
+          }
+        })()
       ]);
 
       if (jenisRes.error) throw jenisRes.error;
-      if (nomorRes.error) throw nomorRes.error;
 
       const jenisData = (jenisRes.data || []) as PnJenis[];
       setAllJenis(jenisData);
-      try {
-        localStorage.setItem('cached_pn_jenis', JSON.stringify(jenisData));
-      } catch {}
+
+      if (counterRes && !counterRes.error && Array.isArray(counterRes.data)) {
+        setCounters(counterRes.data as { jenis_id: string; tahun: number; last_no: number }[]);
+      }
 
       const userMap = new Map<string, string>();
       ((usersRes.data as any[]) || []).forEach((u: any) => {
         if (u.auth_id) userMap.set(u.auth_id, u.full_name || u.username);
       });
 
-      // Petakan nama pembuat dan rujukan nomor revisi
-      const nomorList = (nomorRes.data || []) as PnNomor[];
+      // Petakan nama pembuat dan rujukan nomor revisi (ambil no_urut tertinggi bila direvisi berkali-kali)
       const noUrutMap = new Map(nomorList.map(n => [n.id, n.no_urut]));
       const revisiTargetMap = new Map<string, number>();
 
       nomorList.forEach(n => {
         if (n.revisi_dari) {
-          revisiTargetMap.set(n.revisi_dari, n.no_urut);
+          revisiTargetMap.set(
+            n.revisi_dari,
+            Math.max(revisiTargetMap.get(n.revisi_dari) || 0, n.no_urut)
+          );
         }
       });
 
@@ -196,8 +228,19 @@ export default function PenomoranModule() {
       }));
 
       setAllNomor(enrichedNomor);
+
+      // Jangan pernah menyimpan dokumen tagihan terbatas ke localStorage untuk akun non-tagihan
       try {
-        localStorage.setItem('cached_pn_nomor', JSON.stringify(enrichedNomor));
+        const jenisToCache = canAccessTagihan
+          ? jenisData
+          : jenisData.filter(j => j.kelompok !== 'tagihan');
+        const allowedCacheIds = new Set(jenisToCache.map(j => j.id));
+        const nomorToCache = canAccessTagihan
+          ? enrichedNomor
+          : enrichedNomor.filter(n => allowedCacheIds.has(n.jenis_id));
+
+        localStorage.setItem('cached_pn_jenis', JSON.stringify(jenisToCache));
+        localStorage.setItem('cached_pn_nomor', JSON.stringify(nomorToCache));
       } catch {}
 
     } catch (err: any) {
@@ -207,7 +250,7 @@ export default function PenomoranModule() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canAccessTagihan]);
 
   useEffect(() => {
     loadData();
@@ -242,25 +285,35 @@ export default function PenomoranModule() {
     return visibleNomor.filter(n => n.tahun === yNum);
   }, [visibleNomor, selectedYear]);
 
-  // ─── 2. REKAPITULASI BERANDA PER JENIS ────────────────────────────────────────
-  const currentMonthStr = useMemo(() => {
-    const m = new Date().getMonth() + 1;
-    return m < 10 ? `0${m}` : String(m);
-  }, []);
+  // ─── 2. REKAPITULASI BERANDA PER JENIS (MULTI-TAHUN & WIB-SAFE) ───────────────
+  const todayWib = useMemo(() => toWibDate(new Date()), []);
+  const currentWibYear = useMemo(() => Number(todayWib.slice(0, 4)) || new Date().getFullYear(), [todayWib]);
+  const currentYearMonthPrefix = useMemo(() => todayWib.slice(0, 7), [todayWib]); // YYYY-MM
 
   const summaryData = useMemo((): PnJenisSummary[] => {
+    const targetYear = selectedYear === 'all' ? currentWibYear : Number(selectedYear);
+
     return visibleJenis.map(j => {
       const records = yearFilteredNomor.filter(n => n.jenis_id === j.id);
       const countTotal = records.length;
-      const countBulanIni = records.filter(n => n.tanggal && n.tanggal.split('-')[1] === currentMonthStr).length;
+      const countBulanIni = records.filter(
+        n => n.tanggal && n.tanggal.startsWith(currentYearMonthPrefix)
+      ).length;
 
-      // Ambil nomor tertinggi yang tercatat
-      let maxNo = 0;
+      // Hitung nomor terakhir spesifik untuk targetYear (menggabungkan tabel pn_nomor & pn_counter)
+      const targetYearRecords = records.filter(n => n.tahun === targetYear);
+      const maxFromRecords = targetYearRecords.length > 0
+        ? Math.max(...targetYearRecords.map(n => n.no_urut))
+        : 0;
+      const counterRow = counters.find(c => c.jenis_id === j.id && c.tahun === targetYear);
+      const maxNo = Math.max(maxFromRecords, counterRow?.last_no || 0);
+
+      // Cari tanggal terbaru sebenarnya (bukan sekadar index ke-0)
       let lastDate: string | null = null;
-
-      if (records.length > 0) {
-        maxNo = Math.max(...records.map(n => n.no_urut));
-        lastDate = records[0].tanggal; // records sudah terurut no_urut desc
+      for (const rec of records) {
+        if (rec.tanggal && (!lastDate || rec.tanggal > lastDate)) {
+          lastDate = rec.tanggal;
+        }
       }
 
       return {
@@ -272,7 +325,7 @@ export default function PenomoranModule() {
         tanggalTerakhir: lastDate
       };
     });
-  }, [visibleJenis, yearFilteredNomor, currentMonthStr]);
+  }, [visibleJenis, yearFilteredNomor, selectedYear, currentWibYear, currentYearMonthPrefix, counters]);
 
   // Jenis aktif yang sedang dibuka (jika dalam mode detail)
   const activeJenis = useMemo(() => {
@@ -394,41 +447,50 @@ export default function PenomoranModule() {
     };
   }, [recapFilteredNomor]);
 
-  // Pagination for Recap
+  // Pagination for Recap (with safe clamp so page never points past totalPages)
   const totalPages = Math.max(1, Math.ceil(recapFilteredNomor.length / rowsPerPage));
-  const paginatedRecapList = useMemo(() => {
-    const start = (recapPage - 1) * rowsPerPage;
-    return recapFilteredNomor.slice(start, start + rowsPerPage);
-  }, [recapFilteredNomor, recapPage, rowsPerPage]);
+  useEffect(() => {
+    if (recapPage > totalPages) {
+      setRecapPage(totalPages);
+    }
+  }, [recapPage, totalPages]);
 
-  // Daftar nama pembuat unik untuk dropdown filter
+  const paginatedRecapList = useMemo(() => {
+    const safePage = Math.min(recapPage, totalPages);
+    const start = (safePage - 1) * rowsPerPage;
+    return recapFilteredNomor.slice(start, start + rowsPerPage);
+  }, [recapFilteredNomor, recapPage, totalPages, rowsPerPage]);
+
+  // Daftar nama pembuat unik untuk dropdown filter (hanya dari data yang boleh dilihat user)
   const uniquePembuatList = useMemo(() => {
     const set = new Set<string>();
-    allNomor.forEach(n => {
+    visibleNomor.forEach(n => {
       if (n.dibuat_oleh_nama) set.add(n.dibuat_oleh_nama);
     });
     return Array.from(set).sort();
-  }, [allNomor]);
+  }, [visibleNomor]);
 
-  // ─── 5. DATE PRESET HANDLERS ─────────────────────────────────────────────────
+  // ─── 5. DATE PRESET HANDLERS (STRICT WIB) ────────────────────────────────────
   const handleDatePreset = (preset: 'today' | '7days' | 'month' | 'year' | 'all') => {
-    const today = new Date().toISOString().split('T')[0];
-    const curYear = new Date().getFullYear();
-    const curMonth = String(new Date().getMonth() + 1).padStart(2, '0');
+    const today = toWibDate(new Date());
+    const [curYearStr, curMonthStr, curDayStr] = today.split('-');
+    const curYear = Number(curYearStr);
 
     if (preset === 'today') {
       setRecapStartDate(today);
       setRecapEndDate(today);
     } else if (preset === '7days') {
-      const d = new Date();
-      d.setDate(d.getDate() - 7);
-      setRecapStartDate(d.toISOString().split('T')[0]);
+      const d = new Date(curYear, Number(curMonthStr) - 1, Number(curDayStr) - 6);
+      const start7 = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      setRecapStartDate(start7);
       setRecapEndDate(today);
     } else if (preset === 'month') {
-      setRecapStartDate(`${curYear}-${curMonth}-01`);
+      setRecapStartDate(`${curYearStr}-${curMonthStr}-01`);
       setRecapEndDate(today);
     } else if (preset === 'year') {
-      const targetYear = availableYears.length > 0 ? availableYears[0] : curYear;
+      const targetYear = selectedYear !== 'all'
+        ? Number(selectedYear)
+        : (availableYears.includes(curYear) ? curYear : (availableYears[0] || curYear));
       setRecapStartDate(`${targetYear}-01-01`);
       setRecapEndDate(`${targetYear}-12-31`);
     } else if (preset === 'all') {
@@ -452,8 +514,8 @@ export default function PenomoranModule() {
 
   // ─── 6. EXPORT HANDLERS ──────────────────────────────────────────────────────
   const handleExportRecapExcel = () => {
-    const selectedJenis = allJenis.find(j => j.id === recapJenisId);
-    exportPenomoranToExcel(recapFilteredNomor, allJenis, {
+    const selectedJenis = visibleJenis.find(j => j.id === recapJenisId);
+    exportPenomoranToExcel(recapFilteredNomor, visibleJenis, {
       startDate: recapStartDate || 'Awal',
       endDate: recapEndDate || 'Akhir',
       jenisName: selectedJenis ? selectedJenis.nama : 'Semua Dokumen',
@@ -463,8 +525,8 @@ export default function PenomoranModule() {
   };
 
   const handleExportRecapCSV = () => {
-    const selectedJenis = allJenis.find(j => j.id === recapJenisId);
-    exportPenomoranToCSV(recapFilteredNomor, allJenis, {
+    const selectedJenis = visibleJenis.find(j => j.id === recapJenisId);
+    exportPenomoranToCSV(recapFilteredNomor, visibleJenis, {
       startDate: recapStartDate || 'Awal',
       endDate: recapEndDate || 'Akhir',
       jenisName: selectedJenis ? selectedJenis.nama : 'Semua Dokumen'
@@ -472,7 +534,7 @@ export default function PenomoranModule() {
   };
 
   const handleCopyRecapTable = async () => {
-    const success = await copyPenomoranTableToClipboard(recapFilteredNomor, allJenis);
+    const success = await copyPenomoranTableToClipboard(recapFilteredNomor, visibleJenis);
     if (success) {
       setCopyTableFeedback(true);
       setTimeout(() => setCopyTableFeedback(false), 2500);
@@ -481,8 +543,11 @@ export default function PenomoranModule() {
 
   const handleExportSingleJenisExcel = () => {
     if (!activeJenis) return;
-    exportPenomoranToExcel(filteredNomorList, allJenis, {
-      startDate: singleStartDate || (selectedMonth !== 'all' ? `Bulan ${selectedMonth}` : 'Tahun 2026'),
+    const defaultStartLabel = selectedMonth !== 'all'
+      ? `Bulan ${selectedMonth}`
+      : (selectedYear === 'all' ? 'Semua Tahun' : `Tahun ${selectedYear}`);
+    exportPenomoranToExcel(filteredNomorList, visibleJenis, {
+      startDate: singleStartDate || defaultStartLabel,
       endDate: singleEndDate || '',
       jenisName: activeJenis.nama,
       totalData: filteredNomorList.length
@@ -490,31 +555,51 @@ export default function PenomoranModule() {
   };
 
   // ─── 7. MODAL & SYNC HANDLERS ────────────────────────────────────────────────
-  const handleOpenAmbilNomor = (jenisToUse?: PnJenis) => {
+  const handleOpenAmbilNomor = (jenisToUse?: PnJenis, allowChange = false) => {
     const target = jenisToUse || activeJenis || visibleJenis[0];
     if (!target) return;
     if (target.kelompok === 'tagihan' && !canAccessTagihan) return;
     setFormJenisTarget(target);
+    setAllowFormJenisChange(allowChange);
     setFormRevisiTarget(null);
     setShowFormModal(true);
   };
 
   const handleOpenRevisi = (nomorToRevise: PnNomor) => {
-    const targetJenis = allJenis.find(j => j.id === nomorToRevise.jenis_id) || activeJenis;
+    const targetJenis = visibleJenis.find(j => j.id === nomorToRevise.jenis_id) || activeJenis;
     if (!targetJenis) return;
+    if (targetJenis.kelompok === 'tagihan' && !canAccessTagihan) return;
     setFormJenisTarget(targetJenis);
+    setAllowFormJenisChange(false);
     setFormRevisiTarget(nomorToRevise);
     setShowFormModal(true);
   };
 
-  const handleCopyNo = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedNoId(id);
-    setTimeout(() => setCopiedNoId(null), 2000);
+  const handleCopyNo = async (id: string, text: string) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedNoId(id);
+      setTimeout(() => setCopiedNoId(null), 2000);
+    } catch (err) {
+      console.warn('[CopyNo Error]:', err);
+    }
   };
 
-  // Sinkronisasi ulang manual ke Google Sheets (Rebuild All)
+  // Sinkronisasi ulang manual ke Google Sheets (Rebuild All - Khusus Otoritas Admin)
   const handleSyncAllSheets = async () => {
+    if (!isAdmin) return;
     let gasUrl = getGasPenomoranUrl();
     if (!gasUrl) {
       const inputUrl = window.prompt('Masukkan Web App URL Google Apps Script Anda:\n(Contoh: https://script.google.com/macros/s/.../exec)');
@@ -573,7 +658,7 @@ export default function PenomoranModule() {
                   {isAdmin ? '🛡️ Otoritas Admin' : '👤 Staf'}
                 </span>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  {allNomor.length} Nomor Terbit
+                  {visibleNomor.length} Nomor Terbit
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
@@ -585,8 +670,9 @@ export default function PenomoranModule() {
           {/* Action Header: Tombol Ambil Nomor & Sinkron Sheets */}
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button
-              onClick={() => handleOpenAmbilNomor()}
-              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer"
+              onClick={() => handleOpenAmbilNomor(undefined, true)}
+              disabled={visibleJenis.length === 0}
+              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               <span>Ambil Nomor Baru</span>
@@ -673,7 +759,7 @@ export default function PenomoranModule() {
             >
               <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
               <span>Rekapan & Export</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-700 font-mono font-black">
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-emerald-100 text-emerald-700 font-mono font-black">
                 {yearFilteredNomor.length}
               </span>
             </button>
@@ -1143,7 +1229,7 @@ export default function PenomoranModule() {
                                 <button
                                   onClick={() => {
                                     if (j) {
-                                      setActiveJenisKode(j.kode);
+                                      setDetailJenisTarget(j);
                                       setDetailNomorTarget(n);
                                     }
                                   }}
@@ -1163,7 +1249,7 @@ export default function PenomoranModule() {
                 {/* Mobile View Card List (Tampil Rapi di HP) */}
                 <div className="sm:hidden divide-y divide-slate-100">
                   {paginatedRecapList.map((n) => {
-                    const j = allJenis.find(item => item.id === n.jenis_id);
+                    const j = visibleJenis.find(item => item.id === n.jenis_id);
                     const isBatal = n.status === 'batal';
                     const formattedNo = formatNomorUrut(n.no_urut, j?.pad_digit);
                     const isCopied = copiedNoId === n.id;
@@ -1173,7 +1259,7 @@ export default function PenomoranModule() {
                         key={n.id}
                         onClick={() => {
                           if (j) {
-                            setActiveJenisKode(j.kode);
+                            setDetailJenisTarget(j);
                             setDetailNomorTarget(n);
                           }
                         }}
@@ -1234,7 +1320,7 @@ export default function PenomoranModule() {
                             <button
                               onClick={() => {
                                 if (j) {
-                                  setActiveJenisKode(j.kode);
+                                  setDetailJenisTarget(j);
                                   setDetailNomorTarget(n);
                                 }
                               }}
@@ -1345,7 +1431,7 @@ export default function PenomoranModule() {
                                   {item.jenis.nama}
                                 </span>
                                 {item.jenis.pad_digit && (
-                                  <span className="text-[9px] bg-slate-100 text-slate-500 font-mono px-1.5 py-0.2 rounded-sm">
+                                  <span className="text-[9px] bg-slate-100 text-slate-500 font-mono px-1.5 py-0.5 rounded-sm">
                                     {item.jenis.pad_digit} digit
                                   </span>
                                 )}
@@ -1449,6 +1535,10 @@ export default function PenomoranModule() {
                   onClick={() => {
                     setActiveJenisKode(null);
                     setSearchQuery('');
+                    setSelectedMonth('all');
+                    setSelectedPembuat('all');
+                    setSingleStartDate('');
+                    setSingleEndDate('');
                   }}
                   className="p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors cursor-pointer"
                   title="Kembali ke Beranda Semua Jenis"
@@ -1641,7 +1731,10 @@ export default function PenomoranModule() {
                                 </button>
 
                                 <button
-                                  onClick={() => setDetailNomorTarget(n)}
+                                  onClick={() => {
+                                    setDetailJenisTarget(activeJenis);
+                                    setDetailNomorTarget(n);
+                                  }}
                                   className="px-2 py-1 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer"
                                 >
                                   Detail
@@ -1669,11 +1762,15 @@ export default function PenomoranModule() {
                   {filteredNomorList.map(n => {
                     const isBatal = n.status === 'batal';
                     const formattedNo = formatNomorUrut(n.no_urut, activeJenis.pad_digit);
+                    const isCopied = copiedNoId === n.id;
 
                     return (
                       <div
                         key={n.id}
-                        onClick={() => setDetailNomorTarget(n)}
+                        onClick={() => {
+                          setDetailJenisTarget(activeJenis);
+                          setDetailNomorTarget(n);
+                        }}
                         className={`p-4 hover:bg-slate-50 transition-colors cursor-pointer ${
                           isBatal ? 'bg-slate-50/70 text-slate-400' : ''
                         }`}
@@ -1692,8 +1789,56 @@ export default function PenomoranModule() {
                         </p>
 
                         <div className="flex items-center justify-between mt-2.5 text-[11px] text-slate-500">
-                          <span>{n.klien || 'Tanpa Klien'}</span>
-                          <span>👤 {n.dibuat_oleh_nama}</span>
+                          <span className="truncate max-w-[160px]">{n.klien || 'Tanpa Klien'}</span>
+                          <span className="shrink-0">👤 {n.dibuat_oleh_nama}</span>
+                        </div>
+
+                        <div className="flex items-center justify-between mt-2.5 pt-2 border-t border-slate-100" onClick={(e) => e.stopPropagation()}>
+                          <div>
+                            {isBatal ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+                                Batal
+                              </span>
+                            ) : n.direvisi_di_no ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                Direvisi #{formatNomorUrut(n.direvisi_di_no, activeJenis.pad_digit)}
+                              </span>
+                            ) : n.revisi_dari_no ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200">
+                                Rev #{formatNomorUrut(n.revisi_dari_no, activeJenis.pad_digit)}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Aktif
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => handleCopyNo(n.id, formattedNo)}
+                              className="p-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-600 transition-colors cursor-pointer"
+                              title="Salin Nomor"
+                            >
+                              {isCopied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                            </button>
+                            {!isBatal && (
+                              <button
+                                onClick={() => handleOpenRevisi(n)}
+                                className="px-2 py-1 text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg border border-amber-200 transition-colors cursor-pointer"
+                              >
+                                Revisi
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                setDetailJenisTarget(activeJenis);
+                                setDetailNomorTarget(n);
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer"
+                            >
+                              Detail
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -1711,11 +1856,18 @@ export default function PenomoranModule() {
           ══════════════════════════════════════════════════════════════════════════ */}
       {showFormModal && formJenisTarget && (
         <PenomoranFormModal
+          key={`${formJenisTarget.id}-${formRevisiTarget?.id || 'new'}-${allowFormJenisChange ? 'any' : 'fixed'}`}
           jenis={formJenisTarget}
+          availableJenis={visibleJenis}
+          allowJenisChange={allowFormJenisChange}
           revisiDariNomor={formRevisiTarget}
+          existingClients={Array.from(
+            new Set<string>(visibleNomor.map(n => (n.klien || '').trim()).filter(Boolean))
+          ).sort((a, b) => a.localeCompare(b))}
           onClose={() => {
             setShowFormModal(false);
             setFormJenisTarget(null);
+            setAllowFormJenisChange(false);
             setFormRevisiTarget(null);
           }}
           onSuccess={() => {
@@ -1724,12 +1876,15 @@ export default function PenomoranModule() {
         />
       )}
 
-      {detailNomorTarget && activeJenis && (
+      {detailNomorTarget && (detailJenisTarget || activeJenis) && (
         <PenomoranDetailModal
           nomor={detailNomorTarget}
-          jenis={activeJenis}
+          jenis={(detailJenisTarget || activeJenis)!}
           isAdmin={isAdmin}
-          onClose={() => setDetailNomorTarget(null)}
+          onClose={() => {
+            setDetailNomorTarget(null);
+            setDetailJenisTarget(null);
+          }}
           onCancelSuccess={() => {
             loadData();
           }}

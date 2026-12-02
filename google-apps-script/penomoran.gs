@@ -243,11 +243,17 @@ function upsertNomorKeSheet(data) {
   var lastRow = sheet.getLastRow();
   var rowIndexTarget = -1;
 
+  var recordYear = String(record.tahun || (record.tanggal ? String(record.tanggal).slice(0, 4) : "")).trim();
   if (lastRow >= 5) {
-    var colA = sheet.getRange(5, 1, lastRow - 4, 1).getValues();
-    for (var r = 0; r < colA.length; r++) {
-      var cellVal = String(colA[r][0]).trim();
-      if (cellVal === noFormatted || cellVal === String(noRaw)) {
+    var colAB = sheet.getRange(5, 1, lastRow - 4, 2).getValues();
+    for (var r = 0; r < colAB.length; r++) {
+      var cellVal = String(colAB[r][0]).trim();
+      var cellDate = colAB[r][1] instanceof Date
+        ? Utilities.formatDate(colAB[r][1], "Asia/Jakarta", "yyyy-MM-dd")
+        : String(colAB[r][1] || "").trim();
+      var cellYear = cellDate.slice(0, 4);
+      var yearMatch = !recordYear || !cellYear || cellYear === recordYear;
+      if ((cellVal === noFormatted || cellVal === String(noRaw)) && yearMatch) {
         rowIndexTarget = 5 + r;
         break;
       }
@@ -309,11 +315,16 @@ function batchUpsertNomorKeSheet(records) {
     var lastRow = sheet.getLastRow();
     var existingRowMap = {};
     if (lastRow >= 5) {
-      var colA = sheet.getRange(5, 1, lastRow - 4, 1).getValues();
-      for (var rIdx = 0; rIdx < colA.length; rIdx++) {
-        var cellVal = String(colA[rIdx][0]).trim();
+      var colAB = sheet.getRange(5, 1, lastRow - 4, 2).getValues();
+      for (var rIdx = 0; rIdx < colAB.length; rIdx++) {
+        var cellVal = String(colAB[rIdx][0]).trim();
+        var cellDate = colAB[rIdx][1] instanceof Date
+          ? Utilities.formatDate(colAB[rIdx][1], "Asia/Jakarta", "yyyy-MM-dd")
+          : String(colAB[rIdx][1] || "").trim();
+        var cellYear = cellDate.slice(0, 4);
         if (cellVal) {
-          existingRowMap[cellVal] = 5 + rIdx;
+          existingRowMap[cellYear + "|" + cellVal] = 5 + rIdx;
+          existingRowMap[cellYear + "|" + String(parseInt(cellVal, 10) || cellVal)] = 5 + rIdx;
         }
       }
     }
@@ -322,6 +333,7 @@ function batchUpsertNomorKeSheet(records) {
     for (var k = 0; k < group.items.length; k++) {
       var item = group.items[k];
       var noRaw = item.no_urut;
+      var itemYear = String(item.tahun || (item.tanggal ? String(item.tanggal).slice(0, 4) : "")).trim();
       var noFormatted = String(noRaw);
       if (group.meta.pad && group.meta.pad > 1) {
         noFormatted = ("000" + noRaw).slice(-group.meta.pad);
@@ -338,7 +350,7 @@ function batchUpsertNomorKeSheet(records) {
         item.status === "batal" ? "BATAL: " + (item.alasan_batal || "") : "Aktif"
       ];
 
-      var foundRow = existingRowMap[noFormatted] || existingRowMap[String(noRaw)];
+      var foundRow = existingRowMap[itemYear + "|" + noFormatted] || existingRowMap[itemYear + "|" + String(noRaw)];
       if (foundRow) {
         sheet.getRange(foundRow, 1, 1, 8).setValues([rowValues]);
       } else {
