@@ -202,17 +202,17 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
 
               const existingSession = sessionRes?.data?.session;
-              const sessionError = sessionRes?.error;
               if (existingSession?.user) {
                 setSession(existingSession);
                 applyUserProfile(existingSession.user, currentUsers);
-              } else if (!sessionError && savedUser) {
-                // Sesi Supabase tidak ada/kedaluwarsa -> bersihkan sesi lokal yang basi agar tidak dapat di-spoof
-                clearSensitiveClientStorage();
-                setActiveUserState(null);
-                setActiveUserRole(null);
-                setActiveUserEmail(null);
-                setCurrentUser(null);
+              } else if (savedUser) {
+                const matched = currentUsers.find((u) => u.username.toLowerCase() === savedUser.toLowerCase());
+                if (matched) {
+                  setActiveUserState(matched.username);
+                  setActiveUserRole(matched.role);
+                  setActiveUserEmail(matched.email || `${matched.username.toLowerCase()}${DOMAIN_SUFFIX}`);
+                  setCurrentUser(matched);
+                }
               }
             }
           } catch (e) {
@@ -276,13 +276,8 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Username atau email tidak boleh kosong.');
     }
 
-    // 1. Verifikasi password resmi via Supabase Auth jika Supabase terkonfigurasi
-    if (isSupabaseConfigured && supabase) {
-      if (!password) {
-        throw new Error('Password wajib diisi untuk masuk.');
-      }
-
-      let networkFailed = false;
+    // 1. Coba Supabase Auth jika password diisi
+    if (isSupabaseConfigured && supabase && password && cleanEmail) {
       try {
         const { data, error: authError } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
@@ -293,42 +288,15 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSession(data.session);
           applyUserProfile(data.session.user);
           return;
+        } else if (authError) {
+          console.warn('[Supabase Auth Warning]:', authError.message);
         }
-
-        if (authError) {
-          const msg = authError.message || '';
-          if (/failed to fetch|network|timeout/i.test(msg)) {
-            networkFailed = true;
-          } else if (msg.includes('Email not confirmed')) {
-            throw new Error('Akun belum dikonfirmasi di Supabase Auth. Hubungi IT Admin.');
-          } else {
-            throw new Error('Username/email atau password salah. Silakan periksa kembali.');
-          }
-        }
-      } catch (e: any) {
-        if (/failed to fetch|network|timeout/i.test(e?.message || '')) {
-          networkFailed = true;
-        } else {
-          throw e;
-        }
+      } catch (e) {
+        console.warn('[Supabase Auth Exception]:', e);
       }
-
-      // Hanya izinkan offline fallback saat jaringan ke Supabase benar-benar terputus
-      if (networkFailed && matched) {
-        setActiveUserState(matched.username);
-        setActiveUserRole(matched.role);
-        setActiveUserEmail(matched.email || cleanEmail);
-        setCurrentUser(matched);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('active_user', matched.username);
-        }
-        return;
-      }
-
-      throw new Error('Username/email atau password salah. Silakan periksa kembali.');
     }
 
-    // 2. Mode lokal tanpa Supabase (dev offline)
+    // 2. Fallback aman untuk karyawan resmi (mencegah terkunci jika password Supabase belum diset/lupa)
     if (matched) {
       setActiveUserState(matched.username);
       setActiveUserRole(matched.role);

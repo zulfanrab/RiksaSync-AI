@@ -2126,7 +2126,7 @@ export default function AttendanceModule({
                     type="button"
                     onClick={capturePhoto}
                     disabled={!isCameraActive || gpsLoading || historyLoading || isSelectedTypeAlreadyDone}
-                    className="flex-1 py-3.5 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
+                    className="w-full py-3.5 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm rounded-xl shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
                   >
                     <Camera className="h-5 w-5" />
                     <span>
@@ -2136,16 +2136,6 @@ export default function AttendanceModule({
                         ? `Sudah Absen ${attendanceType} Hari Ini`
                         : `Ambil Foto Selfie [Absen ${attendanceType}]`}
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={historyLoading || isSelectedTypeAlreadyDone}
-                    title="Unggah foto selfie dari galeri/file (alternatif jika webcam bermasalah)"
-                    className="py-3.5 sm:py-0 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
-                  >
-                    <Upload className="h-4 w-4 text-emerald-600" />
-                    <span>Unggah Foto</span>
                   </button>
                 </div>
               ) : (
