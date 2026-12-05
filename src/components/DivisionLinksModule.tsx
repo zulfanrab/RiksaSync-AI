@@ -217,7 +217,7 @@ export default function DivisionLinksModule({
 
   // PIN Settings Modal State
   const [isPinSettingsOpen, setIsPinSettingsOpen] = useState(false);
-  const [tempMasterPin, setTempMasterPin] = useState('0000');
+  const [tempMasterPin, setTempMasterPin] = useState('');
   const [tempDivisionPins, setTempDivisionPins] = useState<Record<string, string>>({});
   const [showSetupPins, setShowSetupPins] = useState(false);
   const [isSavingPins, setIsSavingPins] = useState(false);
@@ -324,8 +324,13 @@ export default function DivisionLinksModule({
   // Handlers for PIN Settings (Eksklusif untuk akun Zulfan)
   const openPinSettingsModal = () => {
     if (!isPinAdmin) return;
-    setTempMasterPin(pinsConfig.masterPin || '0000');
-    setTempDivisionPins({ ...DEFAULT_PINS_CONFIG.divisionPins, ...pinsConfig.divisionPins });
+    setTempMasterPin(pinsConfig.masterPin && pinsConfig.masterPin !== '0000' ? pinsConfig.masterPin : '');
+    const cleanedDivs: Record<string, string> = {};
+    LINK_DIVISIONS.forEach(d => {
+      const val = pinsConfig.divisionPins?.[d] || '';
+      cleanedDivs[d] = val !== '0000' ? val : '';
+    });
+    setTempDivisionPins(cleanedDivs);
     setShowSetupPins(false);
     setPinSettingsSuccess(false);
     setPinSettingsError(null);
@@ -376,11 +381,16 @@ export default function DivisionLinksModule({
       if (fetchErr) throw fetchErr;
 
       if (existingRows && existingRows.length > 0) {
-        const { error: updateErr } = await supabase
+        const { data: updatedRows, error: updateErr } = await supabase
           .from('quick_links')
           .update(payload)
-          .eq('url', 'sys://quick-links/pins-config');
-        if (updateErr) throw updateErr;
+          .eq('url', 'sys://quick-links/pins-config')
+          .select('id');
+        if (updateErr || !updatedRows || updatedRows.length === 0) {
+          await supabase.from('quick_links').delete().eq('url', 'sys://quick-links/pins-config');
+          const { error: reinsertErr } = await supabase.from('quick_links').insert([payload]);
+          if (reinsertErr) throw reinsertErr;
+        }
       } else {
         const { error: insertErr } = await supabase
           .from('quick_links')
@@ -1391,7 +1401,7 @@ export default function DivisionLinksModule({
                         type="button"
                         onClick={() => {
                           const resetMap: Record<string, string> = {};
-                          LINK_DIVISIONS.forEach(d => { resetMap[d] = tempMasterPin || '0000'; });
+                          LINK_DIVISIONS.forEach(d => { resetMap[d] = tempMasterPin; });
                           setTempDivisionPins(resetMap);
                         }}
                         className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer"

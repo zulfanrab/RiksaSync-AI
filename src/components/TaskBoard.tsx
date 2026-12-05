@@ -737,10 +737,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
 
       let { error } = await supabase.from('team_tasks').update(updateData).eq('id', id);
 
-      // Fallback 1: If cancel_reason column doesn't exist in Supabase schema cache
-      if (error && (error.message?.includes('cancel_reason') || error.message?.includes('schema cache'))) {
-        console.warn('[TaskBoard] cancel_reason column not found in schema cache, appending to description:', error.message);
-        const fallbackData: any = { status: newStatus, updated_at: updateData.updated_at };
+      // Fallback 1: If cancel_reason or updated_at column doesn't exist in Supabase schema cache
+      if (error && (error.message?.includes('cancel_reason') || error.message?.includes('updated_at') || error.message?.includes('schema cache'))) {
+        console.warn('[TaskBoard] Column not found in schema cache, retrying minimal update:', error.message);
+        const fallbackData: any = { status: newStatus };
         if (reason) {
           fallbackData.description = `${task.description || ''}\n\n[Alasan Batal: ${reason}]`.trim();
         }
@@ -761,6 +761,34 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
       }
 
       if (error) throw error;
+
+      // Also sync local_team_tasks cache if present so onRefreshAll never reverts status
+      try {
+        const localRaw = localStorage.getItem('local_team_tasks');
+        if (localRaw) {
+          const localList = JSON.parse(localRaw);
+          if (Array.isArray(localList)) {
+            const updatedLocal = localList.map((lt: any) =>
+              lt.id === id ? { ...lt, status: newStatus } : lt
+            );
+            localStorage.setItem('local_team_tasks', JSON.stringify(updatedLocal));
+          }
+        }
+      } catch {}
+
+      // Also sync local_team_tasks cache if present so onRefreshAll never reverts status
+      try {
+        const localRaw = localStorage.getItem('local_team_tasks');
+        if (localRaw) {
+          const localList = JSON.parse(localRaw);
+          if (Array.isArray(localList)) {
+            const updatedLocal = localList.map((lt: any) =>
+              lt.id === id ? { ...lt, status: newStatus } : lt
+            );
+            localStorage.setItem('local_team_tasks', JSON.stringify(updatedLocal));
+          }
+        }
+      } catch {}
 
       // Auto-generate recurring task if marked as Done (hanya saat transisi menuju Done, aman dari rollover 31->Mar 3)
       if (newStatus === 'Done' && task.status !== 'Done' && task.recurrence && task.recurrence !== 'None') {
