@@ -93,7 +93,19 @@ export default function SuratTugasModal({
           0
         );
         if (maxCounter > 0) {
-          setDbNextNomor(maxCounter + 1);
+          const nextNum = maxCounter + 1;
+          setDbNextNomor(nextNum);
+          // Jika jadwal ini belum pernah menyimpan nomor khusus di localStorage, sinkronkan otomatis dengan DB Penomoran
+          try {
+            const raw = localStorage.getItem('riksasync_surat_tugas_counter_v1');
+            const parsed = raw ? JSON.parse(raw) : {};
+            const hasSavedScheduleNomor = Boolean(parsed?.scheduleMap?.[targetSchedule.id]);
+            if (!hasSavedScheduleNomor) {
+              setNomorUrutInput(String(nextNum));
+            }
+          } catch {
+            // ignore
+          }
           return;
         }
       }
@@ -196,11 +208,53 @@ export default function SuratTugasModal({
     includeSppd
   });
 
+  // Sync nomor urut yang dipakai ke Supabase pn_counter (kelompok 'tugas') agar sinkron dengan Penomoran Surat
+  const syncCounterToPenomoranDb = async (targetSchedule: Schedule, usedNomor: number) => {
+    if (!isSupabaseConfigured || !supabase) return;
+    try {
+      const year = targetSchedule.start_date
+        ? parseInt(targetSchedule.start_date.split('-')[0], 10) || new Date().getFullYear()
+        : new Date().getFullYear();
+      const { data: jenisRows } = await supabase
+        .from('pn_jenis')
+        .select('id')
+        .eq('kelompok', 'tugas');
+      const tugasIds = (jenisRows || []).map((j: any) => j.id);
+      if (tugasIds.length === 0) return;
+
+      for (const jenisId of tugasIds) {
+        const { data: existing } = await supabase
+          .from('pn_counter')
+          .select('id, terakhir')
+          .eq('jenis_id', jenisId)
+          .eq('tahun', year)
+          .maybeSingle();
+
+        if (existing) {
+          if (usedNomor > (Number(existing.terakhir) || 0)) {
+            await supabase
+              .from('pn_counter')
+              .update({ terakhir: usedNomor })
+              .eq('id', existing.id);
+          }
+        } else {
+          await supabase
+            .from('pn_counter')
+            .insert({ jenis_id: jenisId, tahun: year, terakhir: usedNomor });
+        }
+      }
+      setDbNextNomor(usedNomor + 1);
+    } catch (err) {
+      console.warn('Gagal sinkronisasi counter ke DB Penomoran:', err);
+    }
+  };
+
   const handleDownloadDocx = async () => {
     try {
       setIsDownloadingDocx(true);
       setErrorMessage(null);
       await generateSuratTugasDocx(schedule, manpowerList, getGeneratorOptions());
+      await syncCounterToPenomoranDb(schedule, nomorUrut);
     } catch (err) {
       console.error(err);
       setErrorMessage(`Gagal generate Word (.docx): ${(err as Error).message}`);
@@ -214,6 +268,7 @@ export default function SuratTugasModal({
       setIsDownloadingPdf(true);
       setErrorMessage(null);
       await generateSuratTugasPdf(schedule, manpowerList, getGeneratorOptions());
+      await syncCounterToPenomoranDb(schedule, nomorUrut);
     } catch (err) {
       console.error(err);
       setErrorMessage(`Gagal generate PDF (.pdf): ${(err as Error).message}`);
