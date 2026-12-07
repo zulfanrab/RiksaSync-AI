@@ -126,8 +126,76 @@ export default function ScheduleForm({
 
   // Autocomplete & UI Helper States
   const [showClientSuggestions, setShowClientSuggestions] = useState(false);
+  const [showAddressSuggestions, setShowAddressSuggestions] = useState(false);
+  const [showAgendaSuggestions, setShowAgendaSuggestions] = useState(false);
   const [activeDescIndex, setActiveDescIndex] = useState<number | null>(null);
   const [showDescSuggestions, setShowDescSuggestions] = useState(false);
+
+  // Autofill Alamat: prioritaskan alamat yang cocok dengan clientName saat ini, lalu riwayat lainnya
+  const addressSuggestions = useMemo(() => {
+    const normalizedClient = clientName.trim().toLowerCase();
+    const query = clientAddress.trim().toLowerCase();
+    const seen = new Set<string>();
+    const matchingClient: { address: string; client?: string }[] = [];
+    const others: { address: string; client?: string }[] = [];
+
+    const addEntry = (rawAddr?: string | null, rawClient?: string | null) => {
+      const addr = (rawAddr || '').trim();
+      if (!addr) return;
+      const key = addr.toLowerCase();
+      if (seen.has(key)) return;
+      if (query && !key.includes(query) && !(rawClient || '').toLowerCase().includes(query)) return;
+      seen.add(key);
+
+      const item = { address: addr, client: rawClient?.trim() || undefined };
+      if (normalizedClient && (rawClient || '').trim().toLowerCase().includes(normalizedClient)) {
+        matchingClient.push(item);
+      } else {
+        others.push(item);
+      }
+    };
+
+    schedules.forEach(s => addEntry(s.client_address, s.client_name));
+    clients.forEach(c => addEntry(c.client_address, c.client_name));
+
+    return [...matchingClient, ...others].slice(0, 8);
+  }, [schedules, clients, clientName, clientAddress]);
+
+  // Rekomendasi Nama Kegiatan: gabungkan riwayat manual_agenda dari schedules + preset umum
+  const manualAgendaSuggestions = useMemo(() => {
+    const presets = [
+      'Pengurusan Dokumen Disnaker',
+      'Serah Terima Sertifikat / Suket',
+      'Kalibrasi Alat',
+      'Kunjungan Klien',
+      'Audit Internal',
+      'Koordinasi Teknis'
+    ];
+    const query = manualAgenda.trim().toLowerCase();
+    const seen = new Set<string>();
+    const historyItems: { label: string; isHistory: boolean }[] = [];
+    const presetItems: { label: string; isHistory: boolean }[] = [];
+
+    schedules.forEach(s => {
+      const val = (s.manual_agenda || '').trim();
+      if (!val) return;
+      const key = val.toLowerCase();
+      if (seen.has(key)) return;
+      if (query && !key.includes(query)) return;
+      seen.add(key);
+      historyItems.push({ label: val, isHistory: true });
+    });
+
+    presets.forEach(p => {
+      const key = p.toLowerCase();
+      if (seen.has(key)) return;
+      if (query && !key.includes(query)) return;
+      seen.add(key);
+      presetItems.push({ label: p, isHistory: false });
+    });
+
+    return [...historyItems, ...presetItems].slice(0, 8);
+  }, [schedules, manualAgenda]);
   const [historyTerms, setHistoryTerms] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('equipment_history') || '[]');
@@ -945,16 +1013,51 @@ export default function ScheduleForm({
               Wajib untuk Cetak PDF Surat Tugas
             </span>
           </div>
-          <textarea
-            id="input_client_address"
-            required
-            autoComplete="off"
-            rows={2}
-            value={clientAddress}
-            onChange={e => setClientAddress(e.target.value)}
-            placeholder="Contoh: Kawasan Industri MM2100, Jl. Irian Blok NN-1, Cikarang Barat, Kab. Bekasi, Jawa Barat"
-            className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 placeholder-slate-400 font-medium resize-y"
-          />
+          <div className="relative">
+            <textarea
+              id="input_client_address"
+              required
+              autoComplete="off"
+              rows={2}
+              value={clientAddress}
+              onFocus={() => setShowAddressSuggestions(true)}
+              onBlur={() => setTimeout(() => setShowAddressSuggestions(false), 250)}
+              onChange={e => {
+                setClientAddress(e.target.value);
+                setShowAddressSuggestions(true);
+              }}
+              placeholder="Contoh: Kawasan Industri MM2100, Jl. Irian Blok NN-1, Cikarang Barat, Kab. Bekasi, Jawa Barat"
+              className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 placeholder-slate-400 font-medium resize-y"
+            />
+            {showAddressSuggestions && addressSuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-30 max-h-52 overflow-y-auto divide-y divide-slate-100">
+                <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  Riwayat Alamat Tersimpan
+                </div>
+                {addressSuggestions.map((item, idx) => (
+                  <button
+                    key={`${item.address}-${idx}`}
+                    type="button"
+                    onMouseDown={e => {
+                      e.preventDefault();
+                      setClientAddress(item.address);
+                      setShowAddressSuggestions(false);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-emerald-50 transition-colors flex flex-col gap-0.5 cursor-pointer"
+                  >
+                    {item.client && (
+                      <span className="text-[10px] font-bold text-emerald-700 truncate">
+                        {item.client}
+                      </span>
+                    )}
+                    <span className="text-xs text-slate-700 font-medium line-clamp-2">
+                      {item.address}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Jenis Agenda */}
@@ -982,17 +1085,64 @@ export default function ScheduleForm({
             ))}
           </div>
           {agendaType === 'Lainnya' && (
-            <div className="mt-2.5">
+            <div className="mt-2.5 space-y-2 relative">
               <input
                 id="input_manual_agenda"
                 type="text"
                 required
                 autoComplete="off"
                 value={manualAgenda}
-                onChange={e => setManualAgenda(e.target.value)}
+                onFocus={() => setShowAgendaSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowAgendaSuggestions(false), 250)}
+                onChange={e => {
+                  setManualAgenda(e.target.value);
+                  setShowAgendaSuggestions(true);
+                }}
                 placeholder="Tuliskan nama kegiatan manual..."
                 className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 font-medium h-10"
               />
+              {showAgendaSuggestions && manualAgendaSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-10 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-30 max-h-48 overflow-y-auto divide-y divide-slate-100">
+                  <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Rekomendasi Nama Kegiatan
+                  </div>
+                  {manualAgendaSuggestions.map((item, idx) => (
+                    <button
+                      key={`${item.label}-${idx}`}
+                      type="button"
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        setManualAgenda(item.label);
+                        setShowAgendaSuggestions(false);
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-emerald-50 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-xs text-slate-700 font-medium truncate">{item.label}</span>
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                        item.isHistory
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}>
+                        {item.isHistory ? 'Riwayat' : 'Saran'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {manualAgendaSuggestions.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {manualAgendaSuggestions.slice(0, 5).map((item, idx) => (
+                    <button
+                      key={`chip-${item.label}-${idx}`}
+                      type="button"
+                      onClick={() => setManualAgenda(item.label)}
+                      className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-emerald-400 hover:text-emerald-700 hover:bg-emerald-50/60 transition-colors cursor-pointer"
+                    >
+                      + {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
