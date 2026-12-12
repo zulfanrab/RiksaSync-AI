@@ -144,7 +144,7 @@ BEGIN
       (v_meeting_id, 17, 'SESI 1 · Pemaparan Divisi', '13.07–13.17', 'Tanya jawab Teknis', 'Semua peserta', 10, NULL),
       (v_meeting_id, 18, 'SESI 1 · Pemaparan Divisi', '13.17–13.52', 'Pemaparan Ahli K3', 'Tim Ahli K3', 35, NULL),
       (v_meeting_id, 19, 'SESI 1 · Pemaparan Divisi', '13.52–14.27', 'Tanya jawab Ahli', 'Semua peserta', 35, NULL),
-      (v_meeting_id, 20, 'SESI 2 · Peraturan Perusahaan', '14.27–15.00', 'Revisi dan pengesahan Peraturan Perusahaan (PP)', 'Manajemen & semua', 33, NULL),
+      (v_meeting_id, 20, 'SESI 2 · Peraturan Perusahaan', '14.27–15.00', 'Revisi dan pengesahan Peraturan Perusahaan (PP)', 'Manajemen & semua', 33, 'https://docs.google.com/document/d/18MY3HTaP61CAjeu8AeS6HJ2dMoNtxYTik8bfAsFRGWk/edit?usp=drivesdk'),
       (v_meeting_id, 21, 'SESI 2 · Peraturan Perusahaan', '15.00–15.30', 'Break & salat Asar', 'Semua peserta', 30, NULL),
       (v_meeting_id, 22, 'SESI 3 · Rencana Meeting Akhir Tahun', '15.30–16.45', 'Rencana meeting akhir tahun & Ultah Aksara ke-7', 'Semua tim', 75, NULL),
       (v_meeting_id, 23, 'SESI 3 · Rencana Meeting Akhir Tahun', '16.45–17.00', 'Kesimpulan, doa, penutup & foto bersama', 'Manajemen & MC', 15, NULL);
@@ -158,9 +158,10 @@ BEGIN
       WHEN 12 THEN 'https://drive.google.com/drive/u/3/folders/11X5rsszFfKRl5fzR2HTZzuzaQdqzgOGI'
       WHEN 13 THEN 'https://drive.google.com/drive/u/3/folders/11X5rsszFfKRl5fzR2HTZzuzaQdqzgOGI'
       WHEN 16 THEN 'https://drive.google.com/file/d/16M8oD-hdWyF36cSg48bKEGsXOFFfi0WS/view?usp=drivesdk'
+      WHEN 20 THEN 'https://docs.google.com/document/d/18MY3HTaP61CAjeu8AeS6HJ2dMoNtxYTik8bfAsFRGWk/edit?usp=drivesdk'
     END
     WHERE meeting_id = v_meeting_id
-      AND order_index IN (4, 6, 8, 10, 12, 13, 16)
+      AND order_index IN (4, 6, 8, 10, 12, 13, 16, 20)
       AND (material_url IS NULL OR material_url = '');
   END IF;
 END $$;

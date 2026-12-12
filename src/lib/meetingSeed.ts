@@ -55,7 +55,8 @@ export const SEED_MATERIAL_BY_ORDER: Record<number, string> = {
   10: 'https://canva.link/jz3e9os8zhvgm0c', // Pemaparan Operasional (Arya Rizki)
   12: 'https://drive.google.com/drive/u/3/folders/11X5rsszFfKRl5fzR2HTZzuzaQdqzgOGI', // Office Support Staff (Rio Andrian)
   13: 'https://drive.google.com/drive/u/3/folders/11X5rsszFfKRl5fzR2HTZzuzaQdqzgOGI', // Office Support Staff (Reyhan)
-  16: 'https://drive.google.com/file/d/16M8oD-hdWyF36cSg48bKEGsXOFFfi0WS/view?usp=drivesdk' // Pemaparan Teknis (M Fazar / Ajay)
+  16: 'https://drive.google.com/file/d/16M8oD-hdWyF36cSg48bKEGsXOFFfi0WS/view?usp=drivesdk', // Pemaparan Teknis (M Fazar / Ajay)
+  20: 'https://docs.google.com/document/d/18MY3HTaP61CAjeu8AeS6HJ2dMoNtxYTik8bfAsFRGWk/edit?usp=drivesdk' // Revisi & pengesahan PP
 };
 
 export const buildSeedRundowns = (meetingId: string): RundownInput[] =>
