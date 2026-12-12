@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, MapPin, Plus, Monitor, Loader2, Archive, ListChecks, FileText, Pencil, Check,
   Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight
@@ -69,18 +69,19 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
   }, []);
 
   // ── Load repository & daftar meeting ──────────────────────────────────────
+  const repoLoadedRef = useRef(false);
   useEffect(() => {
-    if (!isDesktop || repo) return;
+    if (!isDesktop || repoLoadedRef.current) return;
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const { repo: r, warning: w } = await resolveMeetingRepository();
-        if (cancelled) return;
-        setRepo(r);
-        setWarning(w);
         const list = await r.listMeetings();
         if (cancelled) return;
+        repoLoadedRef.current = true;
+        setRepo(r);
+        setWarning(w);
         setMeetings(list);
         // Default: meeting yang sedang berlangsung, lalu upcoming terdekat, lalu terbaru
         const ongoing = list.find(m => m.status === 'ongoing');
@@ -93,7 +94,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
       }
     })();
     return () => { cancelled = true; };
-  }, [isDesktop, repo]);
+  }, [isDesktop]);
 
   // ── Load rundown saat meeting dipilih ─────────────────────────────────────
   useEffect(() => {
