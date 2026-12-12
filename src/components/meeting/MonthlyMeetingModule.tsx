@@ -277,8 +277,8 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
   return (
     <div className="min-h-screen bg-slate-100/80 flex flex-col">
       {/* ── Dedicated Event Room Topbar ──────────────────────────────────── */}
-      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-slate-800 shadow-lg px-6 py-3">
-        <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-slate-800 shadow-lg px-5 xl:px-8 py-3">
+        <div className="w-full flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -330,9 +330,9 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
         </div>
       </header>
 
-      <div className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6 flex gap-6 items-start">
+      <div className="flex-1 w-full px-5 xl:px-8 py-5 flex gap-5 items-start">
       {/* ── Sidebar Daftar Bulan ─────────────────────────────────────────── */}
-      <aside className="w-60 shrink-0 sticky top-[76px] space-y-3">
+      <aside className="w-56 shrink-0 sticky top-[72px] space-y-3">
         <button
           type="button"
           onClick={() => setShowCreate(true)}
@@ -462,84 +462,46 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                 <Loader2 className="h-5 w-5 animate-spin" /> Memuat rundown...
               </div>
             ) : (
-              <div className="flex gap-5 items-start">
-                {/* Sticky mini-navigasi + progress */}
-                <nav className="w-56 shrink-0 sticky top-[76px] bg-white border border-slate-200 rounded-2xl shadow-sm p-3 space-y-3 max-h-[calc(100vh-6rem)] overflow-y-auto">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">
-                      <span>Progress Acara</span>
-                      <span>{activeIndex >= 0 ? activeIndex + 1 : 0}/{rundowns.length}</span>
-                    </div>
-                    <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progressPct}%` }} />
-                    </div>
+              <div className="space-y-5">
+                {rundowns.length === 0 && (
+                  <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500 font-medium">
+                    Rundown masih kosong. Klik <b>Edit Rundown</b> lalu <b>Tambah Agenda</b>.
                   </div>
-                  {sections.map(sec => (
-                    <div key={`${sec.name}-${sec.items[0].r.id}`} className="space-y-0.5">
-                      <p className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider px-1 pt-1">{sec.name}</p>
-                      {sec.items.map(({ r, number }) => {
-                        const isCurrent = r.id === timer.state.rundownId;
-                        const isPassed = activeIndex >= 0 && number - 1 < activeIndex;
-                        return (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onClick={() => scrollToRundown(r.id)}
-                            className={`w-full text-left flex items-center gap-1.5 px-1.5 py-1 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                              isCurrent ? 'bg-emerald-600 text-white font-bold' : isPassed ? 'text-slate-400 hover:bg-slate-50' : 'text-slate-600 hover:bg-slate-50 font-medium'
-                            }`}
-                          >
-                            {isCurrent ? <Radio className="h-3 w-3 shrink-0" /> : <span className="w-4 shrink-0 text-[10px] font-bold text-right">{number}</span>}
-                            <span className="truncate">{r.agenda_title}</span>
-                          </button>
-                        );
-                      })}
+                )}
+                {sections.map(sec => (
+                  <div key={`${sec.name}-${sec.items[0].r.id}`} className="space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <ChevronRight className="h-4 w-4 text-emerald-600" />
+                      <h3 className="text-xs font-black text-slate-700 uppercase tracking-wider">{sec.name}</h3>
+                      <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                        <Users className="h-3 w-3" /> {sec.items.length} agenda · {sec.items.reduce((a, i) => a + i.r.duration_minutes, 0)} menit
+                      </span>
+                      <div className="flex-1 h-px bg-slate-200" />
                     </div>
-                  ))}
-                </nav>
-
-                {/* Daftar agenda vertikal */}
-                <div className="flex-1 min-w-0 space-y-5">
-                  {rundowns.length === 0 && (
-                    <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500 font-medium">
-                      Rundown masih kosong. Klik <b>Edit Rundown</b> lalu <b>Tambah Agenda</b>.
-                    </div>
-                  )}
-                  {sections.map(sec => (
-                    <div key={`${sec.name}-${sec.items[0].r.id}`} className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <ChevronRight className="h-4 w-4 text-emerald-600" />
-                        <h3 className="text-xs font-black text-slate-700 uppercase tracking-wider">{sec.name}</h3>
-                        <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                          <Users className="h-3 w-3" /> {sec.items.length} agenda · {sec.items.reduce((a, i) => a + i.r.duration_minutes, 0)} menit
-                        </span>
-                        <div className="flex-1 h-px bg-slate-200" />
-                      </div>
-                      {sec.items.map(({ r, number }) => (
-                        <RundownCard
-                          key={r.id}
-                          rundown={r}
-                          number={number}
-                          editMode={editMode}
-                          isTimerActive={r.id === timer.state.rundownId}
-                          onStartTimer={handleStartTimer}
-                          onUpdate={updateRundown}
-                          onDelete={handleDeleteRundown}
-                        />
-                      ))}
-                    </div>
-                  ))}
-                  {editMode && (
-                    <button
-                      type="button"
-                      onClick={handleAddRundown}
-                      className="w-full flex items-center justify-center gap-2 text-xs font-bold py-3 rounded-2xl border-2 border-dashed border-emerald-300 text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                    >
-                      <Plus className="h-4 w-4" /> Tambah Agenda
-                    </button>
-                  )}
-                  <div className="h-48" />
-                </div>
+                    {sec.items.map(({ r, number }) => (
+                      <RundownCard
+                        key={r.id}
+                        rundown={r}
+                        number={number}
+                        editMode={editMode}
+                        isTimerActive={r.id === timer.state.rundownId}
+                        onStartTimer={handleStartTimer}
+                        onUpdate={updateRundown}
+                        onDelete={handleDeleteRundown}
+                      />
+                    ))}
+                  </div>
+                ))}
+                {editMode && (
+                  <button
+                    type="button"
+                    onClick={handleAddRundown}
+                    className="w-full flex items-center justify-center gap-2 text-xs font-bold py-3 rounded-2xl border-2 border-dashed border-emerald-300 text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" /> Tambah Agenda
+                  </button>
+                )}
+                <div className="h-24" />
               </div>
             )}
           </>
@@ -556,11 +518,74 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
       )}
 
       {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[90] bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl max-w-md text-center">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[90] bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl max-w-md text-center">
           {toast}
         </div>
       )}
       </div>
+
+      {/* ── Sticky Bottom Progress Acara & Loncat Sesi ─────────────────── */}
+      {selected && view === 'rundown' && rundowns.length > 0 && (
+        <div className="sticky bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-5 xl:px-8 py-2.5 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
+          <div className="w-full flex items-center gap-4">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Progress Acara</span>
+              <div className="w-28 h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progressPct}%` }} />
+              </div>
+              <span className="text-xs font-black text-emerald-700 tabular-nums">
+                {activeIndex >= 0 ? activeIndex + 1 : 0}/{rundowns.length}
+              </span>
+            </div>
+
+            <div className="h-4 w-px bg-slate-200 shrink-0" />
+
+            {/* Loncat cepat per sesi */}
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5 flex-1 min-w-0">
+              {sections.map(sec => {
+                const first = sec.items[0].r;
+                const hasActive = sec.items.some(i => i.r.id === timer.state.rundownId);
+                return (
+                  <button
+                    key={`jump-${sec.name}-${first.id}`}
+                    type="button"
+                    onClick={() => scrollToRundown(first.id)}
+                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                      hasActive
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200'
+                    }`}
+                  >
+                    {sec.name}
+                  </button>
+                );
+              })}
+              <div className="h-4 w-px bg-slate-200 shrink-0 mx-1" />
+              {rundowns.map((r, idx) => {
+                const isCurrent = r.id === timer.state.rundownId;
+                const isPassed = activeIndex >= 0 && idx < activeIndex;
+                return (
+                  <button
+                    key={`num-${r.id}`}
+                    type="button"
+                    onClick={() => scrollToRundown(r.id)}
+                    title={`${idx + 1}. ${r.agenda_title}`}
+                    className={`h-6 w-6 shrink-0 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${
+                      isCurrent
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : isPassed
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
