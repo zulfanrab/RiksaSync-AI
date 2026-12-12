@@ -208,22 +208,28 @@ const localRepo: MeetingRepository = {
   }
 };
 
+const withTimeout = <T,>(promise: PromiseLike<T>, ms = 6000): Promise<T> =>
+  Promise.race([
+    Promise.resolve(promise),
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('Koneksi ke Supabase timeout')), ms))
+  ]);
+
 /**
- * Pilih repository: coba Supabase dulu; jika gagal (tabel belum ada / offline), fallback ke localStorage.
+ * Pilih repository: coba Supabase dulu; jika gagal / timeout (tabel belum ada / offline), fallback ke localStorage.
  */
 export const resolveMeetingRepository = async (): Promise<{ repo: MeetingRepository; warning: string | null }> => {
   if (!isSupabaseConfigured || !supabase) {
     return { repo: localRepo, warning: 'Supabase belum dikonfigurasi. Data Monthly Meeting disimpan lokal di browser ini.' };
   }
   try {
-    const { error } = await supabase.from('monthly_meetings').select('id').limit(1);
+    const { error } = await withTimeout(supabase.from('monthly_meetings').select('id').limit(1), 6000);
     if (error) throw error;
     return { repo: cloudRepo, warning: null };
   } catch {
     return {
       repo: localRepo,
       warning:
-        'Tabel Monthly Meeting belum tersedia di Supabase. Jalankan migrations/009_monthly_meeting.sql di SQL Editor. Sementara data disimpan lokal di browser ini.'
+        'Tabel Monthly Meeting belum tersedia atau koneksi Supabase lambat/timeout. Jalankan migrations/009_monthly_meeting.sql di SQL Editor. Sementara data disimpan lokal di browser ini.'
     };
   }
 };
