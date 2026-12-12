@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, MapPin, Plus, Monitor, Loader2, Archive, ListChecks, FileText, Pencil, Check,
-  Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight
+  Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight, ArrowLeft, ExternalLink, Mic
 } from 'lucide-react';
 import type { MonthlyMeeting, MeetingRundown, MeetingStatus, NewMeetingInput } from '../../types/meeting';
 import { MEETING_STATUS_META } from '../../types/meeting';
@@ -9,7 +9,7 @@ import { resolveMeetingRepository, type MeetingRepository } from '../../lib/meet
 import RundownCard from './RundownCard';
 import NotulensiPanel from './NotulensiPanel';
 import CreateMeetingModal from './CreateMeetingModal';
-import { GlobalSessionTimer, useSessionTimer } from './SessionTimer';
+import { GlobalSessionTimer, useSessionTimer, formatClock } from './SessionTimer';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Desktop guard (>= 1024px)
@@ -43,9 +43,10 @@ const isArchived = (m: MonthlyMeeting) => m.status === 'completed' || (m.status 
 
 interface MonthlyMeetingModuleProps {
   isActive: boolean;
+  onExit: () => void;
 }
 
-const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive }) => {
+const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, onExit }) => {
   const isDesktop = useIsDesktop();
 
   const [repo, setRepo] = useState<MeetingRepository | null>(null);
@@ -220,13 +221,20 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
   // ── Guard: desktop only ───────────────────────────────────────────────────
   if (!isDesktop) {
     return (
-      <div className="min-h-[60vh] flex items-center justify-center p-6">
-        <div className="max-w-sm text-center bg-white border border-slate-200 rounded-2xl shadow-sm p-8 space-y-3">
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-sm text-center bg-white border border-slate-200 rounded-2xl shadow-sm p-8 space-y-4">
           <div className="mx-auto h-14 w-14 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center">
             <Monitor className="h-7 w-7 text-slate-500" />
           </div>
           <h3 className="font-extrabold text-slate-800">Monthly Meeting</h3>
           <p className="text-sm text-slate-500 font-medium">Fitur Monthly Meeting hanya tersedia di tampilan Desktop.</p>
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" /> Kembali ke Aplikasi
+          </button>
         </div>
       </div>
     );
@@ -234,7 +242,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
 
   if (loading) {
     return (
-      <div className="min-h-[50vh] flex items-center justify-center gap-2 text-slate-500 text-sm font-semibold">
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center gap-2 text-slate-500 text-sm font-semibold">
         <Loader2 className="h-5 w-5 animate-spin" /> Memuat Monthly Meeting...
       </div>
     );
@@ -261,10 +269,70 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
     );
   };
 
+  const openStandaloneTab = () => {
+    const url = `${window.location.origin}${window.location.pathname}?tab=meeting`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
   return (
-    <div className="flex gap-5 items-start">
+    <div className="min-h-screen bg-slate-100/80 flex flex-col">
+      {/* ── Dedicated Event Room Topbar ──────────────────────────────────── */}
+      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-slate-800 shadow-lg px-6 py-3">
+        <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onExit}
+              className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer shrink-0"
+              title="Kembali ke dashboard RiksaSync"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Kembali
+            </button>
+            <div className="h-5 w-px bg-slate-700 shrink-0" />
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+                <Mic className="h-4 w-4 text-emerald-400" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-400 leading-none">
+                  PT Aksara Riksa Perdana · Ruang Meeting
+                </p>
+                <p className="text-sm font-black text-white truncate mt-0.5">
+                  {selected ? selected.title : 'Monthly Meeting'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {timer.state.rundownId && (
+              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold ${
+                timer.state.remainingMs < 60_000
+                  ? 'bg-rose-600/20 border-rose-400/40 text-rose-200 animate-pulse'
+                  : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+              }`}>
+                <Radio className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <span className="max-w-[200px] truncate">{timer.state.label}</span>
+                <span className="font-mono font-black text-sm tabular-nums text-white">
+                  {formatClock(timer.state.remainingMs)}
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={openStandaloneTab}
+              className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
+              title="Buka Monthly Meeting di tab browser terpisah"
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> Buka di Tab Baru
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6 flex gap-6 items-start">
       {/* ── Sidebar Daftar Bulan ─────────────────────────────────────────── */}
-      <aside className="w-60 shrink-0 sticky top-20 space-y-3">
+      <aside className="w-60 shrink-0 sticky top-[76px] space-y-3">
         <button
           type="button"
           onClick={() => setShowCreate(true)}
@@ -396,7 +464,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
             ) : (
               <div className="flex gap-5 items-start">
                 {/* Sticky mini-navigasi + progress */}
-                <nav className="w-56 shrink-0 sticky top-20 bg-white border border-slate-200 rounded-2xl shadow-sm p-3 space-y-3 max-h-[calc(100vh-7rem)] overflow-y-auto">
+                <nav className="w-56 shrink-0 sticky top-[76px] bg-white border border-slate-200 rounded-2xl shadow-sm p-3 space-y-3 max-h-[calc(100vh-6rem)] overflow-y-auto">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">
                       <span>Progress Acara</span>
@@ -492,6 +560,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive })
           {toast}
         </div>
       )}
+      </div>
     </div>
   );
 };

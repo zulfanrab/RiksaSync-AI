@@ -174,9 +174,14 @@ export default function App() {
     } catch {}
     return [];
   });
-  const [activeTab, setActiveTab] = useState<'calendar' | 'tasks' | 'links' | 'attendance' | 'penomoran' | 'meeting'>('calendar');
+  const [activeTab, setActiveTab] = useState<'calendar' | 'tasks' | 'links' | 'attendance' | 'penomoran' | 'meeting'>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'meeting') {
+      return 'meeting';
+    }
+    return 'calendar';
+  });
   // Lazy-mount tabs on first visit, then preserve keep-alive (eliminates eager 10k-row Penomoran query on login)
-  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set(['calendar']));
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set([activeTab]));
   useEffect(() => {
     setVisitedTabs(prev => {
       if (prev.has(activeTab)) return prev;
@@ -1369,23 +1374,34 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     );
   }
 
+  const isMeetingFocus = activeTab === 'meeting';
+
   return (
     <div className="min-h-screen bg-[#F8FAFB] text-slate-800 flex flex-col font-sans">
-      <Navbar
-        supabaseConnected={supabaseConnected}
-        geminiConnected={geminiConnected}
-        onRefreshAll={loadAllData}
-        isRefreshing={isRefreshing}
-        onOpenGuide={() => setIsGuideOpen(true)}
-        onToggleAi={() => setIsAiChatOpen(prev => !prev)}
-        manpowerList={manpowerList}
-        units={units}
-        canManageAdmin={canManageAdmin}
-        onOpenManpowerMgmt={() => setIsManpowerMgmtOpen(true)}
-      />
+      {!isMeetingFocus && (
+        <Navbar
+          supabaseConnected={supabaseConnected}
+          geminiConnected={geminiConnected}
+          onRefreshAll={loadAllData}
+          isRefreshing={isRefreshing}
+          onOpenGuide={() => setIsGuideOpen(true)}
+          onToggleAi={() => setIsAiChatOpen(prev => !prev)}
+          manpowerList={manpowerList}
+          units={units}
+          canManageAdmin={canManageAdmin}
+          onOpenManpowerMgmt={() => setIsManpowerMgmtOpen(true)}
+        />
+      )}
+
+      {/* MONTHLY MEETING FOCUS WORKSPACE (Full-screen event mode, keep-alive agar timer tetap berjalan) */}
+      {visitedTabs.has('meeting') && (
+        <div className={isMeetingFocus ? 'flex-1' : 'hidden'}>
+          <MonthlyMeetingModule isActive={isMeetingFocus} onExit={() => setActiveTab('calendar')} />
+        </div>
+      )}
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 py-3 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 pb-24 md:pb-6">
+      <main className={isMeetingFocus ? 'hidden' : 'flex-1 max-w-7xl w-full mx-auto px-3 py-3 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 pb-24 md:pb-6'}>
 
         {/* New user welcome and guide recommendation banner */}
         {showWelcomeBanner && (
@@ -1787,13 +1803,6 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             <PenomoranModule />
           </div>
         )}
-
-        {/* MONTHLY MEETING VIEW (Desktop only, lazy-mounted & keep-alive agar timer tetap berjalan) */}
-        {visitedTabs.has('meeting') && (
-          <div className={activeTab === 'meeting' ? 'h-full flex-1' : 'hidden'}>
-            <MonthlyMeetingModule isActive={activeTab === 'meeting'} />
-          </div>
-        )}
       </main>
 
       {/* Modal Slideover for Creating/Modifying Plotting */}
@@ -1977,13 +1986,15 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       </AnimatePresence>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 bg-white py-5 text-center text-[10px] text-slate-400 font-medium tracking-wide mt-auto pb-20 md:pb-5">
-        <p>© 2026 AksaraSync AI. Hak Cipta Dilindungi Undang-Undang.</p>
-        <p className="mt-1 text-slate-500">Dikembangkan khusus sebagai Solusi Manajemen Sumber Daya PJK3</p>
-      </footer>
+      {!isMeetingFocus && (
+        <footer className="border-t border-slate-200 bg-white py-5 text-center text-[10px] text-slate-400 font-medium tracking-wide mt-auto pb-20 md:pb-5">
+          <p>© 2026 AksaraSync AI. Hak Cipta Dilindungi Undang-Undang.</p>
+          <p className="mt-1 text-slate-500">Dikembangkan khusus sebagai Solusi Manajemen Sumber Daya PJK3</p>
+        </footer>
+      )}
 
       {/* Floating AI Assistant Action Button (FAB) - Khusus Desktop (>= md agar tidak menumpuk dengan Mobile Bottom Nav) */}
-      {!isAiChatOpen && (
+      {!isMeetingFocus && !isAiChatOpen && (
         <button
           onClick={() => setIsAiChatOpen(true)}
           className="hidden md:flex fixed bottom-6 right-6 z-40 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs px-4 py-3 rounded-full shadow-xl hover:shadow-2xl border-2 border-emerald-300/40 items-center gap-2 transition-all duration-200 active:scale-90 group cursor-pointer"
@@ -2030,7 +2041,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       </AnimatePresence>
 
       {/* Mobile Bottom Navigation Dock (Thumb-friendly dengan safe-area iOS & indikator absensi) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl">
+      {!isMeetingFocus && (
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl">
         <button
           onClick={() => setActiveTab('calendar')}
           className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
@@ -2090,6 +2102,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           <span>Nomor</span>
         </button>
       </nav>
+      )}
     </div>
   );
 }
