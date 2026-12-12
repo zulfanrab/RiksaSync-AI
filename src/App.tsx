@@ -22,6 +22,7 @@ import { supabase, isSupabaseConfigured } from './lib/supabase';
 import GuideModal from './components/GuideModal';
 import AttendanceModule from './components/AttendanceModule';
 import PenomoranModule from './components/PenomoranModule';
+import MonthlyMeetingModule from './components/meeting/MonthlyMeetingModule';
 import { safeIsoDate, toWibDate, getWibTimeParts, getWibDayOfWeek } from './lib/dateUtils';
 import { sendPushNotification, formatScheduleNotification } from './lib/pushNotifier';
 
@@ -173,7 +174,7 @@ export default function App() {
     } catch {}
     return [];
   });
-  const [activeTab, setActiveTab] = useState<'calendar' | 'tasks' | 'links' | 'attendance' | 'penomoran'>('calendar');
+  const [activeTab, setActiveTab] = useState<'calendar' | 'tasks' | 'links' | 'attendance' | 'penomoran' | 'meeting'>('calendar');
   // Lazy-mount tabs on first visit, then preserve keep-alive (eliminates eager 10k-row Penomoran query on login)
   const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set(['calendar']));
   useEffect(() => {
@@ -1584,6 +1585,16 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           >
             📜 Penomoran Surat
           </button>
+          <button
+            onClick={() => setActiveTab('meeting')}
+            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+              activeTab === 'meeting'
+                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
+                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+            }`}
+          >
+            🎤 Monthly Meeting
+          </button>
         </div>
 
                 {/* VIEW ROUTING (Preserved in DOM to prevent unmounting & data disappearing on tab switch) */}
@@ -1774,6 +1785,13 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         {visitedTabs.has('penomoran') && (
           <div className={activeTab === 'penomoran' ? 'h-full flex-1' : 'hidden'}>
             <PenomoranModule />
+          </div>
+        )}
+
+        {/* MONTHLY MEETING VIEW (Desktop only, lazy-mounted & keep-alive agar timer tetap berjalan) */}
+        {visitedTabs.has('meeting') && (
+          <div className={activeTab === 'meeting' ? 'h-full flex-1' : 'hidden'}>
+            <MonthlyMeetingModule isActive={activeTab === 'meeting'} />
           </div>
         )}
       </main>
