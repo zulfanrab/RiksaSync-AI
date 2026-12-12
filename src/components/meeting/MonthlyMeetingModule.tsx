@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, MapPin, Plus, Monitor, Loader2, Archive, ListChecks, FileText, Pencil, Check,
-  Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight, ArrowLeft, ExternalLink, Mic
+  Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight, ArrowLeft, ExternalLink, Mic, Play, Presentation
 } from 'lucide-react';
 import type { MonthlyMeeting, MeetingRundown, MeetingStatus, NewMeetingInput } from '../../types/meeting';
 import { MEETING_STATUS_META } from '../../types/meeting';
@@ -9,7 +9,8 @@ import { resolveMeetingRepository, type MeetingRepository } from '../../lib/meet
 import RundownCard from './RundownCard';
 import NotulensiPanel from './NotulensiPanel';
 import CreateMeetingModal from './CreateMeetingModal';
-import { GlobalSessionTimer, useSessionTimer, formatClock } from './SessionTimer';
+import LiveStageView from './LiveStageView';
+import { GlobalSessionTimer, useSessionTimer, useDocumentPip, formatClock } from './SessionTimer';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Desktop guard (>= 1024px)
@@ -57,7 +58,8 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
   const [loading, setLoading] = useState(true);
   const [loadingRundown, setLoadingRundown] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<'rundown' | 'notulensi'>('rundown');
+  const [view, setView] = useState<'live' | 'rundown' | 'notulensi'>('rundown');
+  const [stageId, setStageId] = useState<string | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -68,6 +70,8 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
     setToast(msg);
     window.setTimeout(() => setToast(t => (t === msg ? null : t)), 5000);
   }, []);
+
+  const pip = useDocumentPip(notify);
 
   // ── Load repository & daftar meeting ──────────────────────────────────────
   const repoLoadedRef = useRef(false);
@@ -208,14 +212,23 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
   };
 
   const handleStartTimer = (r: MeetingRundown) => {
+    setStageId(r.id);
     timer.start({ rundownId: r.id, label: r.agenda_title, pic: r.pic || '-', durationMinutes: r.duration_minutes });
     if (selected && selected.status === 'upcoming') {
       updateSelectedMeeting({ status: 'ongoing' }).catch(() => {});
     }
   };
 
-  const scrollToRundown = (id: string) => {
-    document.getElementById(`rundown-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const handleStartEvent = () => {
+    const target = rundowns.find(r => r.id === (timer.state.rundownId || stageId)) || rundowns[0];
+    setView('live');
+    setEditMode(false);
+    if (target) {
+      setStageId(target.id);
+      if (timer.state.rundownId !== target.id) {
+        handleStartTimer(target);
+      }
+    }
   };
 
   // ── Guard: desktop only ───────────────────────────────────────────────────
@@ -415,11 +428,12 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                 </div>
               </div>
 
-              {/* Tabs */}
-              <div className="flex items-center justify-between mt-4 border-t border-slate-100 pt-3">
+              {/* Tabs & Mulai Acara */}
+              <div className="flex items-center justify-between mt-4 border-t border-slate-100 pt-3 gap-3 flex-wrap">
                 <div className="flex items-center gap-1.5">
                   {([
-                    { id: 'rundown', label: 'Rundown Acara', icon: ListChecks },
+                    { id: 'live', label: 'Panggung Acara (Live)', icon: Presentation },
+                    { id: 'rundown', label: 'Daftar Rundown', icon: ListChecks },
                     { id: 'notulensi', label: 'Notulensi Meeting', icon: FileText }
                   ] as const).map(t => (
                     <button
@@ -434,18 +448,30 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                     </button>
                   ))}
                 </div>
-                {view === 'rundown' && (
-                  <button
-                    type="button"
-                    onClick={() => setEditMode(v => !v)}
-                    className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${
-                      editMode ? 'bg-slate-900 text-white border-slate-900' : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    {editMode ? <Check className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
-                    {editMode ? 'Selesai Edit' : 'Edit Rundown'}
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {view !== 'live' && rundowns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleStartEvent}
+                      className="flex items-center gap-1.5 px-4 py-2 text-xs font-extrabold rounded-xl bg-slate-900 hover:bg-emerald-700 text-white shadow-sm transition-all active:scale-95 cursor-pointer"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      {timer.state.rundownId ? 'Lanjutkan Acara (Live)' : 'Mulai Acara'}
+                    </button>
+                  )}
+                  {view === 'rundown' && (
+                    <button
+                      type="button"
+                      onClick={() => setEditMode(v => !v)}
+                      className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer ${
+                        editMode ? 'bg-slate-900 text-white border-slate-900' : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {editMode ? <Check className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+                      {editMode ? 'Selesai Edit' : 'Edit Rundown'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -461,6 +487,18 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
               <div className="py-16 flex items-center justify-center gap-2 text-slate-500 text-sm font-semibold">
                 <Loader2 className="h-5 w-5 animate-spin" /> Memuat rundown...
               </div>
+            ) : view === 'live' ? (
+              <LiveStageView
+                rundowns={rundowns}
+                stageId={stageId || timer.state.rundownId}
+                timer={timer}
+                pip={pip}
+                onSelectSession={(r, autoStart) => {
+                  setStageId(r.id);
+                  if (autoStart) handleStartTimer(r);
+                }}
+                onUpdateRundown={updateRundown}
+              />
             ) : (
               <div className="space-y-5">
                 {rundowns.length === 0 && (
@@ -510,7 +548,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
 
       {/* Floating Session Timer (hanya tampil saat tab Monthly Meeting aktif, PiP tetap jalan) */}
       <div className={isActive ? '' : 'hidden'}>
-        <GlobalSessionTimer api={timer} onNotify={notify} />
+        <GlobalSessionTimer api={timer} pip={pip} hideDock={view === 'live'} />
       </div>
 
       {showCreate && (
@@ -518,74 +556,11 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
       )}
 
       {toast && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[90] bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl max-w-md text-center">
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[90] bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl max-w-md text-center">
           {toast}
         </div>
       )}
       </div>
-
-      {/* ── Sticky Bottom Progress Acara & Loncat Sesi ─────────────────── */}
-      {selected && view === 'rundown' && rundowns.length > 0 && (
-        <div className="sticky bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-5 xl:px-8 py-2.5 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
-          <div className="w-full flex items-center gap-4">
-            <div className="flex items-center gap-2.5 shrink-0">
-              <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider">Progress Acara</span>
-              <div className="w-28 h-2 bg-slate-100 rounded-full overflow-hidden">
-                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${progressPct}%` }} />
-              </div>
-              <span className="text-xs font-black text-emerald-700 tabular-nums">
-                {activeIndex >= 0 ? activeIndex + 1 : 0}/{rundowns.length}
-              </span>
-            </div>
-
-            <div className="h-4 w-px bg-slate-200 shrink-0" />
-
-            {/* Loncat cepat per sesi */}
-            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5 flex-1 min-w-0">
-              {sections.map(sec => {
-                const first = sec.items[0].r;
-                const hasActive = sec.items.some(i => i.r.id === timer.state.rundownId);
-                return (
-                  <button
-                    key={`jump-${sec.name}-${first.id}`}
-                    type="button"
-                    onClick={() => scrollToRundown(first.id)}
-                    className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                      hasActive
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200'
-                    }`}
-                  >
-                    {sec.name}
-                  </button>
-                );
-              })}
-              <div className="h-4 w-px bg-slate-200 shrink-0 mx-1" />
-              {rundowns.map((r, idx) => {
-                const isCurrent = r.id === timer.state.rundownId;
-                const isPassed = activeIndex >= 0 && idx < activeIndex;
-                return (
-                  <button
-                    key={`num-${r.id}`}
-                    type="button"
-                    onClick={() => scrollToRundown(r.id)}
-                    title={`${idx + 1}. ${r.agenda_title}`}
-                    className={`h-6 w-6 shrink-0 rounded-md text-[10px] font-extrabold transition-colors cursor-pointer ${
-                      isCurrent
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : isPassed
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                    }`}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

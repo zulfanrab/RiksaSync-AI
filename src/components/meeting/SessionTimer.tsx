@@ -262,12 +262,14 @@ const copyStylesTo = (targetDoc: Document) => {
   });
 };
 
-interface GlobalSessionTimerProps {
-  api: SessionTimerApi;
-  onNotify: (msg: string) => void;
+export interface PipController {
+  isPopped: boolean;
+  togglePip: () => void;
+  closePip: () => void;
+  pipWindow: Window | null;
 }
 
-export const GlobalSessionTimer: React.FC<GlobalSessionTimerProps> = ({ api, onNotify }) => {
+export const useDocumentPip = (onNotify: (msg: string) => void): PipController => {
   const [pipWindow, setPipWindow] = useState<Window | null>(null);
 
   const closePip = useCallback(() => {
@@ -275,7 +277,7 @@ export const GlobalSessionTimer: React.FC<GlobalSessionTimerProps> = ({ api, onN
     setPipWindow(null);
   }, [pipWindow]);
 
-  const openPip = useCallback(async () => {
+  const togglePip = useCallback(async () => {
     if (pipWindow) {
       closePip();
       return;
@@ -297,26 +299,37 @@ export const GlobalSessionTimer: React.FC<GlobalSessionTimerProps> = ({ api, onN
     }
   }, [pipWindow, closePip, onNotify]);
 
-  // Tutup PiP saat komponen di-unmount
   useEffect(() => () => { window.documentPictureInPicture?.window?.close(); }, []);
 
+  return { isPopped: !!pipWindow, togglePip, closePip, pipWindow };
+};
+
+interface GlobalSessionTimerProps {
+  api: SessionTimerApi;
+  pip: PipController;
+  hideDock?: boolean;
+}
+
+export const GlobalSessionTimer: React.FC<GlobalSessionTimerProps> = ({ api, pip, hideDock }) => {
   if (!api.state.rundownId) return null;
 
   return (
     <>
-      <div className="fixed bottom-16 right-6 z-[70]">
-        <TimerDisplay
-          api={api}
-          variant="dock"
-          onPopOut={openPip}
-          isPopped={!!pipWindow}
-          onClose={() => {
-            closePip();
-            api.clear();
-          }}
-        />
-      </div>
-      {pipWindow && createPortal(<TimerDisplay api={api} variant="pip" />, pipWindow.document.body)}
+      {!hideDock && (
+        <div className="fixed bottom-6 right-6 z-[70]">
+          <TimerDisplay
+            api={api}
+            variant="dock"
+            onPopOut={pip.togglePip}
+            isPopped={pip.isPopped}
+            onClose={() => {
+              pip.closePip();
+              api.clear();
+            }}
+          />
+        </div>
+      )}
+      {pip.pipWindow && createPortal(<TimerDisplay api={api} variant="pip" />, pip.pipWindow.document.body)}
     </>
   );
 };
