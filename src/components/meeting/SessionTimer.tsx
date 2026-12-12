@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Play, Pause, RotateCcw, PictureInPicture2, X, Plus, Minus, Timer } from 'lucide-react';
+import { Play, Pause, RotateCcw, PictureInPicture2, X, Plus, Minus, Timer, Volume2, VolumeX } from 'lucide-react';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Typings Document Picture-in-Picture API (Chrome/Edge 116+)
@@ -29,6 +29,8 @@ export interface SessionTimerState {
 
 export interface SessionTimerApi {
   state: SessionTimerState;
+  muted: boolean;
+  toggleMute: () => void;
   start: (opts: { rundownId: string; label: string; pic: string; durationMinutes: number }) => void;
   toggle: () => void;
   reset: () => void;
@@ -38,22 +40,52 @@ export interface SessionTimerApi {
 
 const INITIAL: SessionTimerState = { rundownId: null, label: '', pic: '', totalSec: 0, remainingMs: 0, running: false };
 
-const playBeep = () => {
+export type TimerSoundKind = 'start' | 'halfway' | 'warning' | 'end';
+
+const SOUND_PATTERNS: Record<TimerSoundKind, { freq: number; offset: number; dur: number; type?: OscillatorType; gain?: number }[]> = {
+  // Nada naik cerah saat sesi dimulai
+  start: [
+    { freq: 523.25, offset: 0, dur: 0.16, type: 'triangle', gain: 0.22 },
+    { freq: 659.25, offset: 0.12, dur: 0.18, type: 'triangle', gain: 0.24 },
+    { freq: 783.99, offset: 0.25, dur: 0.35, type: 'sine', gain: 0.26 }
+  ],
+  // Lonceng lembut 2 nada saat waktu mencapai setengah
+  halfway: [
+    { freq: 659.25, offset: 0, dur: 0.22, type: 'sine', gain: 0.22 },
+    { freq: 587.33, offset: 0.2, dur: 0.38, type: 'sine', gain: 0.22 }
+  ],
+  // Alert tegas 2 ketuk saat sisa < 1 menit
+  warning: [
+    { freq: 880, offset: 0, dur: 0.16, type: 'triangle', gain: 0.28 },
+    { freq: 880, offset: 0.22, dur: 0.24, type: 'triangle', gain: 0.3 }
+  ],
+  // Alarm 3 nada saat waktu habis (00:00)
+  end: [
+    { freq: 987.77, offset: 0, dur: 0.2, type: 'triangle', gain: 0.3 },
+    { freq: 987.77, offset: 0.26, dur: 0.2, type: 'triangle', gain: 0.3 },
+    { freq: 1318.51, offset: 0.52, dur: 0.45, type: 'triangle', gain: 0.34 }
+  ]
+};
+
+export const playTimerSound = (kind: TimerSoundKind) => {
   try {
     const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!Ctx) return;
     const ctx = new Ctx();
-    [0, 0.35, 0.7].forEach(offset => {
+    const notes = SOUND_PATTERNS[kind];
+    notes.forEach(({ freq, offset, dur, type = 'sine', gain = 0.25 }) => {
       const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = 880;
-      gain.gain.setValueAtTime(0.25, ctx.currentTime + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.3);
-      osc.connect(gain).connect(ctx.destination);
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.001, ctx.currentTime + offset);
+      g.gain.linearRampToValueAtTime(gain, ctx.currentTime + offset + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + dur);
+      osc.connect(g).connect(ctx.destination);
       osc.start(ctx.currentTime + offset);
-      osc.stop(ctx.currentTime + offset + 0.3);
+      osc.stop(ctx.currentTime + offset + dur + 0.02);
     });
-    setTimeout(() => ctx.close().catch(() => {}), 1500);
+    setTimeout(() => ctx.close().catch(() => {}), 1800);
   } catch {
     // ignore
   }
@@ -61,28 +93,54 @@ const playBeep = () => {
 
 export const useSessionTimer = (): SessionTimerApi => {
   const [state, setState] = useState<SessionTimerState>(INITIAL);
+  const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   const endAtRef = useRef<number | null>(null);
-  const beepedRef = useRef(false);
+  const cuesRef = useRef({ halfway: false, warning: false, end: false });
+
+  const toggleMute = useCallback(() => {
+    setMuted(prev => {
+      const next = !prev;
+      mutedRef.current = next;
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!state.running) return;
+    const totalMs = state.totalSec * 1000;
     const id = window.setInterval(() => {
       if (endAtRef.current === null) return;
       const remaining = endAtRef.current - Date.now();
-      if (remaining <= 0 && !beepedRef.current) {
-        beepedRef.current = true;
-        playBeep();
+
+      if (!mutedRef.current) {
+        // Setengah waktu (untuk sesi > 1 menit)
+        if (totalMs > 60_000 && remaining <= totalMs / 2 && remaining > 60_000 && !cuesRef.current.halfway) {
+          cuesRef.current.halfway = true;
+          playTimerSound('halfway');
+        }
+        // Sisa < 1 menit (untuk sesi > 90 detik agar tidak bentrok dengan suara mulai)
+        if (totalMs > 90_000 && remaining <= 60_000 && remaining > 0 && !cuesRef.current.warning) {
+          cuesRef.current.warning = true;
+          playTimerSound('warning');
+        }
+        // Waktu habis (00:00)
+        if (remaining <= 0 && !cuesRef.current.end) {
+          cuesRef.current.end = true;
+          playTimerSound('end');
+        }
       }
       // Lanjut menghitung negatif (overtime) agar MC tahu kelebihan waktu
       setState(prev => ({ ...prev, remainingMs: remaining }));
     }, 250);
     return () => window.clearInterval(id);
-  }, [state.running]);
+  }, [state.running, state.totalSec]);
 
   const start: SessionTimerApi['start'] = useCallback(({ rundownId, label, pic, durationMinutes }) => {
     const totalSec = Math.max(0, Math.round(durationMinutes * 60));
     endAtRef.current = Date.now() + totalSec * 1000;
-    beepedRef.current = false;
+    cuesRef.current = { halfway: false, warning: false, end: false };
+    if (!mutedRef.current) playTimerSound('start');
     setState({ rundownId, label, pic, totalSec, remainingMs: totalSec * 1000, running: true });
   }, []);
 
@@ -101,7 +159,7 @@ export const useSessionTimer = (): SessionTimerApi => {
   const reset = useCallback(() => {
     setState(prev => {
       endAtRef.current = prev.running ? Date.now() + prev.totalSec * 1000 : null;
-      beepedRef.current = false;
+      cuesRef.current = { halfway: false, warning: false, end: false };
       return { ...prev, remainingMs: prev.totalSec * 1000 };
     });
   }, []);
@@ -111,18 +169,21 @@ export const useSessionTimer = (): SessionTimerApi => {
       if (!prev.rundownId) return prev;
       if (endAtRef.current !== null) endAtRef.current += deltaSec * 1000;
       const remainingMs = prev.remainingMs + deltaSec * 1000;
-      if (remainingMs > 0) beepedRef.current = false;
-      return { ...prev, remainingMs, totalSec: Math.max(0, prev.totalSec + deltaSec) };
+      const newTotalSec = Math.max(0, prev.totalSec + deltaSec);
+      if (remainingMs > 0) cuesRef.current.end = false;
+      if (remainingMs > 60_000) cuesRef.current.warning = false;
+      if (remainingMs > (newTotalSec * 1000) / 2) cuesRef.current.halfway = false;
+      return { ...prev, remainingMs, totalSec: newTotalSec };
     });
   }, []);
 
   const clear = useCallback(() => {
     endAtRef.current = null;
-    beepedRef.current = false;
+    cuesRef.current = { halfway: false, warning: false, end: false };
     setState(INITIAL);
   }, []);
 
-  return { state, start, toggle, reset, adjust, clear };
+  return { state, muted, toggleMute, start, toggle, reset, adjust, clear };
 };
 
 export const formatClock = (ms: number) => {
@@ -197,11 +258,21 @@ const TimerDisplay: React.FC<TimerDisplayProps> = ({ api, variant, onPopOut, isP
           <p className="text-xs font-extrabold truncate">{state.label}</p>
           <p className="text-[10px] opacity-75 truncate">PIC: {state.pic || '-'}</p>
         </div>
-        {onClose && (
-          <button type="button" onClick={onClose} className={`${btn} ${btnTone} shrink-0`} title="Tutup timer">
-            <X className="h-3.5 w-3.5" />
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={api.toggleMute}
+            className={`${btn} ${btnTone}`}
+            title={api.muted ? 'Nyalakan suara alert' : 'Bisukan suara alert'}
+          >
+            {api.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
-        )}
+          {onClose && (
+            <button type="button" onClick={onClose} className={`${btn} ${btnTone}`} title="Tutup timer">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono font-black text-4xl tabular-nums tracking-tight">{formatClock(state.remainingMs)}</span>

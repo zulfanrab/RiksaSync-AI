@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play, Pause, RotateCcw, Plus, Minus, PictureInPicture2, ChevronLeft, ChevronRight,
-  Clock, User, ExternalLink, StickyNote, Radio, CheckCircle2, Link2, Save, Loader2
+  Clock, User, ExternalLink, StickyNote, Radio, CheckCircle2, Link2, Save, Loader2, Volume2, VolumeX
 } from 'lucide-react';
 import type { MeetingRundown } from '../../types/meeting';
 import { toEmbedUrl } from '../../lib/drivePreview';
@@ -197,6 +197,14 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
                   {isOver ? 'Waktu Habis (Overtime)' : isTimerForCurrent ? (timer.state.running ? 'Timer Berjalan' : 'Timer Dijeda') : 'Siap Dimulai'}
                 </span>
                 <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={timer.toggleMute}
+                    className={`p-1 rounded-lg border border-white/15 hover:bg-white/10 cursor-pointer ${timer.muted ? 'text-rose-300' : 'text-emerald-300'}`}
+                    title={timer.muted ? 'Nyalakan suara alert' : 'Bisukan suara alert'}
+                  >
+                    {timer.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                  </button>
                   <button
                     type="button"
                     onClick={() => isTimerForCurrent ? timer.adjust(-60) : onSelectSession(current, true)}
