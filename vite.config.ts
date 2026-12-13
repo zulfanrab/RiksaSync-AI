@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => {
     process.env.CONVERTAPI_SECRET ||
     env.VITE_CONVERTAPI_SECRET ||
     env.CONVERTAPI_SECRET ||
-    'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb';
+    '';
 
   return {
     plugins: [react(), tailwindcss()],

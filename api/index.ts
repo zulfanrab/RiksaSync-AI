@@ -10,6 +10,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import webpush from 'web-push';
 import { google } from 'googleapis';
 import { Readable } from 'stream';
+import { convertDocxBufferToPdf } from './_lib/pdfConverter';
 
 // ── Google Drive API Setup ─────────────────────────────────────────────────
 const GOOGLE_CLIENT_EMAIL = process.env.GOOGLE_CLIENT_EMAIL || '';
@@ -848,7 +849,7 @@ app.post('/api/ai-plotter', async (req, res) => {
   }
 });
 
-// DOCX to PDF Conversion Proxy endpoint (ConvertAPI)
+// DOCX to PDF Conversion Proxy endpoint (Multi-provider: Gotenberg / iLoveAPI / CloudConvert / GAS / ConvertAPI)
 app.post('/api/convert-pdf', async (req, res) => {
   try {
     const { docxBase64, fileName } = req.body;
@@ -856,56 +857,21 @@ app.post('/api/convert-pdf', async (req, res) => {
       return res.status(400).json({ error: 'Missing docxBase64 payload' });
     }
 
-    const secret = (
-      process.env.CONVERTAPI_SECRET ||
-      process.env.VITE_CONVERTAPI_SECRET ||
-      'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb'
-    ).trim();
-
     const docxBuffer = Buffer.from(docxBase64, 'base64');
-    const formData = new FormData();
-    const blob = new Blob([docxBuffer]);
-    formData.append('File', blob, fileName || 'document.docx');
-    formData.append('StoreFile', 'false');
+    const { pdfBuffer, provider } = await convertDocxBufferToPdf(
+      docxBuffer,
+      fileName || 'document.docx'
+    );
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
-    let convertRes: Response;
-    try {
-      convertRes = await fetch(`https://v2.convertapi.com/convert/docx/to/pdf?Secret=${encodeURIComponent(secret)}`, {
-        method: 'POST',
-        body: formData,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!convertRes.ok) {
-      const errText = await convertRes.text();
-      return res.status(convertRes.status).json({ error: `ConvertAPI error: ${errText}` });
-    }
-
-    const result: any = await convertRes.json();
-    if (result.Files && result.Files.length > 0) {
-      const fileItem = result.Files[0];
-      if (fileItem.FileData) {
-        return res.json({ pdfBase64: fileItem.FileData });
-      } else if (fileItem.Url) {
-        const fileRes = await fetch(fileItem.Url);
-        if (!fileRes.ok) {
-          return res.status(502).json({ error: `Gagal mengunduh PDF hasil konversi (HTTP ${fileRes.status}).` });
-        }
-        const arrayBuf = await fileRes.arrayBuffer();
-        const base64 = Buffer.from(arrayBuf).toString('base64');
-        return res.json({ pdfBase64: base64 });
-      }
-    }
-
-    res.status(500).json({ error: 'ConvertAPI returned invalid response' });
+    return res.json({
+      pdfBase64: pdfBuffer.toString('base64'),
+      provider,
+    });
   } catch (err: any) {
     console.error('[API convert-pdf error]:', err);
-    res.status(500).json({ error: err.message || 'Internal conversion error' });
+    const message = err?.message || 'Internal conversion error';
+    const status = message.includes('belum dikonfigurasi') ? 503 : 502;
+    res.status(status).json({ error: message });
   }
 });
 

@@ -945,9 +945,39 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function base64ToPdfBlob(base64: string): Blob {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: 'application/pdf' });
+}
+
+async function assertValidPdfBlob(blob: Blob, source: string): Promise<Blob> {
+  if (!blob || blob.size < 100) {
+    throw new Error(`${source} mengembalikan file PDF kosong/terlalu kecil.`);
+  }
+  const magic = await blob.slice(0, 5).text();
+  if (magic !== '%PDF-') {
+    throw new Error(`${source} tidak mengembalikan file PDF yang valid.`);
+  }
+  return blob;
+}
+
+function normalizeGotenbergEndpoint(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed.includes('/forms/libreoffice/convert') || trimmed.endsWith('/convert')) {
+    return trimmed;
+  }
+  return `${trimmed}/forms/libreoffice/convert`;
+}
+
 /**
  * Konversi DOCX Blob ke PDF menggunakan backend proxy /api/convert-pdf
- * (Secret ConvertAPI disimpan secara aman di sisi server, tidak pernah diekspos ke client bundle).
+ * (Mendukung Gotenberg, iLoveAPI, CloudConvert, Google Apps Script, atau ConvertAPI secara aman di sisi server).
  */
 async function convertDocxToPdfViaBackendProxy(
   docxBlob: Blob,
@@ -975,44 +1005,75 @@ async function convertDocxToPdfViaBackendProxy(
 
   const result = await response.json();
   if (result.pdfBase64) {
-    const binaryString = atob(result.pdfBase64);
-    const len = binaryString.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
-    }
-    return new Blob([bytes], { type: 'application/pdf' });
+    return assertValidPdfBlob(base64ToPdfBlob(result.pdfBase64), 'Backend proxy');
   }
 
   throw new Error('Backend proxy tidak mengembalikan data PDF yang valid.');
 }
 
 /**
- * Konversi DOCX Blob ke PDF menggunakan Custom / Self-hosted LibreOffice API (seperti Gotenberg):
- * Endpoint: VITE_DOCX_TO_PDF_API_URL (e.g. https://your-gotenberg.com/forms/libreoffice/convert)
+ * Konversi DOCX Blob ke PDF menggunakan Custom / Self-hosted LibreOffice API (Gotenberg / Hugging Face Spaces):
+ * Endpoint: VITE_DOCX_TO_PDF_API_URL (e.g. https://username-space.hf.space/forms/libreoffice/convert)
  */
 async function convertDocxToPdfViaCustomService(
   docxBlob: Blob,
   fileName: string,
   apiUrl: string
 ): Promise<Blob> {
+  const endpoint = normalizeGotenbergEndpoint(apiUrl);
   const formData = new FormData();
   formData.append('files', docxBlob, fileName);
 
-  const response = await fetch(apiUrl, {
-    method: 'POST',
-    body: formData,
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 
   if (!response.ok) {
     throw new Error(`API Konversi Error (${response.status}): ${await response.text()}`);
   }
 
-  return await response.blob();
+  return assertValidPdfBlob(await response.blob(), 'Gotenberg API');
 }
 
 /**
- * Konversi DOCX Blob ke PDF menggunakan ConvertAPI REST API langsung:
+ * Konversi DOCX Blob ke PDF via Google Apps Script Web App (Drive API -> PDF).
+ */
+async function convertDocxToPdfViaGas(
+  docxBlob: Blob,
+  fileName: string,
+  gasUrl: string
+): Promise<Blob> {
+  const docxBase64 = await blobToBase64(docxBlob);
+  const response = await fetch(gasUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ docxBase64, fileName }),
+    redirect: 'follow',
+  });
+
+  if (!response.ok) {
+    throw new Error(`GAS Konversi Error (${response.status}): ${await response.text()}`);
+  }
+
+  const result = await response.json();
+  if (result?.ok && result?.pdfBase64) {
+    return assertValidPdfBlob(base64ToPdfBlob(result.pdfBase64), 'Google Apps Script');
+  }
+
+  throw new Error(`GAS Konversi gagal: ${result?.error || 'pdfBase64 tidak ditemukan'}`);
+}
+
+/**
+ * Konversi DOCX Blob ke PDF menggunakan ConvertAPI REST API langsung (hanya jika secret valid tersedia):
  * Endpoint: https://v2.convertapi.com/convert/docx/to/pdf
  */
 async function convertDocxToPdfViaConvertApi(
@@ -1044,20 +1105,14 @@ async function convertDocxToPdfViaConvertApi(
   if (result.Files && result.Files.length > 0) {
     const fileItem = result.Files[0];
     if (fileItem.FileData) {
-      const binaryString = atob(fileItem.FileData);
-      const len = binaryString.length;
-      const bytes = new Uint8Array(len);
-      for (let i = 0; i < len; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
-      }
-      return new Blob([bytes], { type: 'application/pdf' });
+      return assertValidPdfBlob(base64ToPdfBlob(fileItem.FileData), 'ConvertAPI');
     }
     if (fileItem.Url) {
       const fileRes = await fetch(fileItem.Url);
       if (!fileRes.ok) {
         throw new Error(`Gagal mengunduh file PDF dari ConvertAPI (HTTP ${fileRes.status}).`);
       }
-      return await fileRes.blob();
+      return assertValidPdfBlob(await fileRes.blob(), 'ConvertAPI');
     }
   }
 
@@ -1066,7 +1121,11 @@ async function convertDocxToPdfViaConvertApi(
 
 /**
  * Fungsi Utama: Generate Surat Tugas & SPPD sebagai PDF 1:1 identik dengan Word.
- * Mencoba direct ConvertAPI terlebih dahulu, fallback ke backend proxy /api/convert-pdf atau custom API.
+ * Urutan prioritas:
+ * 1. Direct Gotenberg / LibreOffice API (VITE_DOCX_TO_PDF_API_URL) - gratis unlimited & timeout ramah cold-start
+ * 2. Backend Proxy /api/convert-pdf (Gotenberg / iLoveAPI / CloudConvert / GAS / ConvertAPI)
+ * 3. Direct Google Apps Script PDF Converter (VITE_GAS_PDF_CONVERTER_URL)
+ * 4. Direct ConvertAPI (hanya jika VITE_CONVERTAPI_SECRET diset secara eksplisit)
  */
 export async function generateSuratTugasPdf(
   schedule: Schedule,
@@ -1075,27 +1134,28 @@ export async function generateSuratTugasPdf(
 ): Promise<void> {
   // 1. Render .docx di memory terlebih dahulu
   const { blob: docxBlob, nomorUrut, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
+  const customApiUrl = (import.meta.env.VITE_DOCX_TO_PDF_API_URL as string | undefined)?.trim();
+  const gasPdfUrl = (import.meta.env.VITE_GAS_PDF_CONVERTER_URL as string | undefined)?.trim();
   const convertApiSecret = (
     (import.meta.env.VITE_CONVERTAPI_SECRET as string | undefined) ||
     (import.meta.env.CONVERTAPI_SECRET as string | undefined) ||
-    'qEjYBMPnr5Heup6mpL6Q4wjLa43J6BZb'
+    ''
   ).trim();
-  const customApiUrl = (import.meta.env.VITE_DOCX_TO_PDF_API_URL as string | undefined)?.trim();
 
   let pdfBlob: Blob | null = null;
   let lastError: Error | null = null;
 
-  // Jalur 1: Direct fetch ke ConvertAPI dari browser
-  if (convertApiSecret) {
+  // Jalur 1: Direct Custom / Gotenberg API (paling akurat 1:1 dengan Word, bypass timeout 10s Vercel)
+  if (customApiUrl) {
     try {
-      pdfBlob = await convertDocxToPdfViaConvertApi(docxBlob, `${fileNameBase}.docx`, convertApiSecret);
-    } catch (directErr) {
-      console.warn('[PDF Generator] Direct ConvertAPI failed, fallback ke backend proxy:', directErr);
-      lastError = directErr as Error;
+      pdfBlob = await convertDocxToPdfViaCustomService(docxBlob, `${fileNameBase}.docx`, customApiUrl);
+    } catch (customErr) {
+      console.warn('[PDF Generator] Direct Gotenberg/Custom API failed, fallback ke backend proxy:', customErr);
+      lastError = customErr as Error;
     }
   }
 
-  // Jalur 2: Fallback ke backend proxy /api/convert-pdf
+  // Jalur 2: Backend proxy /api/convert-pdf (Gotenberg -> iLoveAPI -> CloudConvert -> GAS -> ConvertAPI)
   if (!pdfBlob) {
     try {
       pdfBlob = await convertDocxToPdfViaBackendProxy(docxBlob, `${fileNameBase}.docx`);
@@ -1105,13 +1165,23 @@ export async function generateSuratTugasPdf(
     }
   }
 
-  // Jalur 3: Fallback ke Custom / Gotenberg API jika dikonfigurasi
-  if (!pdfBlob && customApiUrl) {
+  // Jalur 3: Direct Google Apps Script PDF Converter jika dikonfigurasi di client
+  if (!pdfBlob && gasPdfUrl) {
     try {
-      pdfBlob = await convertDocxToPdfViaCustomService(docxBlob, `${fileNameBase}.docx`, customApiUrl);
-    } catch (customErr) {
-      console.warn('[PDF Generator] Custom conversion API failed:', customErr);
-      lastError = customErr as Error;
+      pdfBlob = await convertDocxToPdfViaGas(docxBlob, `${fileNameBase}.docx`, gasPdfUrl);
+    } catch (gasErr) {
+      console.warn('[PDF Generator] Direct GAS conversion failed:', gasErr);
+      lastError = gasErr as Error;
+    }
+  }
+
+  // Jalur 4: Direct ConvertAPI hanya jika secret diisi secara eksplisit
+  if (!pdfBlob && convertApiSecret) {
+    try {
+      pdfBlob = await convertDocxToPdfViaConvertApi(docxBlob, `${fileNameBase}.docx`, convertApiSecret);
+    } catch (directErr) {
+      console.warn('[PDF Generator] Direct ConvertAPI failed:', directErr);
+      lastError = directErr as Error;
     }
   }
 
