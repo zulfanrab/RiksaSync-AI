@@ -975,6 +975,17 @@ function normalizeGotenbergEndpoint(rawUrl: string): string {
   return `${trimmed}/forms/libreoffice/convert`;
 }
 
+async function readResponseErrorMessage(response: Response): Promise<string> {
+  const rawText = await response.text().catch(() => '');
+  if (!rawText) return response.statusText || `HTTP ${response.status}`;
+  try {
+    const errJson = JSON.parse(rawText);
+    return errJson.error || errJson.Message || errJson.InvalidParameters || JSON.stringify(errJson);
+  } catch {
+    return rawText.slice(0, 400);
+  }
+}
+
 /**
  * Konversi DOCX Blob ke PDF menggunakan backend proxy /api/convert-pdf
  * (Mendukung Gotenberg, iLoveAPI, CloudConvert, Google Apps Script, atau ConvertAPI secara aman di sisi server).
@@ -993,13 +1004,7 @@ async function convertDocxToPdfViaBackendProxy(
   });
 
   if (!response.ok) {
-    let errDetail = '';
-    try {
-      const errJson = await response.json();
-      errDetail = errJson.error || JSON.stringify(errJson);
-    } catch {
-      errDetail = await response.text();
-    }
+    const errDetail = await readResponseErrorMessage(response);
     throw new Error(`Proxy Conversion Error (${response.status}): ${errDetail}`);
   }
 
@@ -1091,13 +1096,7 @@ async function convertDocxToPdfViaConvertApi(
   });
 
   if (!response.ok) {
-    let errDetail = response.statusText;
-    try {
-      const errJson = await response.json();
-      errDetail = errJson.Message || errJson.InvalidParameters || JSON.stringify(errJson);
-    } catch {
-      errDetail = await response.text();
-    }
+    const errDetail = await readResponseErrorMessage(response);
     throw new Error(`ConvertAPI Error (${response.status}): ${errDetail}`);
   }
 
