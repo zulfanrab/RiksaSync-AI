@@ -3,7 +3,7 @@
  */
 export interface MaterialEmbed {
   embedUrl: string | null;
-  kind: 'slides' | 'drive' | 'docs' | 'sheets' | 'pdf' | 'canva' | 'other';
+  kind: 'slides' | 'drive' | 'docs' | 'sheets' | 'pdf' | 'canva' | 'youtube' | 'other';
 }
 
 export const toEmbedUrl = (rawUrl: string | null | undefined): MaterialEmbed => {
@@ -17,7 +17,26 @@ export const toEmbedUrl = (rawUrl: string | null | undefined): MaterialEmbed => 
     return { embedUrl: null, kind: 'other' };
   }
 
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { embedUrl: null, kind: 'other' };
+  }
+
   const host = parsed.hostname.replace(/^www\./, '');
+
+  if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') {
+    let videoId: string | null = null;
+    if (host === 'youtu.be') {
+      videoId = parsed.pathname.split('/').filter(Boolean)[0] || null;
+    } else if (parsed.pathname.startsWith('/shorts/') || parsed.pathname.startsWith('/embed/')) {
+      videoId = parsed.pathname.split('/')[2] || null;
+    } else {
+      videoId = parsed.searchParams.get('v');
+    }
+    if (videoId) {
+      return { embedUrl: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}`, kind: 'youtube' };
+    }
+    return { embedUrl: null, kind: 'youtube' };
+  }
 
   if (host === 'docs.google.com') {
     // /presentation/d/<id>/..., /document/d/<id>/..., /spreadsheets/d/<id>/...

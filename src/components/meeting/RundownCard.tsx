@@ -1,86 +1,106 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, User, Play, Link2, ExternalLink, ChevronDown, ChevronUp, Save, Trash2, CheckCircle2, Loader2, StickyNote, Radio } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Clock, User, Play, Trash2, StickyNote, Radio, ArrowUp, ArrowDown } from 'lucide-react';
 import type { MeetingRundown } from '../../types/meeting';
-import { toEmbedUrl } from '../../lib/drivePreview';
+import MaterialLinksManager from './MaterialLinksManager';
 
 interface RundownCardProps {
   rundown: MeetingRundown;
   number: number;
+  isFirst: boolean;
+  isLast: boolean;
   editMode: boolean;
   isTimerActive: boolean;
   onStartTimer: (r: MeetingRundown) => void;
   onUpdate: (id: string, patch: Partial<MeetingRundown>) => Promise<void>;
   onDelete: (r: MeetingRundown) => void;
+  onMove: (id: string, direction: 'up' | 'down') => Promise<void>;
 }
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 const isBreak = (title: string) => /ishoma|break|istirahat/i.test(title);
 
-const RundownCard: React.FC<RundownCardProps> = ({ rundown, number, editMode, isTimerActive, onStartTimer, onUpdate, onDelete }) => {
+const RundownCard: React.FC<RundownCardProps> = ({
+  rundown,
+  number,
+  isFirst,
+  isLast,
+  editMode,
+  isTimerActive,
+  onStartTimer,
+  onUpdate,
+  onDelete,
+  onMove,
+}) => {
   const [notes, setNotes] = useState(rundown.session_notes || '');
   const [notesState, setNotesState] = useState<SaveState>('idle');
-  const [materialInput, setMaterialInput] = useState(rundown.material_url || '');
-  const [materialState, setMaterialState] = useState<SaveState>('idle');
-  const [previewOpen, setPreviewOpen] = useState(false);
   const [draft, setDraft] = useState({
     time_range: rundown.time_range || '',
     agenda_title: rundown.agenda_title,
     pic: rundown.pic || '',
     duration_minutes: String(rundown.duration_minutes),
-    section_name: rundown.section_name
+    section_name: rundown.section_name,
   });
+
   const notesTimer = useRef<number | null>(null);
+  const notesRef = useRef(notes);
   const lastSavedNotes = useRef(rundown.session_notes || '');
+  notesRef.current = notes;
+
+  const flushNotes = useCallback(async () => {
+    if (notesTimer.current) {
+      window.clearTimeout(notesTimer.current);
+      notesTimer.current = null;
+    }
+    const currentText = notesRef.current;
+    if (currentText === lastSavedNotes.current) return;
+    setNotesState('saving');
+    try {
+      await onUpdate(rundown.id, { session_notes: currentText });
+      lastSavedNotes.current = currentText;
+      setNotesState('saved');
+    } catch {
+      setNotesState('error');
+    }
+  }, [rundown.id, onUpdate]);
 
   // Sinkron saat data berganti (misal pindah bulan)
   useEffect(() => {
     setNotes(rundown.session_notes || '');
+    notesRef.current = rundown.session_notes || '';
     lastSavedNotes.current = rundown.session_notes || '';
-    setMaterialInput(rundown.material_url || '');
+    setNotesState('idle');
     setDraft({
       time_range: rundown.time_range || '',
       agenda_title: rundown.agenda_title,
       pic: rundown.pic || '',
       duration_minutes: String(rundown.duration_minutes),
-      section_name: rundown.section_name
+      section_name: rundown.section_name,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rundown.id]);
 
-  // Auto-save catatan sesi (debounce 1 detik)
+  // Auto-save catatan sesi (debounce 1 detik) + flush saat unmount agar tidak hilang
   useEffect(() => {
     if (notes === lastSavedNotes.current) return;
     if (notesTimer.current) window.clearTimeout(notesTimer.current);
     setNotesState('saving');
-    notesTimer.current = window.setTimeout(async () => {
-      try {
-        await onUpdate(rundown.id, { session_notes: notes });
-        lastSavedNotes.current = notes;
-        setNotesState('saved');
-      } catch {
-        setNotesState('error');
-      }
+    notesTimer.current = window.setTimeout(() => {
+      flushNotes().catch(() => {});
     }, 1000);
     return () => {
       if (notesTimer.current) window.clearTimeout(notesTimer.current);
     };
-  }, [notes, rundown.id, onUpdate]);
+  }, [notes, flushNotes]);
 
-  const embed = useMemo(() => toEmbedUrl(rundown.material_url), [rundown.material_url]);
-
-  const saveMaterial = async () => {
-    const value = materialInput.trim() || null;
-    if (value === (rundown.material_url || null)) return;
-    setMaterialState('saving');
-    try {
-      await onUpdate(rundown.id, { material_url: value });
-      setMaterialState('saved');
-      if (value && toEmbedUrl(value).embedUrl) setPreviewOpen(true);
-    } catch {
-      setMaterialState('error');
-    }
-  };
+  useEffect(() => {
+    return () => {
+      if (notesRef.current !== lastSavedNotes.current) {
+        onUpdate(rundown.id, { session_notes: notesRef.current }).catch(() => {});
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rundown.id]);
 
   const saveDraft = async () => {
     const duration = Math.max(0, parseInt(draft.duration_minutes, 10) || 0);
@@ -90,7 +110,7 @@ const RundownCard: React.FC<RundownCardProps> = ({ rundown, number, editMode, is
       agenda_title: draft.agenda_title.trim(),
       pic: draft.pic.trim() || null,
       duration_minutes: duration,
-      section_name: draft.section_name.trim() || 'Umum'
+      section_name: draft.section_name.trim() || 'Umum',
     });
   };
 
@@ -117,16 +137,63 @@ const RundownCard: React.FC<RundownCardProps> = ({ rundown, number, editMode, is
 
         {editMode ? (
           <div className="flex-1 grid grid-cols-12 gap-2">
-            <input className={`${inputCls} col-span-2`} value={draft.time_range} placeholder="10.00–10.10"
-              onChange={e => setDraft(d => ({ ...d, time_range: e.target.value }))} onBlur={saveDraft} />
-            <input className={`${inputCls} col-span-5`} value={draft.agenda_title} placeholder="Judul agenda"
-              onChange={e => setDraft(d => ({ ...d, agenda_title: e.target.value }))} onBlur={saveDraft} />
-            <input className={`${inputCls} col-span-3`} value={draft.pic} placeholder="PIC"
-              onChange={e => setDraft(d => ({ ...d, pic: e.target.value }))} onBlur={saveDraft} />
-            <input className={`${inputCls} col-span-2`} type="number" min={0} value={draft.duration_minutes} placeholder="Menit"
-              onChange={e => setDraft(d => ({ ...d, duration_minutes: e.target.value }))} onBlur={saveDraft} />
-            <input className={`${inputCls} col-span-10`} value={draft.section_name} placeholder="Nama sesi (mis. SESI 1 · Pemaparan Divisi)"
-              onChange={e => setDraft(d => ({ ...d, section_name: e.target.value }))} onBlur={saveDraft} />
+            <input
+              className={`${inputCls} col-span-2`}
+              value={draft.time_range}
+              placeholder="10.00–10.10"
+              onChange={e => setDraft(d => ({ ...d, time_range: e.target.value }))}
+              onBlur={saveDraft}
+            />
+            <input
+              className={`${inputCls} col-span-5`}
+              value={draft.agenda_title}
+              placeholder="Judul agenda"
+              onChange={e => setDraft(d => ({ ...d, agenda_title: e.target.value }))}
+              onBlur={saveDraft}
+            />
+            <input
+              className={`${inputCls} col-span-3`}
+              value={draft.pic}
+              placeholder="PIC"
+              onChange={e => setDraft(d => ({ ...d, pic: e.target.value }))}
+              onBlur={saveDraft}
+            />
+            <input
+              className={`${inputCls} col-span-2`}
+              type="number"
+              min={0}
+              value={draft.duration_minutes}
+              placeholder="Menit"
+              onChange={e => setDraft(d => ({ ...d, duration_minutes: e.target.value }))}
+              onBlur={saveDraft}
+            />
+            <input
+              className={`${inputCls} col-span-8`}
+              value={draft.section_name}
+              placeholder="Nama sesi (mis. SESI 1 · Pemaparan Divisi)"
+              onChange={e => setDraft(d => ({ ...d, section_name: e.target.value }))}
+              onBlur={saveDraft}
+            />
+            <div className="col-span-2 flex items-center gap-1">
+              <button
+                type="button"
+                disabled={isFirst}
+                onClick={() => onMove(rundown.id, 'up').catch(() => {})}
+                title="Naikkan urutan"
+                className="flex-1 h-full flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={isLast}
+                onClick={() => onMove(rundown.id, 'down').catch(() => {})}
+                title="Turunkan urutan"
+                className="flex-1 h-full flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => onDelete(rundown)}
@@ -174,76 +241,15 @@ const RundownCard: React.FC<RundownCardProps> = ({ rundown, number, editMode, is
         )}
       </div>
 
-      {/* Body: Materi & Catatan */}
+      {/* Body: Multi-Link Materi & Catatan */}
       {!editMode && (
         <div className="px-4 pb-4 space-y-3">
-          {/* Link Materi */}
-          <div className="space-y-1.5">
-            <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-              <Link2 className="h-3 w-3" /> Link Materi (Google Drive / Slides / PDF)
-            </label>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="url"
-                value={materialInput}
-                onChange={e => { setMaterialInput(e.target.value); setMaterialState('idle'); }}
-                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); saveMaterial(); } }}
-                onBlur={saveMaterial}
-                placeholder="Tempel link Google Slides / Drive / PDF..."
-                className={inputCls}
-              />
-              <button
-                type="button"
-                onClick={saveMaterial}
-                className="shrink-0 flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                {materialState === 'saving' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : materialState === 'saved' ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> : <Save className="h-3.5 w-3.5" />}
-                Simpan
-              </button>
-            </div>
-            {materialState === 'error' && <p className="text-[10px] text-rose-600 font-semibold">Gagal menyimpan link materi.</p>}
-
-            {rundown.material_url && (
-              <div className="flex items-center gap-2 flex-wrap">
-                {embed.embedUrl ? (
-                  <button
-                    type="button"
-                    onClick={() => setPreviewOpen(o => !o)}
-                    className="flex items-center gap-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-lg hover:bg-indigo-100 cursor-pointer"
-                  >
-                    {previewOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                    {previewOpen ? 'Sembunyikan Preview' : 'Tampilkan Preview'}
-                  </button>
-                ) : (
-                  <span className="text-[10px] text-slate-400 font-medium">
-                    {embed.kind === 'canva'
-                      ? 'Shortlink Canva dibuka di tab baru.'
-                      : 'Preview tidak tersedia untuk link ini.'}
-                  </span>
-                )}
-                <a
-                  href={rundown.material_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-1 text-[11px] font-bold text-slate-600 border border-slate-200 px-2.5 py-1 rounded-lg hover:bg-slate-50"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" /> Buka di Tab Baru
-                </a>
-              </div>
-            )}
-
-            {previewOpen && embed.embedUrl && (
-              <div className="relative w-full aspect-video rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <iframe
-                  src={embed.embedUrl}
-                  title={`Materi ${rundown.agenda_title}`}
-                  className="absolute inset-0 w-full h-full"
-                  allow="autoplay; fullscreen"
-                  allowFullScreen
-                />
-              </div>
-            )}
-          </div>
+          <MaterialLinksManager
+            materialUrl={rundown.material_url}
+            sessionTitle={rundown.agenda_title}
+            variant="card"
+            onSaveMaterialUrl={serialized => onUpdate(rundown.id, { material_url: serialized })}
+          />
 
           {/* Catatan Sesi */}
           <div className="space-y-1.5">
@@ -261,6 +267,7 @@ const RundownCard: React.FC<RundownCardProps> = ({ rundown, number, editMode, is
               rows={2}
               value={notes}
               onChange={e => setNotes(e.target.value)}
+              onBlur={() => flushNotes().catch(() => {})}
               placeholder="Poin penting, keputusan, atau tindak lanjut dari sesi ini..."
               className={`${inputCls} resize-y`}
             />

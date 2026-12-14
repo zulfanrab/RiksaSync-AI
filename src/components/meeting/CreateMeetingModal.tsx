@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { X, Plus, Copy, Loader2 } from 'lucide-react';
+import { X, Plus, Copy, Loader2, Pencil, Check } from 'lucide-react';
 import type { MonthlyMeeting, NewMeetingInput } from '../../types/meeting';
 
 interface CreateMeetingModalProps {
   meetings: MonthlyMeeting[];
+  editingMeeting?: MonthlyMeeting | null;
   onClose: () => void;
   onCreate: (input: NewMeetingInput, duplicateFromId: string | null) => Promise<void>;
+  onEdit?: (id: string, input: NewMeetingInput) => Promise<void>;
 }
 
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
@@ -26,14 +28,27 @@ const titleFor = (iso: string) => {
   return Number.isNaN(d.getTime()) ? 'Monthly Meeting' : `Monthly Meeting ${BULAN[d.getMonth()]} ${d.getFullYear()}`;
 };
 
-const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({ meetings, onClose, onCreate }) => {
+const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({
+  meetings,
+  editingMeeting = null,
+  onClose,
+  onCreate,
+  onEdit,
+}) => {
+  const isEdit = Boolean(editingMeeting);
   const latest = meetings[0];
-  const initialDate = useMemo(() => nextMonthDate(latest?.meeting_date), [latest?.meeting_date]);
+  const initialDate = useMemo(
+    () => (editingMeeting ? editingMeeting.meeting_date : nextMonthDate(latest?.meeting_date)),
+    [editingMeeting, latest?.meeting_date]
+  );
+
   const [date, setDate] = useState(initialDate);
-  const [title, setTitle] = useState(titleFor(initialDate));
-  const [titleTouched, setTitleTouched] = useState(false);
-  const [location, setLocation] = useState(latest?.location || 'Kantor PT Aksara Riksa Perdana');
-  const [agenda, setAgenda] = useState('');
+  const [title, setTitle] = useState(editingMeeting ? editingMeeting.title : titleFor(initialDate));
+  const [titleTouched, setTitleTouched] = useState(isEdit);
+  const [location, setLocation] = useState(
+    editingMeeting ? (editingMeeting.location || '') : (latest?.location || 'Kantor PT Aksara Riksa Perdana')
+  );
+  const [agenda, setAgenda] = useState(editingMeeting?.summary_agenda || '');
   const [duplicateFrom, setDuplicateFrom] = useState<string>(latest?.id || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,11 +58,18 @@ const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({ meetings, onClo
     if (!title.trim() || !date) return;
     setSaving(true);
     setError(null);
+    const payload: NewMeetingInput = {
+      title: title.trim(),
+      meeting_date: date,
+      location: location.trim() || null,
+      summary_agenda: agenda.trim() || null,
+    };
     try {
-      await onCreate(
-        { title: title.trim(), meeting_date: date, location: location.trim() || null, summary_agenda: agenda.trim() || null },
-        duplicateFrom || null
-      );
+      if (isEdit && editingMeeting && onEdit) {
+        await onEdit(editingMeeting.id, payload);
+      } else {
+        await onCreate(payload, duplicateFrom || null);
+      }
     } catch (err) {
       setError((err as Error).message);
       setSaving(false);
@@ -66,7 +88,8 @@ const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({ meetings, onClo
       >
         <div className="p-5 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between">
           <h3 className="font-extrabold text-slate-800 flex items-center gap-2">
-            <Plus className="h-4 w-4 text-emerald-600" /> Buat Monthly Meeting Baru
+            {isEdit ? <Pencil className="h-4 w-4 text-emerald-600" /> : <Plus className="h-4 w-4 text-emerald-600" />}
+            {isEdit ? 'Edit Detail Monthly Meeting' : 'Buat Monthly Meeting Baru'}
           </h3>
           <button type="button" onClick={onClose} disabled={saving} className="p-1.5 rounded-lg hover:bg-slate-200/60 cursor-pointer">
             <X className="h-4 w-4 text-slate-500" />
@@ -106,25 +129,27 @@ const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({ meetings, onClo
 
           <div className="space-y-1">
             <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Ringkasan Agenda</label>
-            <textarea rows={2} value={agenda} onChange={e => setAgenda(e.target.value)} placeholder="Evaluasi bulanan, ..." className={`${inputCls} resize-y`} />
+            <textarea rows={3} value={agenda} onChange={e => setAgenda(e.target.value)} placeholder="Evaluasi bulanan, ..." className={`${inputCls} resize-y`} />
           </div>
 
-          <div className="space-y-1 bg-emerald-50/50 border border-emerald-100 rounded-xl p-3">
-            <label className="text-[11px] font-extrabold text-emerald-800 uppercase tracking-wider flex items-center gap-1.5">
-              <Copy className="h-3.5 w-3.5" /> Duplikasi Struktur Rundown
-            </label>
-            <select value={duplicateFrom} onChange={e => setDuplicateFrom(e.target.value)} className={inputCls}>
-              <option value="">— Mulai dari kosong —</option>
-              {meetings.map(m => (
-                <option key={m.id} value={m.id}>{m.title}</option>
-              ))}
-            </select>
-            <p className="text-[10px] text-emerald-800/80 font-medium">
-              Menyalin sesi, waktu, agenda, PIC & durasi. Link materi dan catatan sesi tidak ikut disalin.
-            </p>
-          </div>
+          {!isEdit && (
+            <div className="space-y-1 bg-emerald-50/50 border border-emerald-100 rounded-xl p-3">
+              <label className="text-[11px] font-extrabold text-emerald-800 uppercase tracking-wider flex items-center gap-1.5">
+                <Copy className="h-3.5 w-3.5" /> Duplikasi Struktur Rundown
+              </label>
+              <select value={duplicateFrom} onChange={e => setDuplicateFrom(e.target.value)} className={inputCls}>
+                <option value="">— Mulai dari kosong —</option>
+                {meetings.map(m => (
+                  <option key={m.id} value={m.id}>{m.title}</option>
+                ))}
+              </select>
+              <p className="text-[10px] text-emerald-800/80 font-medium">
+                Menyalin sesi, waktu, agenda, PIC &amp; durasi. Link materi dan catatan sesi tidak ikut disalin.
+              </p>
+            </div>
+          )}
 
-          {error && <p className="text-xs text-rose-600 font-semibold">Gagal membuat meeting: {error}</p>}
+          {error && <p className="text-xs text-rose-600 font-semibold">Gagal menyimpan meeting: {error}</p>}
         </div>
 
         <div className="p-4 border-t border-slate-100 flex justify-end gap-2">
@@ -132,8 +157,8 @@ const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({ meetings, onClo
             Batal
           </button>
           <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60 flex items-center gap-1.5 cursor-pointer">
-            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            Buat Meeting
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : isEdit ? <Check className="h-3.5 w-3.5" /> : null}
+            {isEdit ? 'Simpan Perubahan' : 'Buat Meeting'}
           </button>
         </div>
       </form>

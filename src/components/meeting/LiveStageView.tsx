@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play, Pause, RotateCcw, Plus, Minus, PictureInPicture2, ChevronLeft, ChevronRight,
-  Clock, User, ExternalLink, StickyNote, Radio, CheckCircle2, Link2, Save, Loader2, Volume2, VolumeX
+  Clock, User, StickyNote, Radio, CheckCircle2, Volume2, VolumeX, PanelLeftClose, PanelLeftOpen, Link2, FileCheck2
 } from 'lucide-react';
 import type { MeetingRundown } from '../../types/meeting';
-import { toEmbedUrl } from '../../lib/drivePreview';
+import { parseMaterialLinks } from '../../lib/meetingLinks';
 import { formatClock, type PipController, type SessionTimerApi } from './SessionTimer';
+import MaterialLinksManager from './MaterialLinksManager';
 
 interface LiveStageViewProps {
   rundowns: MeetingRundown[];
@@ -14,10 +15,11 @@ interface LiveStageViewProps {
   pip: PipController;
   onSelectSession: (r: MeetingRundown, autoStartTimer?: boolean) => void;
   onUpdateRundown: (id: string, patch: Partial<MeetingRundown>) => Promise<void>;
+  onFinishMeeting?: () => void;
 }
 
 const LiveStageView: React.FC<LiveStageViewProps> = ({
-  rundowns, stageId, timer, pip, onSelectSession, onUpdateRundown
+  rundowns, stageId, timer, pip, onSelectSession, onUpdateRundown, onFinishMeeting
 }) => {
   const currentIdx = useMemo(() => {
     if (rundowns.length === 0) return -1;
@@ -29,18 +31,37 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
   const prevItem = currentIdx > 0 ? rundowns[currentIdx - 1] : null;
   const nextItem = currentIdx >= 0 && currentIdx < rundowns.length - 1 ? rundowns[currentIdx + 1] : null;
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [notes, setNotes] = useState(current?.session_notes || '');
   const [notesState, setNotesState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [materialInput, setMaterialInput] = useState(current?.material_url || '');
-  const [savingMaterial, setSavingMaterial] = useState(false);
+  const notesRef = useRef(notes);
   const lastSavedNotes = useRef(current?.session_notes || '');
   const notesTimer = useRef<number | null>(null);
+  notesRef.current = notes;
+
+  const flushNotesFor = useCallback(async (targetId: string | undefined) => {
+    if (notesTimer.current) {
+      window.clearTimeout(notesTimer.current);
+      notesTimer.current = null;
+    }
+    if (!targetId) return;
+    const latestText = notesRef.current;
+    if (latestText === lastSavedNotes.current) return;
+    setNotesState('saving');
+    try {
+      await onUpdateRundown(targetId, { session_notes: latestText });
+      lastSavedNotes.current = latestText;
+      setNotesState('saved');
+    } catch {
+      setNotesState('error');
+    }
+  }, [onUpdateRundown]);
 
   useEffect(() => {
     setNotes(current?.session_notes || '');
+    notesRef.current = current?.session_notes || '';
     lastSavedNotes.current = current?.session_notes || '';
     setNotesState('idle');
-    setMaterialInput(current?.material_url || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.id]);
 
@@ -50,19 +71,31 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
     if (notesTimer.current) window.clearTimeout(notesTimer.current);
     setNotesState('saving');
     const targetId = current.id;
-    notesTimer.current = window.setTimeout(async () => {
-      try {
-        await onUpdateRundown(targetId, { session_notes: notes });
-        lastSavedNotes.current = notes;
-        setNotesState('saved');
-      } catch {
-        setNotesState('error');
-      }
+    notesTimer.current = window.setTimeout(() => {
+      flushNotesFor(targetId).catch(() => {});
     }, 1000);
     return () => {
       if (notesTimer.current) window.clearTimeout(notesTimer.current);
     };
-  }, [notes, current, onUpdateRundown]);
+  }, [notes, current, flushNotesFor]);
+
+  // Flush saat keluar dari LiveStageView agar catatan tidak hilang
+  useEffect(() => {
+    const activeId = current?.id;
+    return () => {
+      if (activeId && notesRef.current !== lastSavedNotes.current) {
+        onUpdateRundown(activeId, { session_notes: notesRef.current }).catch(() => {});
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id]);
+
+  const handleSelectWithFlush = (target: MeetingRundown, autoStartTimer = true) => {
+    if (current && notesRef.current !== lastSavedNotes.current) {
+      flushNotesFor(current.id).catch(() => {});
+    }
+    onSelectSession(target, autoStartTimer);
+  };
 
   const sections = useMemo(() => {
     const groups: { name: string; items: { r: MeetingRundown; number: number }[] }[] = [];
@@ -73,8 +106,6 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
     });
     return groups;
   }, [rundowns]);
-
-  const embed = useMemo(() => toEmbedUrl(current?.material_url), [current?.material_url]);
 
   if (!current) {
     return (
@@ -90,69 +121,81 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
   const isWarning = isTimerForCurrent && !isOver && displayMs < 60_000;
   const progressPct = rundowns.length > 0 ? ((currentIdx + 1) / rundowns.length) * 100 : 0;
 
-  const saveMaterial = async () => {
-    const val = materialInput.trim() || null;
-    if (val === (current.material_url || null)) return;
-    setSavingMaterial(true);
-    try {
-      await onUpdateRundown(current.id, { material_url: val });
-    } finally {
-      setSavingMaterial(false);
-    }
-  };
-
   return (
     <div className="flex gap-5 items-start">
       {/* ── KIRI: Progress Acara ─────────────────────────────────────────── */}
-      <aside className="w-72 shrink-0 sticky top-[72px] bg-white border border-slate-200 rounded-2xl shadow-sm p-3.5 space-y-3 max-h-[calc(100vh-6rem)] overflow-y-auto">
-        <div className="space-y-1.5 pb-2 border-b border-slate-100">
-          <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
-            <span>Progress Acara</span>
-            <span className="text-emerald-700">{currentIdx + 1} / {rundowns.length}</span>
-          </div>
-          <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-            <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${progressPct}%` }} />
-          </div>
-        </div>
-
-        <div className="space-y-2.5">
-          {sections.map(sec => (
-            <div key={`${sec.name}-${sec.items[0].r.id}`} className="space-y-0.5">
-              <p className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider px-1.5 pt-1">{sec.name}</p>
-              {sec.items.map(({ r, number }) => {
-                const isCurrent = r.id === current.id;
-                const isPassed = number - 1 < currentIdx;
-                return (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => onSelectSession(r, true)}
-                    className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-xl text-xs transition-all cursor-pointer ${
-                      isCurrent
-                        ? 'bg-emerald-600 text-white font-bold shadow-xs'
-                        : isPassed
-                          ? 'text-slate-400 hover:bg-slate-50'
-                          : 'text-slate-700 hover:bg-slate-50 font-medium'
-                    }`}
-                  >
-                    {isCurrent ? (
-                      <Radio className="h-3.5 w-3.5 shrink-0 animate-pulse" />
-                    ) : isPassed ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    ) : (
-                      <span className="w-4 shrink-0 text-[10px] font-bold text-center text-slate-400">{number}</span>
-                    )}
-                    <span className="truncate flex-1">{r.agenda_title}</span>
-                    <span className={`text-[10px] shrink-0 ${isCurrent ? 'text-emerald-100' : 'text-slate-400'}`}>
-                      {r.duration_minutes}m
-                    </span>
-                  </button>
-                );
-              })}
+      {!sidebarCollapsed && (
+        <aside className="w-72 shrink-0 sticky top-[72px] bg-white border border-slate-200 rounded-2xl shadow-sm p-3.5 space-y-3 max-h-[calc(100vh-6rem)] overflow-y-auto">
+          <div className="space-y-1.5 pb-2 border-b border-slate-100">
+            <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
+              <span>Progress Acara</span>
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-700">{currentIdx + 1} / {rundowns.length}</span>
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  title="Mode Fokus (Sembunyikan sidebar progress)"
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          ))}
-        </div>
-      </aside>
+            <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${progressPct}%` }} />
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {sections.map(sec => (
+              <div key={`${sec.name}-${sec.items[0].r.id}`} className="space-y-0.5">
+                <p className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider px-1.5 pt-1">{sec.name}</p>
+                {sec.items.map(({ r, number }) => {
+                  const isCurrent = r.id === current.id;
+                  const isPassed = number - 1 < currentIdx;
+                  const linkCount = parseMaterialLinks(r.material_url).length;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => handleSelectWithFlush(r, true)}
+                      className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-xl text-xs transition-all cursor-pointer ${
+                        isCurrent
+                          ? 'bg-emerald-600 text-white font-bold shadow-xs'
+                          : isPassed
+                            ? 'text-slate-400 hover:bg-slate-50'
+                            : 'text-slate-700 hover:bg-slate-50 font-medium'
+                      }`}
+                    >
+                      {isCurrent ? (
+                        <Radio className="h-3.5 w-3.5 shrink-0 animate-pulse" />
+                      ) : isPassed ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      ) : (
+                        <span className="w-4 shrink-0 text-[10px] font-bold text-center text-slate-400">{number}</span>
+                      )}
+                      <span className="truncate flex-1">{r.agenda_title}</span>
+                      {linkCount > 0 && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                            isCurrent ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-600'
+                          }`}
+                          title={`${linkCount} link materi`}
+                        >
+                          <Link2 className="h-2.5 w-2.5" /> {linkCount}
+                        </span>
+                      )}
+                      <span className={`text-[10px] shrink-0 ${isCurrent ? 'text-emerald-100' : 'text-slate-400'}`}>
+                        {r.duration_minutes}m
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
 
       {/* ── KANAN: Layar Utama / Main Stage ──────────────────────────────── */}
       <div className="flex-1 min-w-0 space-y-4">
@@ -167,6 +210,16 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
           <div className="flex items-center justify-between gap-6">
             <div className="min-w-0 space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
+                {sidebarCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(false)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/15 cursor-pointer"
+                    title="Tampilkan sidebar Progress Acara"
+                  >
+                    <PanelLeftOpen className="h-3 w-3" /> Progress
+                  </button>
+                )}
                 <span className="text-[11px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
                   {current.section_name}
                 </span>
@@ -207,7 +260,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => isTimerForCurrent ? timer.adjust(-60) : onSelectSession(current, true)}
+                    onClick={() => isTimerForCurrent ? timer.adjust(-60) : handleSelectWithFlush(current, true)}
                     className="p-1 rounded-lg border border-white/15 hover:bg-white/10 cursor-pointer"
                     title="Kurangi 1 menit"
                   >
@@ -215,7 +268,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => isTimerForCurrent ? timer.adjust(60) : onSelectSession(current, true)}
+                    onClick={() => isTimerForCurrent ? timer.adjust(60) : handleSelectWithFlush(current, true)}
                     className="p-1 rounded-lg border border-white/15 hover:bg-white/10 cursor-pointer"
                     title="Tambah 1 menit"
                   >
@@ -231,7 +284,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
               <div className="w-full flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => isTimerForCurrent ? timer.toggle() : onSelectSession(current, true)}
+                  onClick={() => isTimerForCurrent ? timer.toggle() : handleSelectWithFlush(current, true)}
                   className="flex-1 flex items-center justify-center gap-1.5 text-xs font-bold py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer"
                 >
                   {isTimerForCurrent && timer.state.running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
@@ -239,7 +292,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => isTimerForCurrent ? timer.reset() : onSelectSession(current, true)}
+                  onClick={() => isTimerForCurrent ? timer.reset() : handleSelectWithFlush(current, true)}
                   className="p-2 rounded-xl border border-white/20 hover:bg-white/10 cursor-pointer"
                   title="Reset timer"
                 >
@@ -261,80 +314,13 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
           </div>
         </div>
 
-        {/* Material / Slide Area */}
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-3">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-              <Link2 className="h-3.5 w-3.5 text-emerald-600" /> Materi Presentasi
-            </h3>
-            <div className="flex items-center gap-2 flex-1 max-w-xl">
-              <input
-                type="url"
-                value={materialInput}
-                onChange={e => setMaterialInput(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); saveMaterial(); } }}
-                onBlur={saveMaterial}
-                placeholder="Tempel link materi (Google Slides / Drive / PDF / Canva)..."
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
-              />
-              <button
-                type="button"
-                onClick={saveMaterial}
-                disabled={savingMaterial}
-                className="shrink-0 flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                {savingMaterial ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                Simpan
-              </button>
-              {current.material_url && (
-                <a
-                  href={current.material_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="shrink-0 flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" /> Buka di Tab Baru
-                </a>
-              )}
-            </div>
-          </div>
-
-          {current.material_url ? (
-            embed.embedUrl ? (
-              <div className="relative w-full aspect-video rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <iframe
-                  key={embed.embedUrl}
-                  src={embed.embedUrl}
-                  title={`Materi ${current.agenda_title}`}
-                  className="absolute inset-0 w-full h-full"
-                  allow="autoplay; fullscreen"
-                  allowFullScreen
-                />
-              </div>
-            ) : (
-              <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-6 flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-extrabold text-slate-800">
-                    {embed.kind === 'canva' ? 'Presentasi Canva siap dibuka' : 'Materi eksternal tersedia'}
-                  </p>
-                  <p className="text-xs text-slate-500 font-medium mt-0.5 truncate max-w-2xl">{current.material_url}</p>
-                </div>
-                <a
-                  href={current.material_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="shrink-0 flex items-center gap-2 text-xs font-bold px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
-                >
-                  <ExternalLink className="h-4 w-4" /> Buka Presentasi
-                </a>
-              </div>
-            )
-          ) : (
-            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 py-8 text-center text-xs text-slate-400 font-medium">
-              Belum ada link materi untuk sesi ini. Tempel link di atas jika ada bahan presentasi.
-            </div>
-          )}
-        </div>
+        {/* Material / Slide Area (Multi-Link) */}
+        <MaterialLinksManager
+          materialUrl={current.material_url}
+          sessionTitle={current.agenda_title}
+          variant="stage"
+          onSaveMaterialUrl={serialized => onUpdateRundown(current.id, { material_url: serialized })}
+        />
 
         {/* Catatan Sesi Live */}
         <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-2">
@@ -352,6 +338,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
             rows={3}
             value={notes}
             onChange={e => setNotes(e.target.value)}
+            onBlur={() => flushNotesFor(current.id).catch(() => {})}
             placeholder="Catat poin penting, keputusan, atau tindak lanjut selama sesi berlangsung..."
             className="w-full bg-slate-50/60 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium"
           />
@@ -362,7 +349,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
           <button
             type="button"
             disabled={!prevItem}
-            onClick={() => prevItem && onSelectSession(prevItem, true)}
+            onClick={() => prevItem && handleSelectWithFlush(prevItem, true)}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -375,7 +362,7 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
           {nextItem ? (
             <button
               type="button"
-              onClick={() => onSelectSession(nextItem, true)}
+              onClick={() => handleSelectWithFlush(nextItem, true)}
               className="flex items-center gap-3 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md transition-all active:scale-95 cursor-pointer"
             >
               <div className="text-right">
@@ -385,8 +372,22 @@ const LiveStageView: React.FC<LiveStageViewProps> = ({
               <ChevronRight className="h-4 w-4 shrink-0" />
             </button>
           ) : (
-            <div className="px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
-              ✓ Sesi Terakhir Acara
+            <div className="flex items-center gap-2">
+              <div className="px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+                ✓ Sesi Terakhir Acara
+              </div>
+              {onFinishMeeting && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    flushNotesFor(current.id).catch(() => {});
+                    onFinishMeeting();
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  <FileCheck2 className="h-3.5 w-3.5" /> Selesaikan &amp; Buka Notulensi
+                </button>
+              )}
             </div>
           )}
         </div>

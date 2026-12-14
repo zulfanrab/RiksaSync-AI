@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, MapPin, Plus, Monitor, Loader2, Archive, ListChecks, FileText, Pencil, Check,
-  Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight, ArrowLeft, ExternalLink, Mic, Play, Presentation
+  Trash2, AlertTriangle, Clock, Users, Radio, ChevronRight, ArrowLeft, ExternalLink, Mic, Play, Presentation,
+  Search, Link2, X
 } from 'lucide-react';
 import type { MonthlyMeeting, MeetingRundown, MeetingStatus, NewMeetingInput } from '../../types/meeting';
 import { MEETING_STATUS_META } from '../../types/meeting';
 import { resolveMeetingRepository, type MeetingRepository } from '../../lib/meetingService';
+import { parseMaterialLinks } from '../../lib/meetingLinks';
 import RundownCard from './RundownCard';
 import NotulensiPanel from './NotulensiPanel';
 import CreateMeetingModal from './CreateMeetingModal';
@@ -62,6 +64,9 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
   const [stageId, setStageId] = useState<string | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [editingMeeting, setEditingMeeting] = useState<MonthlyMeeting | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [materialFilter, setMaterialFilter] = useState<'all' | 'with' | 'without'>('all');
   const [toast, setToast] = useState<string | null>(null);
 
   const timer = useSessionTimer();
@@ -120,19 +125,46 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
   const activeMeetings = useMemo(() => meetings.filter(m => !isArchived(m)), [meetings]);
   const archivedMeetings = useMemo(() => meetings.filter(isArchived), [meetings]);
 
-  const sections = useMemo(() => {
-    const groups: { name: string; items: { r: MeetingRundown; number: number }[] }[] = [];
-    rundowns.forEach((r, idx) => {
-      const last = groups[groups.length - 1];
-      if (last && last.name === r.section_name) last.items.push({ r, number: idx + 1 });
-      else groups.push({ name: r.section_name, items: [{ r, number: idx + 1 }] });
-    });
-    return groups;
+  const totalMinutes = useMemo(() => rundowns.reduce((acc, r) => acc + (r.duration_minutes || 0), 0), [rundowns]);
+  const materialStats = useMemo(() => {
+    let sessionsWithLinks = 0;
+    let totalLinks = 0;
+    for (const r of rundowns) {
+      const count = parseMaterialLinks(r.material_url).length;
+      if (count > 0) {
+        sessionsWithLinks += 1;
+        totalLinks += count;
+      }
+    }
+    return { sessionsWithLinks, totalLinks };
   }, [rundowns]);
 
-  const totalMinutes = useMemo(() => rundowns.reduce((acc, r) => acc + (r.duration_minutes || 0), 0), [rundowns]);
-  const activeIndex = rundowns.findIndex(r => r.id === timer.state.rundownId);
-  const progressPct = rundowns.length > 0 && activeIndex >= 0 ? ((activeIndex + 1) / rundowns.length) * 100 : 0;
+  const filteredRundowns = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rundowns
+      .map((r, idx) => ({ r, number: idx + 1 }))
+      .filter(({ r }) => {
+        const linkCount = parseMaterialLinks(r.material_url).length;
+        if (materialFilter === 'with' && linkCount === 0) return false;
+        if (materialFilter === 'without' && linkCount > 0) return false;
+        if (!q) return true;
+        return (
+          r.agenda_title.toLowerCase().includes(q) ||
+          (r.pic || '').toLowerCase().includes(q) ||
+          r.section_name.toLowerCase().includes(q)
+        );
+      });
+  }, [rundowns, searchQuery, materialFilter]);
+
+  const filteredSections = useMemo(() => {
+    const groups: { name: string; items: { r: MeetingRundown; number: number }[] }[] = [];
+    filteredRundowns.forEach(item => {
+      const last = groups[groups.length - 1];
+      if (last && last.name === item.r.section_name) last.items.push(item);
+      else groups.push({ name: item.r.section_name, items: [item] });
+    });
+    return groups;
+  }, [filteredRundowns]);
 
   // ── Mutations (optimistic) ────────────────────────────────────────────────
   const updateRundown = useCallback(async (id: string, patch: Partial<MeetingRundown>) => {
@@ -161,6 +193,46 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
     setView('rundown');
     setShowCreate(false);
     notify(`"${created.title}" berhasil dibuat.`);
+  };
+
+  const handleEditMeeting = async (id: string, input: NewMeetingInput) => {
+    if (!repo) return;
+    setMeetings(prev => prev.map(m => (m.id === id ? { ...m, ...input } : m)));
+    await repo.updateMeeting(id, input);
+    setEditingMeeting(null);
+    notify('Detail meeting diperbarui.');
+  };
+
+  const handleMoveRundown = async (id: string, direction: 'up' | 'down') => {
+    if (!repo) return;
+    const idx = rundowns.findIndex(r => r.id === id);
+    if (idx < 0) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= rundowns.length) return;
+
+    const currentItem = rundowns[idx];
+    const swapItem = rundowns[targetIdx];
+    const currentOrder = currentItem.order_index;
+    const swapOrder = swapItem.order_index === currentOrder
+      ? (direction === 'up' ? currentOrder - 1 : currentOrder + 1)
+      : swapItem.order_index;
+
+    const nextList = [...rundowns];
+    nextList[idx] = { ...swapItem, order_index: currentOrder };
+    nextList[targetIdx] = { ...currentItem, order_index: swapOrder };
+    nextList.sort((a, b) => a.order_index - b.order_index);
+    setRundowns(nextList);
+
+    try {
+      await Promise.all([
+        repo.updateRundown(currentItem.id, { order_index: swapOrder }),
+        repo.updateRundown(swapItem.id, { order_index: currentOrder }),
+      ]);
+    } catch (err) {
+      notify(`Gagal mengubah urutan: ${(err as Error).message}`);
+      const fresh = await repo.listRundowns(currentItem.meeting_id);
+      setRundowns(fresh);
+    }
   };
 
   const handleDeleteMeeting = async () => {
@@ -268,7 +340,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
       <button
         key={m.id}
         type="button"
-        onClick={() => { setSelectedId(m.id); setEditMode(false); }}
+        onClick={() => { setSelectedId(m.id); setEditMode(false); setSearchQuery(''); setMaterialFilter('all'); }}
         className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
           active ? 'bg-emerald-50 border-emerald-300 shadow-xs' : 'bg-white border-transparent hover:bg-slate-50 hover:border-slate-200'
         }`}
@@ -402,12 +474,21 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                     {selected.location && <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5 text-emerald-600" /> {selected.location}</span>}
                     <span className="flex items-center gap-1"><ListChecks className="h-3.5 w-3.5 text-emerald-600" /> {rundowns.length} agenda</span>
                     <span className="flex items-center gap-1"><Clock className="h-3.5 w-3.5 text-emerald-600" /> {Math.floor(totalMinutes / 60)} jam {totalMinutes % 60} menit</span>
+                    <span className="flex items-center gap-1"><Link2 className="h-3.5 w-3.5 text-indigo-600" /> {materialStats.sessionsWithLinks}/{rundowns.length} sesi bermateri ({materialStats.totalLinks} link)</span>
                   </div>
                   {selected.summary_agenda && (
                     <p className="text-xs text-slate-600 font-medium whitespace-pre-line leading-relaxed max-w-3xl">{selected.summary_agenda}</p>
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setEditingMeeting(selected)}
+                    title="Edit judul, tanggal, lokasi & ringkasan agenda"
+                    className="flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Pencil className="h-3 w-3" /> Edit Info
+                  </button>
                   <select
                     value={selected.status}
                     onChange={e => updateSelectedMeeting({ status: e.target.value as MeetingStatus }).catch(err => notify(`Gagal ubah status: ${err.message}`))}
@@ -498,15 +579,71 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                   if (autoStart) handleStartTimer(r);
                 }}
                 onUpdateRundown={updateRundown}
+                onFinishMeeting={() => {
+                  if (selected && selected.status !== 'completed') {
+                    updateSelectedMeeting({ status: 'completed' }).catch(() => {});
+                  }
+                  setView('notulensi');
+                  notify('Sesi selesai. Silakan lengkapi & ekspor Notulensi Meeting.');
+                }}
               />
             ) : (
               <div className="space-y-5">
+                {rundowns.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-2xl shadow-xs p-3 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="relative flex-1 min-w-[220px] max-w-md">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={e => setSearchQuery(e.target.value)}
+                        placeholder="Cari judul agenda, PIC, atau sesi..."
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-8 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          title="Hapus pencarian"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {([
+                        { id: 'all', label: `Semua (${rundowns.length})` },
+                        { id: 'with', label: `Ada Materi (${materialStats.sessionsWithLinks})` },
+                        { id: 'without', label: `Belum Ada (${Math.max(0, rundowns.length - materialStats.sessionsWithLinks)})` },
+                      ] as const).map(f => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setMaterialFilter(f.id)}
+                          className={`text-[11px] font-bold px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer ${
+                            materialFilter === f.id
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {rundowns.length === 0 && (
                   <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500 font-medium">
                     Rundown masih kosong. Klik <b>Edit Rundown</b> lalu <b>Tambah Agenda</b>.
                   </div>
                 )}
-                {sections.map(sec => (
+                {rundowns.length > 0 && filteredSections.length === 0 && (
+                  <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500 font-medium">
+                    Tidak ada agenda yang cocok dengan pencarian/filter saat ini.
+                  </div>
+                )}
+                {filteredSections.map(sec => (
                   <div key={`${sec.name}-${sec.items[0].r.id}`} className="space-y-2.5">
                     <div className="flex items-center gap-2">
                       <ChevronRight className="h-4 w-4 text-emerald-600" />
@@ -521,11 +658,14 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                         key={r.id}
                         rundown={r}
                         number={number}
+                        isFirst={number === 1}
+                        isLast={number === rundowns.length}
                         editMode={editMode}
                         isTimerActive={r.id === timer.state.rundownId}
                         onStartTimer={handleStartTimer}
                         onUpdate={updateRundown}
                         onDelete={handleDeleteRundown}
+                        onMove={handleMoveRundown}
                       />
                     ))}
                   </div>
@@ -551,8 +691,14 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
         <GlobalSessionTimer api={timer} pip={pip} hideDock={view === 'live'} />
       </div>
 
-      {showCreate && (
-        <CreateMeetingModal meetings={meetings} onClose={() => setShowCreate(false)} onCreate={handleCreate} />
+      {(showCreate || editingMeeting) && (
+        <CreateMeetingModal
+          meetings={meetings}
+          editingMeeting={editingMeeting}
+          onClose={() => { setShowCreate(false); setEditingMeeting(null); }}
+          onCreate={handleCreate}
+          onEdit={handleEditMeeting}
+        />
       )}
 
       {toast && (

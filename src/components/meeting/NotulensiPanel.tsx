@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Upload, Link2, Download, ExternalLink, Loader2, CheckCircle2, Trash2 } from 'lucide-react';
 import { saveAs } from 'file-saver';
 import type { MonthlyMeeting, MeetingRundown } from '../../types/meeting';
+import { getDisplayLinkLabel, parseMaterialLinks } from '../../lib/meetingLinks';
 
 interface NotulensiPanelProps {
   meeting: MonthlyMeeting;
@@ -49,7 +50,16 @@ export const buildNotulensiExport = (meeting: MonthlyMeeting, rundowns: MeetingR
     }
     const head = `${idx + 1}. [${r.time_range || '-'}] ${r.agenda_title} — PIC: ${r.pic || '-'} (${r.duration_minutes} menit)`;
     lines.push(md ? `- **${head}**` : head);
-    if (r.material_url) lines.push(`${md ? '  - Materi:' : '   Materi :'} ${r.material_url}`);
+    const links = parseMaterialLinks(r.material_url);
+    if (links.length === 1 && !links[0].label) {
+      lines.push(`${md ? '  - Materi:' : '   Materi :'} ${links[0].url}`);
+    } else if (links.length > 0) {
+      lines.push(md ? '  - Materi:' : '   Materi :');
+      links.forEach((lnk, lIdx) => {
+        const lbl = getDisplayLinkLabel(lnk, lIdx);
+        lines.push(md ? `    - [${lbl}](${lnk.url})` : `     - ${lbl}: ${lnk.url}`);
+      });
+    }
     const note = r.session_notes?.trim();
     if (note) {
       note.split('\n').forEach(l => lines.push(`${md ? '  > ' : '   '}${l}`));
@@ -68,35 +78,58 @@ const NotulensiPanel: React.FC<NotulensiPanelProps> = ({ meeting, rundowns, canU
   const [linkInput, setLinkInput] = useState(meeting.notulensi_file_url || '');
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const contentRef = useRef(content);
   const lastSaved = useRef(meeting.notulensi_content || '');
   const timer = useRef<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  contentRef.current = content;
 
   useEffect(() => {
     setContent(meeting.notulensi_content || '');
+    contentRef.current = meeting.notulensi_content || '';
     lastSaved.current = meeting.notulensi_content || '';
     setLinkInput(meeting.notulensi_file_url || '');
     setMessage(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meeting.id]);
 
+  const flushContent = async () => {
+    if (timer.current) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (contentRef.current === lastSaved.current) return;
+    setSaveState('saving');
+    try {
+      await onUpdateMeeting({ notulensi_content: contentRef.current });
+      lastSaved.current = contentRef.current;
+      setSaveState('saved');
+    } catch {
+      setSaveState('error');
+    }
+  };
+
   useEffect(() => {
     if (content === lastSaved.current) return;
     if (timer.current) window.clearTimeout(timer.current);
     setSaveState('saving');
-    timer.current = window.setTimeout(async () => {
-      try {
-        await onUpdateMeeting({ notulensi_content: content });
-        lastSaved.current = content;
-        setSaveState('saved');
-      } catch {
-        setSaveState('error');
-      }
+    timer.current = window.setTimeout(() => {
+      flushContent().catch(() => {});
     }, 1200);
     return () => {
       if (timer.current) window.clearTimeout(timer.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content, onUpdateMeeting]);
+
+  useEffect(() => {
+    return () => {
+      if (contentRef.current !== lastSaved.current) {
+        onUpdateMeeting({ notulensi_content: contentRef.current }).catch(() => {});
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meeting.id]);
 
   const saveLink = async () => {
     const value = linkInput.trim() || null;
@@ -155,6 +188,7 @@ const NotulensiPanel: React.FC<NotulensiPanelProps> = ({ meeting, rundowns, canU
         <textarea
           value={content}
           onChange={e => setContent(e.target.value)}
+          onBlur={() => flushContent().catch(() => {})}
           rows={22}
           placeholder={'Tulis ringkasan hasil meeting (mendukung Markdown)...\n\n## Keputusan\n- ...\n\n## Tindak Lanjut\n- [ ] PIC — tugas — deadline'}
           className="w-full bg-slate-50/60 border border-slate-200 rounded-xl px-4 py-3 text-sm text-slate-800 font-mono leading-relaxed focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 resize-y"
