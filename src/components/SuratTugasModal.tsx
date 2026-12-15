@@ -397,7 +397,9 @@ export default function SuratTugasModal({
                 <ShieldCheck className="h-4 w-4 text-emerald-600" />
                 <span>Susunan Tim Personel ({resolvedPersonnels.length})</span>
               </span>
-              <span className="text-[10px] text-slate-500">No. 1 = Ketua / Lead Expert</span>
+              <span className="text-[10px] text-slate-500">
+                {schedule.hide_lead_expert || !schedule.lead_expert_id ? 'No. 1 = Ketua Pelaksana' : 'No. 1 = Ketua / Lead Expert'}
+              </span>
             </div>
 
             <div className="overflow-x-auto">

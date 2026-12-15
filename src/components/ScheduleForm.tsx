@@ -109,6 +109,7 @@ export default function ScheduleForm({
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
   const [unitDescriptions, setUnitDescriptions] = useState<string[]>(['']);
   const [leadExpertId, setLeadExpertId] = useState('');
+  const [hideLeadExpert, setHideLeadExpert] = useState(false);
   const [selectedSupportIds, setSelectedSupportIds] = useState<string[]>([]);
   const [supportTeamDetails, setSupportTeamDetails] = useState<SupportTeamDetail[]>([]);
   const [priority, setPriority] = useState<'P1' | 'P2' | 'P3'>('P2');
@@ -248,6 +249,7 @@ export default function ScheduleForm({
       setSelectedUnitIds(initialSchedule.unit_ids || []);
       setUnitDescriptions(initialSchedule.unit_descriptions && initialSchedule.unit_descriptions.length > 0 ? initialSchedule.unit_descriptions : ['']);
       setLeadExpertId(initialSchedule.lead_expert_id || '');
+      setHideLeadExpert(Boolean(initialSchedule.hide_lead_expert || ((initialSchedule.agenda_type || 'Riksa Uji') === 'Riksa Uji' && !initialSchedule.lead_expert_id)));
       setSelectedSupportIds(initialSchedule.support_ids || []);
       setPriority(initialSchedule.priority || 'P2');
       setStatus(initialSchedule.status || 'Scheduled');
@@ -274,6 +276,7 @@ export default function ScheduleForm({
       setSelectedUnitIds([]);
       setUnitDescriptions(['']);
       setLeadExpertId('');
+      setHideLeadExpert(false);
       setSelectedSupportIds([]);
       setSupportTeamDetails([]);
       setPriority('P2');
@@ -600,6 +603,7 @@ export default function ScheduleForm({
       const isStillEligible = filteredLeadExperts.some(e => e.id === leadExpertId);
       if (!isStillEligible) {
         setLeadExpertId('');
+      setHideLeadExpert(false);
       }
     }
   }, [filteredLeadExperts, leadExpertId, agendaType]);
@@ -723,7 +727,7 @@ export default function ScheduleForm({
       setAiRecommendation(recommendation);
 
       // Automatically apply the recommendation to the form states!
-      if (recommendation.recommendedLeadExpertId) {
+      if (!hideLeadExpert && recommendation.recommendedLeadExpertId) {
         setLeadExpertId(recommendation.recommendedLeadExpertId);
       }
       if (recommendation.recommendedSupportIds && recommendation.recommendedSupportIds.length > 0) {
@@ -776,21 +780,26 @@ export default function ScheduleForm({
     if (!startDate || !endDate) return alert('Mohon tentukan tanggal kegiatan');
     if (startDate > endDate) return alert('Tanggal Selesai tidak boleh mendahului Tanggal Mulai');
 
-    // Strict validation guidelines: only technical fields are conditional based on type Riksa Uji
-    if (agendaType === 'Riksa Uji') {
-      if (selectedUnitIds.length === 0) return alert('Mohon pilih minimal satu unit untuk Riksa Uji');
-      if (!leadExpertId) return alert('Mohon tentukan Lead Expert');
-    }
-
-    if (agendaType === 'Lainnya' && !manualAgenda.trim()) {
-      return alert('Mohon isi nama kegiatan manual untuk jenis agenda Lainnya');
-    }
-
     // Auto-include any vendor typed in vendorInput even if user forgot to press Enter
     const pendingVendor = vendorInput.trim();
     const finalSupportIds = pendingVendor && !selectedSupportIds.includes(`vendor:${pendingVendor}`)
       ? [...selectedSupportIds, `vendor:${pendingVendor}`]
       : selectedSupportIds;
+
+    // Strict validation guidelines: only technical fields are conditional based on type Riksa Uji
+    if (agendaType === 'Riksa Uji') {
+      if (selectedUnitIds.length === 0) return alert('Mohon pilih minimal satu unit untuk Riksa Uji');
+      if (!hideLeadExpert && !leadExpertId) {
+        return alert('Mohon tentukan Lead Expert (atau centang Tanpa Lead Expert jika di lapangan tidak ada pemegang SKP)');
+      }
+      if (hideLeadExpert && finalSupportIds.length === 0) {
+        return alert('Mohon pilih minimal satu Tim Support / Vendor jika opsi Tanpa Lead Expert dicentang');
+      }
+    }
+
+    if (agendaType === 'Lainnya' && !manualAgenda.trim()) {
+      return alert('Mohon isi nama kegiatan manual untuk jenis agenda Lainnya');
+    }
 
     // Save to local storage history on submit
     const newItems = unitDescriptions.filter(val => val.trim() !== '');
@@ -849,7 +858,8 @@ export default function ScheduleForm({
         end_time: isUntilFinished ? undefined : (endTime || undefined),
         unit_ids: agendaType === 'Riksa Uji' ? selectedUnitIds : [],
         unit_descriptions: agendaType === 'Riksa Uji' ? unitDescriptions.filter(val => val.trim() !== '') : [],
-        lead_expert_id: agendaType === 'Riksa Uji' ? leadExpertId : undefined,
+        lead_expert_id: agendaType === 'Riksa Uji' && !hideLeadExpert ? (leadExpertId || null) : null,
+        hide_lead_expert: agendaType === 'Riksa Uji' ? hideLeadExpert : false,
         support_ids: finalSupportIds,
         support_team_details: resolvedSupportDetails,
         priority,
@@ -1632,76 +1642,104 @@ export default function ScheduleForm({
             )}
 
             {/* SMART DROPDOWN: Lead Expert Selection */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider flex items-center gap-1.5 shrink-0">
-                  <span>Lead Expert (Ahli SKP)</span>
-                  <span className="text-rose-500">*</span>
+            <div className="space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider flex items-center gap-1.5 shrink-0">
+                    <span>Lead Expert (Ahli SKP)</span>
+                    {!hideLeadExpert && <span className="text-rose-500">*</span>}
+                  </label>
+                  {!hideLeadExpert && (
+                    <span className="text-[9px] text-slate-400 font-bold font-mono">
+                      ({filteredLeadExperts.length} qualified)
+                    </span>
+                  )}
+                </div>
+
+                <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={hideLeadExpert}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setHideLeadExpert(next);
+                      if (next) setLeadExpertId('');
+                    }}
+                    className="rounded text-emerald-600 focus:ring-emerald-500 h-3.5 w-3.5 cursor-pointer"
+                  />
+                  <span className="text-[10px] font-bold text-slate-700">
+                    Tanpa Lead Expert (tidak ditampilkan)
+                  </span>
                 </label>
-                <span className="text-[9px] text-slate-400 font-bold font-mono">
-                  {filteredLeadExperts.length} qualified
-                </span>
               </div>
 
-              {requiredSKPs.length > 0 && (
-                <div className="text-[9px] bg-amber-50 text-[#B8860B] px-2 py-1 rounded border border-amber-200 uppercase font-mono font-bold inline-block mb-1">
-                  Butuh SKP: {requiredSKPs.join(', ')}
+              {hideLeadExpert ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600 font-medium">
+                  Opsi <strong>Tanpa Lead Expert</strong> aktif — baris Lead tidak akan ditampilkan di kalender &amp; WhatsApp Dispatcher. Pastikan memilih minimal 1 Tim Support / Vendor di bawah.
                 </div>
-              )}
-
-              <select
-                value={leadExpertId}
-                required={agendaType === 'Riksa Uji'}
-                onChange={e => setLeadExpertId(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 font-semibold h-10"
-              >
-                <option value="">-- Pilih Lead Expert (Disaring Berdasarkan SKP) --</option>
-                {filteredLeadExperts.map(expert => {
-                  const rangeAbsences = getAbsenceInDateRange(expert.id);
-                  const prefix = rangeAbsences.length > 0 
-                    ? `[🔴 ABSEN: ${rangeAbsences.map(ra => ra.type).join(',')}] ` 
-                    : '';
-                  const displayName = expert.nama_lengkap || expert.name;
-                  const nickname = expert.nama_panggilan ? ` (${expert.nama_panggilan})` : '';
-                  return (
-                    <option key={expert.id} value={expert.id}>
-                      {prefix}{displayName}{nickname} ({expert.jabatan_resmi || expert.role}) - SKP: {expert.skp.join(', ')}
-                    </option>
-                  );
-                })}
-              </select>
-
-              {/* Warning Badge if Selected Lead Expert is Absent */}
-              {(() => {
-                if (!leadExpertId) return null;
-                const rangeAbsences = getAbsenceInDateRange(leadExpertId);
-                if (rangeAbsences.length === 0) return null;
-                const expertObj = manpowerList.find(m => m.id === leadExpertId);
-                return (
-                  <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs p-2.5 rounded-lg flex items-start gap-2 mt-1 font-medium animate-pulse">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-rose-500" />
-                    <div>
-                      <span className="font-extrabold">⚠️ Peringatan Manpower Absen/Izin:</span> {expertObj?.nama_lengkap || expertObj?.name} tercatat berhalangan hadir pada tanggal berikut:
-                      <ul className="list-disc list-inside mt-1 font-bold">
-                        {rangeAbsences.map((ra, idx) => (
-                          <li key={idx}>
-                            {ra.date}: {ra.type} {ra.reason ? `("${ra.reason}")` : ''}
-                          </li>
-                        ))}
-                      </ul>
+              ) : (
+                <>
+                  {requiredSKPs.length > 0 && (
+                    <div className="text-[9px] bg-amber-50 text-[#B8860B] px-2 py-1 rounded border border-amber-200 uppercase font-mono font-bold inline-block mb-1">
+                      Butuh SKP: {requiredSKPs.join(', ')}
                     </div>
-                  </div>
-                );
-              })()}
+                  )}
 
-              {/* Warning Badge if Lead Expert has Schedule Conflict */}
-              {leadExpertConflict && (
-                <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs p-2.5 rounded-lg flex items-start gap-2 mt-1 font-medium">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-                  <div>
-                    <span className="font-bold">⚠️ Warning Konflik Jadwal:</span> {manpowerList.find(m => m.id === leadExpertId)?.name} sudah memiliki jadwal riksa aktif pada tanggal ini di <strong className="text-slate-900">"{leadExpertConflict.clientName}"</strong> ({leadExpertConflict.priority}).
-                  </div>
-                </div>
+                  <select
+                    value={leadExpertId}
+                    required={agendaType === 'Riksa Uji' && !hideLeadExpert}
+                    onChange={e => setLeadExpertId(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 font-semibold h-10"
+                  >
+                    <option value="">-- Pilih Lead Expert (Disaring Berdasarkan SKP) --</option>
+                    {filteredLeadExperts.map(expert => {
+                      const rangeAbsences = getAbsenceInDateRange(expert.id);
+                      const prefix = rangeAbsences.length > 0 
+                        ? `[🔴 ABSEN: ${rangeAbsences.map(ra => ra.type).join(',')}] ` 
+                        : '';
+                      const displayName = expert.nama_lengkap || expert.name;
+                      const nickname = expert.nama_panggilan ? ` (${expert.nama_panggilan})` : '';
+                      return (
+                        <option key={expert.id} value={expert.id}>
+                          {prefix}{displayName}{nickname} ({expert.jabatan_resmi || expert.role}) - SKP: {expert.skp.join(', ')}
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  {/* Warning Badge if Selected Lead Expert is Absent */}
+                  {(() => {
+                    if (!leadExpertId) return null;
+                    const rangeAbsences = getAbsenceInDateRange(leadExpertId);
+                    if (rangeAbsences.length === 0) return null;
+                    const expertObj = manpowerList.find(m => m.id === leadExpertId);
+                    return (
+                      <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs p-2.5 rounded-lg flex items-start gap-2 mt-1 font-medium animate-pulse">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-500" />
+                        <div>
+                          <span className="font-extrabold">⚠️ Peringatan Manpower Absen/Izin:</span> {expertObj?.nama_lengkap || expertObj?.name} tercatat berhalangan hadir pada tanggal berikut:
+                          <ul className="list-disc list-inside mt-1 font-bold">
+                            {rangeAbsences.map((ra, idx) => (
+                              <li key={idx}>
+                                {ra.date}: {ra.type} {ra.reason ? `("${ra.reason}")` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Warning Badge if Lead Expert has Schedule Conflict */}
+                  {leadExpertConflict && (
+                    <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs p-2.5 rounded-lg flex items-start gap-2 mt-1 font-medium">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                      <div>
+                        <span className="font-bold">⚠️ Warning Konflik Jadwal:</span> {manpowerList.find(m => m.id === leadExpertId)?.name} sudah memiliki jadwal riksa aktif pada tanggal ini di <strong className="text-slate-900">"{leadExpertConflict.clientName}"</strong> ({leadExpertConflict.priority}).
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>

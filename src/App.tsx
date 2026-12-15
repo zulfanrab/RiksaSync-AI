@@ -15,7 +15,7 @@ import ManpowerManagement from './components/ManpowerManagement';
 import WhatsappDispatcher from './components/WhatsappDispatcher';
 import TaskBoard from './components/TaskBoard';
 import DivisionLinksModule from './components/DivisionLinksModule';
-import { Manpower, Unit, Schedule, ManpowerAbsence, TeamTask, QuickLink } from './types';
+import { Manpower, Unit, Schedule, ManpowerAbsence, TeamTask, QuickLink, InspectionReport } from './types';
 import { useUser } from './context/UserContext';
 import LoginScreen from './components/LoginScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
@@ -25,6 +25,13 @@ import PenomoranModule from './components/PenomoranModule';
 import MonthlyMeetingModule from './components/meeting/MonthlyMeetingModule';
 import { safeIsoDate, toWibDate, getWibTimeParts, getWibDayOfWeek } from './lib/dateUtils';
 import { sendPushNotification, formatScheduleNotification } from './lib/pushNotifier';
+import {
+  SCHEDULE_META_URL_PREFIX,
+  ScheduleMetaFallback,
+  isMissingScheduleColumnError,
+  readLocalScheduleMetaMap,
+  writeLocalScheduleMeta
+} from './lib/inspectionReport';
 
 const INITIAL_MANPOWER: Manpower[] = [
   { id: 'm1',  name: 'Angga',    role: 'Leader & Ahli Utama', status: 'internal', skp: ['PTP', 'PAA', 'Elevator', 'Eskalator'] },
@@ -374,6 +381,8 @@ ALTER TABLE schedules ADD COLUMN IF NOT EXISTS lead_expert_id TEXT;
 ALTER TABLE schedules ADD COLUMN IF NOT EXISTS support_ids TEXT[] DEFAULT '{}';
 ALTER TABLE schedules ADD COLUMN IF NOT EXISTS client_address TEXT;
 ALTER TABLE schedules ADD COLUMN IF NOT EXISTS support_team_details JSONB;
+ALTER TABLE schedules ADD COLUMN IF NOT EXISTS hide_lead_expert BOOLEAN DEFAULT false;
+ALTER TABLE schedules ADD COLUMN IF NOT EXISTS inspection_report JSONB;
 
 -- 4c. Migration Fallback: Ensure all columns exist on existing manpower table
 ALTER TABLE manpower ADD COLUMN IF NOT EXISTS skp TEXT[] NOT NULL DEFAULT '{}';
@@ -756,6 +765,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       const quickLinksFetchOk = Boolean(quickLinksRes && !quickLinksRes.error && Array.isArray(quickLinksRes.data));
       let quickLinksData: any[] = [];
 
+      let cloudScheduleMetaMap: Record<string, ScheduleMetaFallback> = {};
       if (quickLinksFetchOk) {
         quickLinksData = [...quickLinksRes.data];
         const localLinksStr = localStorage.getItem('local_quick_links');
@@ -782,8 +792,26 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           } catch (e) {}
         }
 
-        // 2. Filter out config row from visible links list
-        quickLinksData = quickLinksData.filter((l: any) => l.url !== 'sys://quick-links/pins-config');
+        // 1b. Extract schedule meta fallbacks (hide_lead_expert & inspection_report)
+        quickLinksData.forEach((l: any) => {
+          if (typeof l.url === 'string' && l.url.startsWith(SCHEDULE_META_URL_PREFIX) && l.created_by) {
+            const sid = l.url.slice(SCHEDULE_META_URL_PREFIX.length);
+            if (!sid || cloudScheduleMetaMap[sid]) return;
+            try {
+              const parsed = JSON.parse(l.created_by);
+              if (parsed && typeof parsed === 'object') {
+                cloudScheduleMetaMap[sid] = parsed;
+              }
+            } catch (e) {}
+          }
+        });
+
+        // 2. Filter out config & system meta rows from visible links list
+        quickLinksData = quickLinksData.filter(
+          (l: any) =>
+            l.url !== 'sys://quick-links/pins-config' &&
+            !(typeof l.url === 'string' && l.url.startsWith(SCHEDULE_META_URL_PREFIX))
+        );
 
         // 3. Enrich metadata from created_by JSON and local storage
         let metaMap: Record<string, any> = {};
@@ -856,9 +884,20 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         } catch (e) {}
       }
 
+      const localMetaMap = readLocalScheduleMetaMap();
+      const enrichedSchedules = ((schedulesRes.data as Schedule[]) || []).map(s => {
+        const fallbackMeta = cloudScheduleMetaMap[s.id] || localMetaMap[s.id];
+        if (!fallbackMeta) return s;
+        return {
+          ...s,
+          hide_lead_expert: s.hide_lead_expert ?? fallbackMeta.hide_lead_expert ?? false,
+          inspection_report: s.inspection_report ?? fallbackMeta.inspection_report
+        };
+      });
+
       setManpowerList(manpowerData);
       setUnits(unitsData);
-      setSchedules(schedulesRes.data as Schedule[] || []);
+      setSchedules(enrichedSchedules);
       setClients(clientsData);
       setAbsences(absencesData as ManpowerAbsence[]);
       setTasks(tasksData);
@@ -936,6 +975,55 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     loadAllData();
   }, [activeUser]);
 
+  // Sinkronkan fallback metadata (hide_lead_expert / inspection_report) ke quick_links & localStorage jika kolom schedules belum dimigrasi
+  const syncScheduleMetaFallback = async (scheduleId: string, patchMeta: ScheduleMetaFallback) => {
+    if (!scheduleId) return;
+    const existingLocal = readLocalScheduleMetaMap()[scheduleId] || {};
+    const merged: ScheduleMetaFallback = { ...existingLocal, ...patchMeta };
+    writeLocalScheduleMeta(scheduleId, merged);
+
+    if (!isSupabaseConfigured || !supabase || scheduleId.startsWith('local-')) return;
+    try {
+      const metaUrl = `${SCHEDULE_META_URL_PREFIX}${scheduleId}`;
+      const { data: existingRows } = await supabase
+        .from('quick_links')
+        .select('id, created_by')
+        .eq('url', metaUrl)
+        .limit(1);
+
+      let finalMerged = merged;
+      if (existingRows && existingRows.length > 0 && existingRows[0].created_by) {
+        try {
+          const prevCloud = JSON.parse(existingRows[0].created_by);
+          if (prevCloud && typeof prevCloud === 'object') {
+            finalMerged = { ...prevCloud, ...merged };
+          }
+        } catch {}
+      }
+      const serialized = JSON.stringify(finalMerged);
+      if (existingRows && existingRows.length > 0) {
+        await supabase
+          .from('quick_links')
+          .update({ created_by: serialized })
+          .eq('id', existingRows[0].id);
+      } else {
+        await supabase
+          .from('quick_links')
+          .insert([{
+            title: `SYS_META_${scheduleId}`,
+            url: metaUrl,
+            emoji: '⚙️',
+            division: '__SYS_META__',
+            is_locked: true,
+            pin: '0000',
+            created_by: serialized
+          }]);
+      }
+    } catch (e) {
+      console.warn('Fallback sync schedule meta gagal:', e);
+    }
+  };
+
   // Handle saving a schedule directly on Supabase
   const handleSaveSchedule = async (scheduleData: Omit<Schedule, 'id'> & { id?: string }) => {
     try {
@@ -997,14 +1085,26 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
       if (editingSchedule && editingSchedule.id && !editingSchedule.id.startsWith('local-')) {
         // Edit flow
-        const updatedData = {
+        const updatedData: any = {
           ...scheduleData,
           updated_by: activeUser || undefined
         };
 
-        const { error } = await supabase.from('schedules').update(updatedData).eq('id', editingSchedule.id);
+        let { error } = await supabase.from('schedules').update(updatedData).eq('id', editingSchedule.id);
+        let usedMetaFallback = false;
+        if (error && isMissingScheduleColumnError(error.message)) {
+          usedMetaFallback = true;
+          const { hide_lead_expert: _h, inspection_report: _r, ...safePayload } = updatedData;
+          const retryRes = await supabase.from('schedules').update(safePayload).eq('id', editingSchedule.id);
+          error = retryRes.error;
+        }
         if (error) {
           throw new Error(`Gagal memperbarui jadwal di Supabase: ${error.message}`);
+        }
+        if (usedMetaFallback || scheduleData.hide_lead_expert !== undefined) {
+          await syncScheduleMetaFallback(editingSchedule.id, {
+            hide_lead_expert: Boolean(scheduleData.hide_lead_expert)
+          });
         }
 
         await loadAllData();
@@ -1044,19 +1144,32 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           created_by: activeUser || undefined
         };
 
-        const insertPayload = { ...newData };
-        delete (insertPayload as any).id; // Auto-generate primary key on Supabase side
+        const insertPayload: any = { ...newData };
+        delete insertPayload.id; // Auto-generate primary key on Supabase side
 
-        const { data, error } = await supabase.from('schedules').insert([insertPayload]).select('id');
+        let { data, error } = await supabase.from('schedules').insert([insertPayload]).select('id');
+        let usedMetaFallback = false;
+        if (error && isMissingScheduleColumnError(error.message)) {
+          usedMetaFallback = true;
+          const { hide_lead_expert: _h, inspection_report: _r, ...safeInsert } = insertPayload;
+          const retryRes = await supabase.from('schedules').insert([safeInsert]).select('id');
+          data = retryRes.data;
+          error = retryRes.error;
+        }
         if (error) {
           throw new Error(`Gagal menyimpan jadwal baru di Supabase: ${error.message}`);
+        }
+
+        const newId = data?.[0]?.id;
+        if (newId && (usedMetaFallback || scheduleData.hide_lead_expert)) {
+          await syncScheduleMetaFallback(newId, {
+            hide_lead_expert: Boolean(scheduleData.hide_lead_expert)
+          });
         }
 
         await loadAllData();
         setSummaryTrigger(p => p + 1); // trigger AI Summary recalculation
         setIsFormOpen(false);
-
-        const newId = data?.[0]?.id;
 
         // Format narasi kaya dan detail sesuai jenis agenda
         const notifMeta = formatScheduleNotification(
@@ -1224,6 +1337,73 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     } finally {
       setIsRefreshing(false);
     }
+  };
+
+  const handleSaveInspectionReport = async (
+    scheduleId: string,
+    report: InspectionReport,
+    markCompleted: boolean
+  ) => {
+    setActionError(null);
+    setSchedules(prev =>
+      prev.map(s =>
+        s.id === scheduleId
+          ? {
+              ...s,
+              inspection_report: report,
+              status: markCompleted ? 'Completed' : s.status,
+              updated_by: activeUser || s.updated_by
+            }
+          : s
+      )
+    );
+    writeLocalScheduleMeta(scheduleId, { inspection_report: report });
+
+    if (scheduleId.startsWith('local-') || !isSupabaseConfigured || !supabase) {
+      const localSchedules = getLocalSchedules();
+      const updated = localSchedules.map(s =>
+        s.id === scheduleId
+          ? {
+              ...s,
+              inspection_report: report,
+              status: markCompleted ? ('Completed' as const) : s.status,
+              updated_by: activeUser || s.updated_by
+            }
+          : s
+      );
+      saveLocalSchedules(updated);
+      return;
+    }
+
+    const updatePayload: any = {
+      inspection_report: report,
+      updated_by: activeUser || undefined
+    };
+    if (markCompleted) {
+      updatePayload.status = 'Completed';
+    }
+
+    let { error } = await supabase.from('schedules').update(updatePayload).eq('id', scheduleId);
+    if (error && isMissingScheduleColumnError(error.message)) {
+      if (markCompleted) {
+        const retryRes = await supabase
+          .from('schedules')
+          .update({ status: 'Completed', updated_by: activeUser || undefined })
+          .eq('id', scheduleId);
+        error = retryRes.error;
+      } else {
+        error = null;
+      }
+      await syncScheduleMetaFallback(scheduleId, { inspection_report: report });
+    } else if (!error) {
+      // Tetap sinkronkan cache meta lokal
+      writeLocalScheduleMeta(scheduleId, { inspection_report: report });
+    }
+
+    if (error) {
+      throw new Error(`Gagal menyimpan catatan hasil pemeriksaan: ${error.message}`);
+    }
+    setSummaryTrigger(p => p + 1);
   };
 
   const handleQuickAddSchedule = (dateStr: string) => {
@@ -1732,11 +1912,13 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 absences={absences}
                 tasks={tasks || []}
                 selectedDate={selectedDate}
+                activeUser={activeUser}
                 onSelectDate={setSelectedDate}
                 onEditSchedule={handleEditTrigger}
                 onDeleteSchedule={handleDeleteSchedule}
                 onQuickAddSchedule={handleQuickAddSchedule}
                 onUpdateScheduleStatus={handleUpdateScheduleStatus}
+                onSaveInspectionReport={handleSaveInspectionReport}
               />
 
               {/* Manpower & WhatsApp Dispatcher Row */}

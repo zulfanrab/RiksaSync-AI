@@ -23,12 +23,15 @@ import {
   Trash2, 
   ExternalLink, 
   Eye,
-  List
+  List,
+  ClipboardCheck
 } from 'lucide-react';
-import { Schedule, Unit, Manpower, ManpowerAbsence, TeamTask } from '../types';
+import { Schedule, Unit, Manpower, ManpowerAbsence, TeamTask, InspectionReport } from '../types';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import SuratTugasModal from './SuratTugasModal';
+import InspectionReportModal from './InspectionReportModal';
+import { getInspectionProgress } from '../lib/inspectionReport';
 import { toWibDate, getWibTimeParts } from '../lib/dateUtils';
 
 interface CalendarViewProps {
@@ -38,11 +41,13 @@ interface CalendarViewProps {
   absences: ManpowerAbsence[];
   tasks?: TeamTask[];
   selectedDate: string; // YYYY-MM-DD
+  activeUser?: string | null;
   onSelectDate: (dateStr: string) => void;
   onEditSchedule: (schedule: Schedule) => void;
   onDeleteSchedule: (id: string) => void;
   onQuickAddSchedule?: (dateStr: string) => void;
   onUpdateScheduleStatus?: (id: string, newStatus: Schedule['status']) => void;
+  onSaveInspectionReport?: (scheduleId: string, report: InspectionReport, markCompleted: boolean) => Promise<void>;
 }
 
 export default function CalendarView({
@@ -52,11 +57,13 @@ export default function CalendarView({
   absences = [],
   tasks = [],
   selectedDate,
+  activeUser,
   onSelectDate,
   onEditSchedule,
   onDeleteSchedule,
   onQuickAddSchedule,
-  onUpdateScheduleStatus
+  onUpdateScheduleStatus,
+  onSaveInspectionReport
 }: CalendarViewProps) {
   const parseLocalDate = (dateStr?: string): Date => {
     if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
@@ -73,6 +80,26 @@ export default function CalendarView({
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
   const [activeModalDate, setActiveModalDate] = useState<string | null>(null);
   const [suratTugasModalSchedule, setSuratTugasModalSchedule] = useState<Schedule | null>(null);
+  const [reportModalSchedule, setReportModalSchedule] = useState<Schedule | null>(null);
+
+  const renderReportBadge = (s: Schedule) => {
+    const prog = getInspectionProgress(s, units);
+    if (!prog.hasReport) return null;
+    const unitInfo = prog.totalUnits > 0 ? ` (${prog.doneUnits}/${prog.totalUnits} Unit)` : '';
+    const tone =
+      prog.status === 'Terlaksana Penuh'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : prog.status === 'Terlaksana Sebagian'
+          ? 'bg-amber-50 text-amber-700 border-amber-200'
+          : prog.status === 'Tertunda'
+            ? 'bg-rose-50 text-rose-700 border-rose-200'
+            : 'bg-indigo-50 text-indigo-700 border-indigo-200';
+    return (
+      <span className={`text-[8.5px] font-extrabold px-1.5 py-0.5 rounded-md border ${tone}`}>
+        📝 {prog.status}{unitInfo}
+      </span>
+    );
+  };
 
   // Close Date Detail Modal on Escape key
   useEffect(() => {
@@ -421,7 +448,7 @@ export default function CalendarView({
       }
       const unitCell = unitParts.join('\n') || '-';
 
-      const leadExpert = manpowerList.find(m => m.id === s.lead_expert_id)?.name || '';
+      const leadExpert = !s.hide_lead_expert ? (manpowerList.find(m => m.id === s.lead_expert_id)?.name || '') : '';
       const supportTeam = formatSupportNames(s.support_ids);
       const teamParts: string[] = [];
       if (leadExpert) teamParts.push(`Lead: ${leadExpert}`);
@@ -971,8 +998,9 @@ export default function CalendarView({
                     ) : (
                       <>
                         {daySchedules.map((s) => {
-                          const leadExpert = manpowerList.find(m => m.id === s.lead_expert_id);
+                          const leadExpert = !s.hide_lead_expert ? manpowerList.find(m => m.id === s.lead_expert_id) : undefined;
                           const badge = getAgendaBadgeInfo(s);
+                          const firstSupport = formatSupportNames(s.support_ids).split(',')[0]?.trim();
                           
                           const isUntil = Boolean(s.is_until_finished || !s.end_time);
                           const timeText = isUntil
@@ -988,13 +1016,13 @@ export default function CalendarView({
                                 setActiveModalDate(dateStr);
                               }}
                               className={`p-2 rounded-lg border text-[9px] leading-tight space-y-1 transition-all ${getStatusColor(s.status)} hover:border-slate-400 hover:shadow-xs cursor-pointer`}
-                              title={`${s.client_name} - Status: ${s.status} - Lead: ${leadExpert?.name || 'Tim'}`}
+                              title={`${s.client_name} - Status: ${s.status}${leadExpert ? ` - Lead: ${leadExpert.name}` : firstSupport ? ` - Tim: ${firstSupport}` : ''}`}
                             >
                               <div className="font-extrabold truncate text-slate-800">{badge.icon} {s.client_name}</div>
                               <div className="flex items-center justify-between text-[8px] text-slate-500 font-medium">
                                 <span className="font-mono">🕒 {timeText}</span>
                                 <span className="truncate max-w-[65px] font-sans font-bold text-slate-600">
-                                  {leadExpert ? leadExpert.name.split(' ')[0] : 'Tim'}
+                                  {leadExpert ? leadExpert.name.split(' ')[0] : (firstSupport || 'Tim')}
                                 </span>
                               </div>
                             </div>
@@ -1049,7 +1077,7 @@ export default function CalendarView({
 
               return monthSchedules.map((s) => {
                 const badge = getAgendaBadgeInfo(s);
-                const leadExpertName = manpowerList.find(m => m.id === s.lead_expert_id)?.name || '';
+                const leadExpertName = !s.hide_lead_expert ? (manpowerList.find(m => m.id === s.lead_expert_id)?.name || '') : '';
                 const supportNames = formatSupportNames(s.support_ids);
                 const isUntil = Boolean(s.is_until_finished || !s.end_time);
                 const timeText = isUntil
@@ -1077,6 +1105,7 @@ export default function CalendarView({
                         <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${getPriorityColor(s.priority)}`}>
                           {s.priority}
                         </span>
+                        {renderReportBadge(s)}
                       </div>
                       <h4 className="font-extrabold text-slate-800 text-xs sm:text-sm truncate">{s.client_name}</h4>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
@@ -1092,7 +1121,19 @@ export default function CalendarView({
                         )}
                       </div>
                     </div>
-                    <div className="pl-2.5 sm:pl-0 flex items-center gap-1.5 shrink-0">
+                    <div className="pl-2.5 sm:pl-0 flex items-center gap-1.5 shrink-0 flex-wrap">
+                      {onSaveInspectionReport && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setReportModalSchedule(s);
+                          }}
+                          className="text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-lg border border-emerald-200 cursor-pointer flex items-center gap-1"
+                        >
+                          <ClipboardCheck className="h-3 w-3" /> Hasil Riksa
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1123,9 +1164,9 @@ export default function CalendarView({
       </div>
 
       {/* Selected Day Projects List - Right 4 columns (Collapsible) */}
-      <div className={`${isSidebarOpen ? 'lg:col-span-4 flex flex-col gap-4' : 'hidden'} transition-all duration-300`}>
-        <div className="bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-4 sm:p-5 shadow-sm flex-1 flex flex-col">
-          <div className="mb-3 sm:mb-4 flex items-center justify-between">
+      <div className={`${isSidebarOpen ? 'lg:col-span-4 flex flex-col gap-4 lg:relative lg:min-h-[620px]' : 'hidden'} transition-all duration-300`}>
+        <div className="bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-4 sm:p-5 shadow-sm flex-1 flex flex-col lg:absolute lg:inset-0 lg:overflow-hidden">
+          <div className="mb-3 sm:mb-4 flex items-center justify-between shrink-0">
             {(() => {
               const isSunday = parseLocalDate(selectedDate).getDay() === 0;
               return (
@@ -1154,7 +1195,7 @@ export default function CalendarView({
             </button>
           </div>
 
-          <div className="space-y-3 overflow-y-auto flex-1 max-h-[380px] pr-1">
+          <div className="space-y-3 overflow-y-auto flex-1 min-h-0 max-h-[420px] lg:max-h-none pr-1">
             {selectedDaySchedules.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-10 text-center bg-slate-50/50 rounded-xl border border-slate-200 border-dashed h-full">
                 <AlertCircle className="h-8 w-8 text-slate-400 mb-2" />
@@ -1163,7 +1204,8 @@ export default function CalendarView({
               </div>
             ) : (
               selectedDaySchedules.map((s) => {
-                const leadExpertName = manpowerList.find(m => m.id === s.lead_expert_id)?.name || 'Belum Ditentukan';
+                const showLead = !s.hide_lead_expert && Boolean(s.lead_expert_id);
+                const leadExpertName = showLead ? (manpowerList.find(m => m.id === s.lead_expert_id)?.name || 'Belum Ditentukan') : '';
                 const supportNames = formatSupportNames(s.support_ids) || 'Tidak ada';
                 const badge = getAgendaBadgeInfo(s);
 
@@ -1201,6 +1243,7 @@ export default function CalendarView({
                             🔄 Sampai Selesai
                           </span>
                         )}
+                        {renderReportBadge(s)}
                       </div>
                       
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[10px] text-slate-500">
@@ -1239,13 +1282,15 @@ export default function CalendarView({
 
                       {/* Staff Plot */}
                       <div className="mt-2 pt-2 border-t border-slate-100 space-y-1">
+                        {showLead && (
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-slate-400 font-sans font-medium">Lead Expert:</span>
+                            <span className="text-slate-800 font-bold">{leadExpertName}</span>
+                          </div>
+                        )}
                         <div className="flex justify-between text-[10px]">
-                          <span className="text-slate-400 font-sans font-medium">Lead Expert:</span>
-                          <span className="text-slate-800 font-bold">{leadExpertName}</span>
-                        </div>
-                        <div className="flex justify-between text-[10px]">
-                          <span className="text-slate-400 font-sans font-medium">Support:</span>
-                          <span className="text-slate-600 font-medium truncate max-w-[120px]" title={supportNames}>
+                          <span className="text-slate-400 font-sans font-medium">{showLead ? 'Support:' : 'Tim Pelaksana:'}</span>
+                          <span className="text-slate-600 font-medium truncate max-w-[140px]" title={supportNames}>
                             {supportNames}
                           </span>
                         </div>
@@ -1286,7 +1331,17 @@ export default function CalendarView({
                           </div>
                         ) : <div />}
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {onSaveInspectionReport && (
+                            <button
+                              onClick={() => setReportModalSchedule(s)}
+                              className="text-[9px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded border border-emerald-200 transition-all cursor-pointer flex items-center gap-1"
+                              title="Catat Hasil Pemeriksaan, Progres Unit & Pengondisian Ajay"
+                            >
+                              <ClipboardCheck className="h-3 w-3" />
+                              Hasil Riksa
+                            </button>
+                          )}
                           <button
                             onClick={() => setSuratTugasModalSchedule(s)}
                             className="text-[9px] font-bold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded border border-blue-200 transition-all cursor-pointer flex items-center gap-1"
@@ -1322,12 +1377,12 @@ export default function CalendarView({
             const selectedDayAbsences = absences.filter(a => a.date === selectedDate);
             if (selectedDayAbsences.length === 0) return null;
             return (
-              <div className="mt-4 pt-4 border-t border-slate-200">
+              <div className="mt-4 pt-4 border-t border-slate-200 shrink-0">
                 <h4 className="font-bold text-slate-800 text-[10px] uppercase tracking-wider flex items-center gap-1.5 mb-2.5">
                   <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
                   <span>Tim Tidak Hadir ({selectedDayAbsences.length})</span>
                 </h4>
-                <div className="space-y-1.5 max-h-[150px] overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-[120px] overflow-y-auto pr-1">
                   {selectedDayAbsences.map(abs => {
                     const person = manpowerList.find(m => m.id === abs.manpower_id);
                     const badgeColor = abs.absence_type === 'Sakit' 
@@ -1362,12 +1417,12 @@ export default function CalendarView({
             const selectedDayTasks = tasks.filter(t => t.due_date === selectedDate);
             if (selectedDayTasks.length === 0) return null;
             return (
-              <div className="mt-4 pt-4 border-t border-slate-200">
+              <div className="mt-4 pt-4 border-t border-slate-200 shrink-0">
                 <h4 className="font-bold text-slate-800 text-[10px] uppercase tracking-wider flex items-center gap-1.5 mb-2.5">
                   <span className="h-2 w-2 rounded-full bg-indigo-500 shrink-0" />
                   <span>Tugas Tim ({selectedDayTasks.length})</span>
                 </h4>
-                <div className="space-y-2 max-h-[200px] overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-[150px] overflow-y-auto pr-1">
                   {selectedDayTasks.map(task => {
                     const ids = task.assignee_ids && task.assignee_ids.length > 0 ? task.assignee_ids : (task.assignee_id ? [task.assignee_id] : []);
                     const assigneeNames = ids.map(id => manpowerList.find(m => m.id === id)?.name).filter(Boolean).join(', ') || 'Tim';
@@ -1466,7 +1521,8 @@ export default function CalendarView({
                 }
 
                 return daySchedules.map((s) => {
-                  const leadExpertName = manpowerList.find(m => m.id === s.lead_expert_id)?.name || 'Belum Ditentukan';
+                  const showLead = !s.hide_lead_expert && Boolean(s.lead_expert_id);
+                  const leadExpertName = showLead ? (manpowerList.find(m => m.id === s.lead_expert_id)?.name || 'Belum Ditentukan') : '';
                   const supportNames = formatSupportNames(s.support_ids) || 'Tidak ada support';
                   const badge = getAgendaBadgeInfo(s);
 
@@ -1500,6 +1556,7 @@ export default function CalendarView({
                                   🔄 Sampai Selesai
                                 </span>
                               )}
+                              {renderReportBadge(s)}
                             </div>
                           </div>
 
@@ -1563,23 +1620,44 @@ export default function CalendarView({
                         )}
 
                         {/* Team Section */}
-                        <div className="mt-2.5 pt-2.5 border-t border-slate-200/60 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                          <div className="flex items-center gap-2 bg-white p-2 rounded-lg border border-slate-200">
-                            <Users className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                            <div className="truncate">
-                              <span className="text-[10px] text-slate-400 font-bold uppercase block">Lead Expert</span>
-                              <span className="font-extrabold text-slate-800 truncate block">{leadExpertName}</span>
+                        <div className={`mt-2.5 pt-2.5 border-t border-slate-200/60 grid grid-cols-1 ${showLead ? 'sm:grid-cols-2' : ''} gap-2 text-xs`}>
+                          {showLead && (
+                            <div className="flex items-center gap-2 bg-white p-2 rounded-lg border border-slate-200">
+                              <Users className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                              <div className="truncate">
+                                <span className="text-[10px] text-slate-400 font-bold uppercase block">Lead Expert</span>
+                                <span className="font-extrabold text-slate-800 truncate block">{leadExpertName}</span>
+                              </div>
                             </div>
-                          </div>
+                          )}
 
                           <div className="flex items-center gap-2 bg-white p-2 rounded-lg border border-slate-200">
                             <Users className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
                             <div className="truncate">
-                              <span className="text-[10px] text-slate-400 font-bold uppercase block">Support Manpower</span>
+                              <span className="text-[10px] text-slate-400 font-bold uppercase block">{showLead ? 'Support Manpower' : 'Tim Pelaksana'}</span>
                               <span className="font-semibold text-slate-700 truncate block" title={supportNames}>{supportNames}</span>
                             </div>
                           </div>
                         </div>
+
+                        {/* Ringkasan Hasil Pemeriksaan jika sudah diisi */}
+                        {s.inspection_report && getInspectionProgress(s, units).hasReport && (
+                          <div className="mt-2 p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200 text-[11px] space-y-1">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="font-extrabold text-emerald-800">
+                                📋 Hasil: {s.inspection_report.execution_status}
+                              </span>
+                              <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                                Ajay: {s.inspection_report.ajay_status}
+                              </span>
+                            </div>
+                            {s.inspection_report.constraints && (
+                              <p className="text-slate-600 line-clamp-2">
+                                <strong>Kendala:</strong> {s.inspection_report.constraints}
+                              </p>
+                            )}
+                          </div>
+                        )}
 
 
                         {/* Log signature */}
@@ -1615,6 +1693,18 @@ export default function CalendarView({
                           ) : <div />}
 
                           <div className="flex items-center gap-2 flex-wrap">
+                            {onSaveInspectionReport && (
+                              <button
+                                onClick={() => {
+                                  setReportModalSchedule(s);
+                                }}
+                                className="text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-200 transition-all flex items-center gap-1.5 cursor-pointer"
+                                title="Catat Hasil Pemeriksaan, Progres Unit & Pengondisian Ajay"
+                              >
+                                <ClipboardCheck className="h-3.5 w-3.5" />
+                                <span>Hasil Riksa</span>
+                              </button>
+                            )}
                             <button
                               onClick={() => {
                                 setSuratTugasModalSchedule(s);
@@ -1769,6 +1859,19 @@ export default function CalendarView({
         manpowerList={manpowerList}
         units={units}
       />
+
+      {/* Modal Catatan Hasil Pemeriksaan & Pengondisian Ajay */}
+      {onSaveInspectionReport && (
+        <InspectionReportModal
+          isOpen={!!reportModalSchedule}
+          schedule={reportModalSchedule}
+          units={units}
+          manpowerList={manpowerList}
+          activeUser={activeUser}
+          onClose={() => setReportModalSchedule(null)}
+          onSave={onSaveInspectionReport}
+        />
+      )}
     </div>
   );
 }

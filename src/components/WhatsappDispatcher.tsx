@@ -5,9 +5,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
-import { Copy, Check, Calendar, Smartphone, Info, Send, Clock, ExternalLink } from 'lucide-react';
+import { Copy, Check, Calendar, Smartphone, Info, Send, Clock, ExternalLink, ClipboardCheck } from 'lucide-react';
 import { Schedule, Manpower, Unit, ManpowerAbsence } from '../types';
 import { toWibDate } from '../lib/dateUtils';
+import { formatDailyRecapWhatsapp } from '../lib/inspectionReport';
 
 interface WhatsappDispatcherProps {
   schedules: Schedule[];
@@ -30,7 +31,8 @@ export default function WhatsappDispatcher({
   absences = [],
   selectedDate
 }: WhatsappDispatcherProps) {
-  const [activeTab, setActiveTab] = useState<'today' | 'weekly'>('today');
+  const [activeTab, setActiveTab] = useState<'today' | 'weekly' | 'report'>('today');
+  const [onlyIssues, setOnlyIssues] = useState(false);
   const [previewText, setPreviewText] = useState('');
   const [isCopied, setIsCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,7 +111,7 @@ export default function WhatsappDispatcher({
   };
 
   const getTeamNamesForSchedule = (s: Schedule): string[] => {
-    const lead = manpowerList.find(m => m.id === s.lead_expert_id);
+    const lead = !s.hide_lead_expert ? manpowerList.find(m => m.id === s.lead_expert_id) : undefined;
     const supports = (s.support_ids || [])
       .map(sid => manpowerList.find(m => m.id === sid)?.name || (sid.startsWith('vendor:') ? `${sid.substring(7)} (Vendor)` : null))
       .filter(Boolean) as string[];
@@ -267,10 +269,12 @@ export default function WhatsappDispatcher({
   useEffect(() => {
     if (activeTab === 'today') {
       setPreviewText(generateTodayText());
-    } else {
+    } else if (activeTab === 'weekly') {
       setPreviewText(generateWeeklyText());
+    } else {
+      setPreviewText(formatDailyRecapWhatsapp(schedules, manpowerList, units, selectedDate, onlyIssues));
     }
-  }, [activeTab, selectedDate, schedules, absences, manpowerList, units]);
+  }, [activeTab, onlyIssues, selectedDate, schedules, absences, manpowerList, units]);
 
   const handleCopy = async () => {
     let copied = false;
@@ -333,7 +337,7 @@ export default function WhatsappDispatcher({
       <div className="flex gap-1.5 p-1 bg-slate-100 rounded-xl">
         <button
           onClick={() => setActiveTab('today')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+          className={`flex-1 flex items-center justify-center gap-1 py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
             activeTab === 'today'
               ? 'bg-white text-slate-800 shadow-sm'
               : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50/50'
@@ -344,25 +348,52 @@ export default function WhatsappDispatcher({
         </button>
         <button
           onClick={() => setActiveTab('weekly')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+          className={`flex-1 flex items-center justify-center gap-1 py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
             activeTab === 'weekly'
               ? 'bg-white text-slate-800 shadow-sm'
               : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50/50'
           }`}
         >
           <Calendar className="h-3.5 w-3.5" />
-          Minggu Ini
+          Mingguan
+        </button>
+        <button
+          onClick={() => setActiveTab('report')}
+          className={`flex-1 flex items-center justify-center gap-1 py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
+            activeTab === 'report'
+              ? 'bg-white text-emerald-700 shadow-sm'
+              : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50/50'
+          }`}
+        >
+          <ClipboardCheck className="h-3.5 w-3.5" />
+          Hasil Riksa
         </button>
       </div>
 
       {/* Info Context */}
-      <div className="flex items-start gap-2 text-[10px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100 font-medium">
-        <Info className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
-        <p>
-          {activeTab === 'today'
-            ? `Menghasilkan rekap mendetail untuk hari terpilih: ${formatIndonesianDate(selectedDate)}.`
-            : `Menghasilkan rekap mingguan dari Senin s.d. Minggu yang berisi rekap hari-demi-hari.`}
-        </p>
+      <div className="space-y-2">
+        <div className="flex items-start gap-2 text-[10px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100 font-medium">
+          <Info className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+          <p>
+            {activeTab === 'today'
+              ? `Menghasilkan rekap agenda berangkat untuk tanggal ${formatIndonesianDate(selectedDate)}.`
+              : activeTab === 'weekly'
+                ? `Menghasilkan rekap mingguan dari Senin s.d. Minggu yang berisi rekap hari-demi-hari.`
+                : `Rekap hasil pemeriksaan, progres unit, kendala & pengondisian Ajay untuk ${formatIndonesianDate(selectedDate)}.`}
+          </p>
+        </div>
+
+        {activeTab === 'report' && (
+          <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-amber-800 bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-1.5 cursor-pointer w-full">
+            <input
+              type="checkbox"
+              checked={onlyIssues}
+              onChange={e => setOnlyIssues(e.target.checked)}
+              className="rounded text-amber-600 focus:ring-amber-500 h-3.5 w-3.5 cursor-pointer"
+            />
+            <span>Tampilkan hanya yang ada kendala / tertunda (atensi Ajay)</span>
+          </label>
+        )}
       </div>
 
       {/* Text Preview Box */}
@@ -379,7 +410,7 @@ export default function WhatsappDispatcher({
           />
           <div className="absolute top-2 right-2 flex items-center gap-1.5">
             <span className="text-[8px] uppercase tracking-widest font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              {activeTab === 'today' ? 'Harian' : 'Mingguan'}
+              {activeTab === 'today' ? 'Harian' : activeTab === 'weekly' ? 'Mingguan' : 'Hasil Riksa'}
             </span>
           </div>
         </div>

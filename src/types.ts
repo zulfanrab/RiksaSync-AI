@@ -35,6 +35,40 @@ export interface SupportTeamDetail {
   status_aktif?: boolean;
 }
 
+export type ExecutionOutcome =
+  | 'Belum Dilaporkan'
+  | 'Terlaksana Penuh'
+  | 'Terlaksana Sebagian'
+  | 'Tertunda';
+
+export type UnitCheckStatus = 'selesai' | 'belum' | 'kendala';
+
+export type AjayConditionStatus =
+  | 'Menunggu Dicek'
+  | 'Sedang Dikondisikan'
+  | 'Siap Laporan / BA'
+  | 'Jadwal Ulang'
+  | 'Selesai';
+
+export interface InspectionUnitCheck {
+  id: string;
+  name: string;
+  status: UnitCheckStatus;
+  note?: string;
+}
+
+export interface InspectionReport {
+  execution_status: ExecutionOutcome;
+  units_checklist: InspectionUnitCheck[];
+  constraints: string;
+  ajay_status: AjayConditionStatus;
+  ajay_notes: string;
+  reported_by?: string;
+  reported_at?: string;
+  conditioned_by?: string;
+  conditioned_at?: string;
+}
+
 export interface Schedule {
   id: string;
   client_name: string;
@@ -46,7 +80,8 @@ export interface Schedule {
   start_time?: string; // Optional HH:MM
   end_time?: string;   // Optional HH:MM
   unit_ids?: string[]; // Array of Unit IDs (optional for non-technical agendas)
-  lead_expert_id?: string; // Optional for non-technical agendas
+  lead_expert_id?: string | null; // Optional for non-technical agendas or when hide_lead_expert is true
+  hide_lead_expert?: boolean; // Opsi khusus Riksa Uji jika di lapangan tanpa Lead Expert / SKP
   support_ids: string[]; // Array of Support Manpower IDs / Participants
   support_team_details?: SupportTeamDetail[]; // Object detail support team untuk print PDF
   priority: 'P1' | 'P2' | 'P3'; // P1: Critical, P2: High, P3: Medium
@@ -58,6 +93,7 @@ export interface Schedule {
   manual_agenda?: string;      // Manual text input for 'Lainnya'
   is_until_finished?: boolean; // Until finished option
   location?: string;           // Meeting or Survey Location
+  inspection_report?: InspectionReport; // Catatan hasil pemeriksaan & pengondisian teknis (Ajay)
 }
 
 export interface Client {
