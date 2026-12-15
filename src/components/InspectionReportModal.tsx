@@ -112,13 +112,17 @@ export default function InspectionReportModal({
   useEffect(() => {
     if (!isOpen || !schedule) return;
     const existing = schedule.inspection_report;
-    setExecutionStatus(existing?.execution_status || 'Belum Dilaporkan');
+    const initialOutcome = existing?.execution_status || 'Belum Dilaporkan';
+    setExecutionStatus(initialOutcome);
     setChecklist(buildInitialChecklist(schedule, units));
     setConstraints(existing?.constraints || '');
     setAjayStatus(existing?.ajay_status || 'Menunggu Dicek');
     setAjayNotes(existing?.ajay_notes || '');
     setNewUnitName('');
-    setMarkCompleted(false);
+    setMarkCompleted(
+      schedule.status !== 'Completed' &&
+        initialOutcome !== 'Tertunda'
+    );
     setErrorMsg(null);
     setIsCopied(false);
   }, [isOpen, schedule, units]);
@@ -135,12 +139,17 @@ export default function InspectionReportModal({
   const setUnitStatus = (id: string, status: UnitCheckStatus) => {
     setChecklist(prev => {
       const next = prev.map(u => (u.id === id ? { ...u, status } : u));
-      // Bantu otomatis sarankan status keterlaksanaan jika masih "Belum Dilaporkan"
-      if (executionStatus === 'Belum Dilaporkan' && next.length > 0) {
+      // Bantu otomatis tentukan status keterlaksanaan dari progres unit
+      if (next.length > 0 && executionStatus !== 'Tertunda') {
         const allDone = next.every(u => u.status === 'selesai');
         const anyDone = next.some(u => u.status === 'selesai');
-        if (allDone) setExecutionStatus('Terlaksana Penuh');
-        else if (anyDone) setExecutionStatus('Terlaksana Sebagian');
+        if (allDone) {
+          setExecutionStatus('Terlaksana Penuh');
+          if (schedule.status !== 'Completed') setMarkCompleted(true);
+        } else if (anyDone) {
+          setExecutionStatus('Terlaksana Sebagian');
+          if (schedule.status !== 'Completed') setMarkCompleted(true);
+        }
       }
       return next;
     });
@@ -179,7 +188,19 @@ export default function InspectionReportModal({
     });
   };
 
-  const buildReportPayload = (): InspectionReport => {
+  const resolveFinalOutcome = (): ExecutionOutcome => {
+    if (executionStatus !== 'Belum Dilaporkan') return executionStatus;
+    if (checklist.length > 0) {
+      if (checklist.every(u => u.status === 'selesai')) return 'Terlaksana Penuh';
+      if (checklist.some(u => u.status === 'selesai')) return 'Terlaksana Sebagian';
+    }
+    if (markCompleted && (constraints.trim() || ajayNotes.trim() || ajayStatus !== 'Menunggu Dicek')) {
+      return 'Terlaksana Penuh';
+    }
+    return executionStatus;
+  };
+
+  const buildReportPayload = (outcomeOverride?: ExecutionOutcome): InspectionReport => {
     const existing = schedule.inspection_report;
     const nowIso = new Date().toISOString();
     const userLabel = activeUser || 'Tim Lapangan';
@@ -188,7 +209,7 @@ export default function InspectionReportModal({
       ajayNotes.trim() !== (existing?.ajay_notes || '').trim();
 
     return {
-      execution_status: executionStatus,
+      execution_status: outcomeOverride || executionStatus,
       units_checklist: checklist,
       constraints: constraints.trim(),
       ajay_status: ajayStatus,
@@ -205,7 +226,7 @@ export default function InspectionReportModal({
       schedule,
       manpowerList,
       units,
-      buildReportPayload()
+      buildReportPayload(resolveFinalOutcome())
     );
     let ok = false;
     try {
@@ -242,12 +263,13 @@ export default function InspectionReportModal({
     setIsSaving(true);
     setErrorMsg(null);
     try {
-      const payload = buildReportPayload();
-      await onSave(
-        schedule.id,
-        payload,
-        executionStatus === 'Terlaksana Penuh' && markCompleted
-      );
+      const finalOutcome = resolveFinalOutcome();
+      const payload = buildReportPayload(finalOutcome);
+      const shouldComplete =
+        schedule.status !== 'Completed' &&
+        markCompleted &&
+        finalOutcome !== 'Tertunda';
+      await onSave(schedule.id, payload, shouldComplete);
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Gagal menyimpan catatan hasil pemeriksaan.');
@@ -325,11 +347,8 @@ export default function InspectionReportModal({
                     type="button"
                     onClick={() => {
                       setExecutionStatus(opt.id);
-                      if (
-                        opt.id === 'Terlaksana Penuh' &&
-                        schedule.status !== 'Completed'
-                      ) {
-                        setMarkCompleted(true);
+                      if (schedule.status !== 'Completed') {
+                        setMarkCompleted(opt.id !== 'Tertunda' && opt.id !== 'Belum Dilaporkan');
                       }
                     }}
                     className={`px-3 py-2.5 rounded-xl border text-xs font-bold text-left transition-all cursor-pointer active:scale-98 ${
@@ -344,20 +363,19 @@ export default function InspectionReportModal({
               })}
             </div>
 
-            {executionStatus === 'Terlaksana Penuh' &&
-              schedule.status !== 'Completed' && (
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={markCompleted}
-                    onChange={e => setMarkCompleted(e.target.checked)}
-                    className="rounded text-emerald-600 focus:ring-emerald-500 h-4 w-4 cursor-pointer"
-                  />
-                  <span>
-                    Sekalian ubah status jadwal ini menjadi <strong>Completed</strong>
-                  </span>
-                </label>
-              )}
+            {schedule.status !== 'Completed' && executionStatus !== 'Tertunda' && (
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 cursor-pointer w-full">
+                <input
+                  type="checkbox"
+                  checked={markCompleted}
+                  onChange={e => setMarkCompleted(e.target.checked)}
+                  className="rounded text-emerald-600 focus:ring-emerald-500 h-4 w-4 cursor-pointer"
+                />
+                <span>
+                  Otomatis tandai jadwal ini menjadi <strong>Completed</strong> saat disimpan (tidak perlu ubah status dua kali)
+                </span>
+              </label>
+            )}
           </div>
 
           {/* 2. Checklist Progres Unit */}
