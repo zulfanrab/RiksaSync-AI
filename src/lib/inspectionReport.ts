@@ -5,6 +5,10 @@ import type {
   Schedule,
   Unit,
 } from '../types';
+import {
+  expandUnitDescriptionsToChecklist,
+  groupChecklistByBaseName,
+} from './unitQuantity';
 
 export const SCHEDULE_META_URL_PREFIX = 'sys://schedule-meta/';
 const LOCAL_META_KEY = 'riksasync_schedule_meta_v1';
@@ -12,6 +16,27 @@ const LOCAL_META_KEY = 'riksasync_schedule_meta_v1';
 export interface ScheduleMetaFallback {
   hide_lead_expert?: boolean;
   inspection_report?: InspectionReport;
+}
+
+export function addDaysIso(dateStr: string, days: number): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y, m - 1, d + days);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+export function getDayIndexLabel(schedule: Schedule, currentDate: string): string | null {
+  if (!schedule.start_date || !schedule.end_date || schedule.end_date <= schedule.start_date) {
+    return null;
+  }
+  const toUtc = (iso: string) => {
+    const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  const totalDays = Math.round((toUtc(schedule.end_date) - toUtc(schedule.start_date)) / 86400000) + 1;
+  const currentDay = Math.round((toUtc(currentDate) - toUtc(schedule.start_date)) / 86400000) + 1;
+  if (totalDays <= 1 || currentDay < 1 || currentDay > totalDays) return null;
+  return `Hari ${currentDay}/${totalDays}`;
 }
 
 export function createEmptyInspectionReport(
@@ -29,7 +54,7 @@ export function createEmptyInspectionReport(
 
 /**
  * Bangun daftar checklist unit otomatis dari inspection_report yang tersimpan,
- * atau fallback dari unit_descriptions / unit_ids pada jadwal.
+ * atau pecah dari unit_descriptions (+ Qty) / unit_ids pada jadwal.
  */
 export function buildInitialChecklist(
   schedule: Schedule,
@@ -45,31 +70,11 @@ export function buildInitialChecklist(
     }));
   }
 
-  const descItems = (schedule.unit_descriptions || [])
-    .map(d => d.trim())
-    .filter(Boolean);
-  if (descItems.length > 0) {
-    return descItems.map((name, idx) => ({
-      id: `desc-${idx}`,
-      name,
-      status: 'belum',
-      note: '',
-    }));
-  }
-
-  const unitItems = (schedule.unit_ids || [])
-    .map(uid => units.find(u => u.id === uid)?.unit_name)
-    .filter((n): n is string => Boolean(n));
-  if (unitItems.length > 0) {
-    return unitItems.map((name, idx) => ({
-      id: `unit-${idx}`,
-      name,
-      status: 'belum',
-      note: '',
-    }));
-  }
-
-  return [];
+  return expandUnitDescriptionsToChecklist(
+    schedule.unit_descriptions,
+    schedule.unit_ids,
+    units
+  );
 }
 
 export function getInspectionProgress(schedule: Schedule, units: Unit[]) {
@@ -162,6 +167,49 @@ function formatDateIndo(dateStr: string): string {
   return `${days[dt.getDay()]}, ${dt.getDate()} ${months[dt.getMonth()]} ${dt.getFullYear()}`;
 }
 
+function formatMonthIndo(dateStr: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) return dateStr;
+  const [y, m] = dateStr.slice(0, 10).split('-').map(Number);
+  const months = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+  ];
+  return `${months[m - 1] || ''} ${y}`;
+}
+
+function formatGroupedUnitsLines(checklist: InspectionUnitCheck[], compact = false): string[] {
+  const groups = groupChecklistByBaseName(checklist);
+  const lines: string[] = [];
+
+  groups.forEach((g, idx) => {
+    const total = g.items.length;
+    if (total === 1) {
+      const item = g.items[0];
+      const icon = item.status === 'selesai' ? '✅' : item.status === 'kendala' ? '⚠️' : '⏳';
+      const stLabel = item.status === 'selesai' ? 'Selesai' : item.status === 'kendala' ? 'Kendala' : 'Belum';
+      const noteTxt = item.note?.trim() ? ` (${item.note.trim()})` : '';
+      lines.push(`${compact ? '   ' : ''}${icon} ${compact ? '' : `${idx + 1}. `}${g.baseName} — ${stLabel}${noteTxt}`);
+      return;
+    }
+
+    const remaining = g.pending + g.issues;
+    const icon = remaining === 0 ? '✅' : g.done > 0 ? '🟡' : g.issues > 0 ? '⚠️' : '⏳';
+    const remInfo = remaining > 0 ? ` · Sisa ${remaining} unit` : '';
+    lines.push(`${compact ? '   ' : ''}${icon} ${compact ? '' : `${idx + 1}. `}${g.baseName}: ${g.done}/${total} Selesai${remInfo}`);
+
+    // Tampilkan catatan spesifik per nomor unit jika ada
+    g.items.forEach(item => {
+      if (item.status === 'kendala' || item.note?.trim()) {
+        const subIcon = item.status === 'kendala' ? '⚠️' : item.status === 'selesai' ? '✅' : '⏳';
+        const subNote = item.note?.trim() ? `: ${item.note.trim()}` : ' (Kendala)';
+        lines.push(`     ${subIcon} ${item.name}${subNote}`);
+      }
+    });
+  });
+
+  return lines;
+}
+
 export function formatSingleReportWhatsapp(
   schedule: Schedule,
   manpowerList: Manpower[],
@@ -173,6 +221,7 @@ export function formatSingleReportWhatsapp(
     ? report.units_checklist
     : buildInitialChecklist(schedule, units);
   const doneCount = checklist.filter(u => u.status === 'selesai').length;
+  const remainingCount = Math.max(0, checklist.length - doneCount);
 
   const agendaLabel =
     schedule.agenda_type === 'Lainnya'
@@ -188,22 +237,24 @@ export function formatSingleReportWhatsapp(
           ? '🔴'
           : '⏳';
 
-  const unitSummary = checklist.length > 0 ? ` (${doneCount}/${checklist.length} Unit)` : '';
+  const unitSummary = checklist.length > 0
+    ? ` (${doneCount}/${checklist.length} Unit${remainingCount > 0 ? `, Sisa ${remainingCount}` : ''})`
+    : '';
+
+  const dateDisplay = schedule.end_date && schedule.end_date > schedule.start_date
+    ? `${formatDateIndo(schedule.start_date)} s.d. ${formatDateIndo(schedule.end_date)}`
+    : formatDateIndo(schedule.start_date);
 
   let text = `*LAPORAN HASIL PEMERIKSAAN*\n`;
   text += `🏢 Klien: *${schedule.client_name}*\n`;
   text += `⚙️ Kegiatan: ${agendaLabel}\n`;
-  text += `📅 Tanggal: ${formatDateIndo(schedule.start_date)}\n`;
+  text += `📅 Tanggal: ${dateDisplay}\n`;
   text += `👥 Tim: ${formatTeamNames(schedule, manpowerList)}\n`;
   text += `📌 Status: ${statusEmoji} *${report.execution_status.toUpperCase()}${unitSummary}*\n`;
 
   if (checklist.length > 0) {
     text += `\n*Rincian Unit:*\n`;
-    checklist.forEach((u, idx) => {
-      const icon = u.status === 'selesai' ? '✅' : u.status === 'kendala' ? '⚠️' : '⏳';
-      const stLabel = u.status === 'selesai' ? 'Selesai' : u.status === 'kendala' ? 'Kendala' : 'Belum';
-      text += `${icon} ${idx + 1}. ${u.name} — ${stLabel}${u.note?.trim() ? ` (${u.note.trim()})` : ''}\n`;
-    });
+    text += formatGroupedUnitsLines(checklist, false).join('\n') + '\n';
   }
 
   if (report.constraints?.trim()) {
@@ -227,58 +278,103 @@ export function formatSingleReportWhatsapp(
   return text;
 }
 
-export function formatDailyRecapWhatsapp(
+export function formatPeriodTechnicalRecapWhatsapp(
   schedules: Schedule[],
   manpowerList: Manpower[],
   units: Unit[],
   selectedDate: string,
+  period: 'daily' | 'weekly' | 'monthly',
   onlyIssues = false
 ): string {
-  const daySchedules = schedules.filter(s => {
-    const endDate = s.end_date || s.start_date;
-    return Boolean(s.start_date) && selectedDate >= s.start_date && selectedDate <= endDate;
-  });
+  const [y, m, d] = (selectedDate || '').slice(0, 10).split('-').map(Number);
+  const baseDate = y && m && d ? new Date(y, m - 1, d) : new Date();
+  const fmt = (dt: Date) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+
+  let rangeStart = selectedDate;
+  let rangeEnd = selectedDate;
+  let titlePeriod = formatDateIndo(selectedDate);
+
+  if (period === 'weekly') {
+    const day = baseDate.getDay();
+    const diffToMon = baseDate.getDate() - day + (day === 0 ? -6 : 1);
+    const mon = new Date(baseDate.getFullYear(), baseDate.getMonth(), diffToMon);
+    const sun = new Date(mon);
+    sun.setDate(mon.getDate() + 6);
+    rangeStart = fmt(mon);
+    rangeEnd = fmt(sun);
+    titlePeriod = `${formatDateIndo(rangeStart)} s.d. ${formatDateIndo(rangeEnd)}`;
+  } else if (period === 'monthly') {
+    const first = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+    const last = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0);
+    rangeStart = fmt(first);
+    rangeEnd = fmt(last);
+    titlePeriod = `Bulan ${formatMonthIndo(selectedDate)}`;
+  }
+
+  const matchedSchedules = schedules
+    .filter(s => {
+      if (!s.start_date) return false;
+      const endDate = s.end_date || s.start_date;
+      return s.start_date <= rangeEnd && endDate >= rangeStart;
+    })
+    .sort((a, b) => a.start_date.localeCompare(b.start_date));
 
   const filtered = onlyIssues
-    ? daySchedules.filter(s => {
+    ? matchedSchedules.filter(s => {
         const prog = getInspectionProgress(s, units);
         return (
           prog.status === 'Terlaksana Sebagian' ||
           prog.status === 'Tertunda' ||
           prog.issueUnits > 0 ||
+          prog.pendingUnits > 0 && prog.hasReport ||
           Boolean(s.inspection_report?.constraints?.trim())
         );
       })
-    : daySchedules;
+    : matchedSchedules;
 
-  let text = onlyIssues
-    ? `*REKAP KENDALA & TINDAK LANJUT RIKSA*\n`
-    : `*REKAP HASIL PEMERIKSAAN HARIAN*\n`;
-  text += `📅 ${formatDateIndo(selectedDate)}\n`;
+  const headerTitle = onlyIssues
+    ? '*REPORT KENDALA & SISA UNIT (AJAY)*'
+    : period === 'daily'
+      ? '*REPORT TEKNIS HARIAN (AJAY)*'
+      : period === 'weekly'
+        ? '*REPORT TEKNIS MINGGUAN (AJAY)*'
+        : '*REPORT TEKNIS BULANAN (AJAY)*';
+
+  let text = `${headerTitle}\n`;
+  text += `📅 ${titlePeriod}\n`;
   text += `━━━━━━━━━━━━━━━━━━\n\n`;
 
-  if (daySchedules.length === 0) {
-    text += `• Tidak ada jadwal kegiatan pada tanggal ini.\n`;
-    return text + `\n_made by: AksaraSyncAI_`;
+  if (matchedSchedules.length === 0) {
+    text += `• Tidak ada jadwal kegiatan pada periode ini.\n\n_made by: AksaraSyncAI_`;
+    return text;
   }
 
   let fullCount = 0;
   let partialCount = 0;
   let delayedCount = 0;
   let unrepCount = 0;
-  daySchedules.forEach(s => {
-    const st = getInspectionProgress(s, units).status;
-    if (st === 'Terlaksana Penuh') fullCount++;
-    else if (st === 'Terlaksana Sebagian') partialCount++;
-    else if (st === 'Tertunda') delayedCount++;
+  let totalAllUnits = 0;
+  let totalDoneUnits = 0;
+
+  matchedSchedules.forEach(s => {
+    const prog = getInspectionProgress(s, units);
+    totalAllUnits += prog.totalUnits;
+    totalDoneUnits += prog.doneUnits;
+    if (prog.status === 'Terlaksana Penuh') fullCount++;
+    else if (prog.status === 'Terlaksana Sebagian') partialCount++;
+    else if (prog.status === 'Tertunda') delayedCount++;
     else unrepCount++;
   });
 
-  text += `📊 Ringkasan (${daySchedules.length} Jadwal): ✅ ${fullCount} Penuh | 🟡 ${partialCount} Sebagian | 🔴 ${delayedCount} Tertunda | ⏳ ${unrepCount} Belum Lapor\n\n`;
+  text += `📊 *Ringkasan (${matchedSchedules.length} Jadwal`;
+  if (totalAllUnits > 0) text += ` · ${totalDoneUnits}/${totalAllUnits} Unit Selesai`;
+  text += `):*\n`;
+  text += `✅ ${fullCount} Penuh | 🟡 ${partialCount} Sebagian | 🔴 ${delayedCount} Tertunda | ⏳ ${unrepCount} Belum Lapor\n\n`;
 
   if (filtered.length === 0) {
-    text += `✅ Tidak ada kendala atau jadwal tertunda pada tanggal ini.\n`;
-    return text + `\n_made by: AksaraSyncAI_`;
+    text += `✅ Tidak ada kendala atau sisa unit tertunda pada periode ini.\n\n_made by: AksaraSyncAI_`;
+    return text;
   }
 
   filtered.forEach((s, idx) => {
@@ -295,17 +391,20 @@ export function formatDailyRecapWhatsapp(
             : '⏳';
     const agendaLabel =
       s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
+    const dayTag = period === 'daily' ? getDayIndexLabel(s, selectedDate) : null;
+    const dateTag = period !== 'daily'
+      ? ` · ${s.start_date}${s.end_date && s.end_date > s.start_date ? ` s.d. ${s.end_date}` : ''}`
+      : '';
 
-    text += `*${idx + 1}. ${statusIcon} ${s.client_name}* (${agendaLabel})\n`;
+    text += `*${idx + 1}. ${statusIcon} ${s.client_name}* (${agendaLabel}${dayTag ? ` · ${dayTag}` : ''}${dateTag})\n`;
     text += `• Tim: ${formatTeamNames(s, manpowerList)}\n`;
     text += `• Hasil: *${prog.status}*${prog.totalUnits > 0 ? ` — ${prog.doneUnits}/${prog.totalUnits} Unit selesai` : ''}\n`;
 
-    if (checklist.length > 0 && (prog.issueUnits > 0 || prog.pendingUnits > 0) && prog.hasReport) {
-      const pendingOrIssue = checklist.filter(u => u.status !== 'selesai');
-      pendingOrIssue.forEach(u => {
-        const icon = u.status === 'kendala' ? '⚠️' : '⏳';
-        text += `   ${icon} ${u.name}${u.note?.trim() ? ` (${u.note.trim()})` : ''}\n`;
-      });
+    if (checklist.length > 0 && prog.hasReport) {
+      const groupedLines = formatGroupedUnitsLines(checklist, true);
+      if (groupedLines.length > 0) {
+        text += groupedLines.join('\n') + '\n';
+      }
     }
 
     if (report?.constraints?.trim()) {
@@ -319,4 +418,21 @@ export function formatDailyRecapWhatsapp(
 
   text += `_made by: AksaraSyncAI_`;
   return text;
+}
+
+export function formatDailyRecapWhatsapp(
+  schedules: Schedule[],
+  manpowerList: Manpower[],
+  units: Unit[],
+  selectedDate: string,
+  onlyIssues = false
+): string {
+  return formatPeriodTechnicalRecapWhatsapp(
+    schedules,
+    manpowerList,
+    units,
+    selectedDate,
+    'daily',
+    onlyIssues
+  );
 }

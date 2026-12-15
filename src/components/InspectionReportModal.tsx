@@ -6,6 +6,7 @@ import {
   Clock,
   AlertTriangle,
   Plus,
+  Minus,
   Trash2,
   Copy,
   Check,
@@ -13,6 +14,10 @@ import {
   Loader2,
   Wrench,
   UserCheck,
+  CalendarPlus,
+  CornerDownRight,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type {
   AjayConditionStatus,
@@ -25,9 +30,15 @@ import type {
   UnitCheckStatus,
 } from '../types';
 import {
+  addDaysIso,
   buildInitialChecklist,
   formatSingleReportWhatsapp,
 } from '../lib/inspectionReport';
+import {
+  buildRemainingUnitDescriptions,
+  groupChecklistByBaseName,
+} from '../lib/unitQuantity';
+import { toWibDate } from '../lib/dateUtils';
 
 interface InspectionReportModalProps {
   isOpen: boolean;
@@ -39,8 +50,14 @@ interface InspectionReportModalProps {
   onSave: (
     scheduleId: string,
     report: InspectionReport,
-    markScheduleCompleted: boolean
+    markScheduleCompleted: boolean,
+    newEndDate?: string
   ) => Promise<void>;
+  onCreateContinuation?: (
+    sourceSchedule: Schedule,
+    report: InspectionReport,
+    remainingDescriptions: string[]
+  ) => void;
 }
 
 const OUTCOME_OPTIONS: {
@@ -95,6 +112,7 @@ export default function InspectionReportModal({
   activeUser,
   onClose,
   onSave,
+  onCreateContinuation,
 }: InspectionReportModalProps) {
   const [executionStatus, setExecutionStatus] =
     useState<ExecutionOutcome>('Belum Dilaporkan');
@@ -104,6 +122,8 @@ export default function InspectionReportModal({
     useState<AjayConditionStatus>('Menunggu Dicek');
   const [ajayNotes, setAjayNotes] = useState('');
   const [newUnitName, setNewUnitName] = useState('');
+  const [newUnitQty, setNewUnitQty] = useState(1);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [markCompleted, setMarkCompleted] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
@@ -113,15 +133,20 @@ export default function InspectionReportModal({
     if (!isOpen || !schedule) return;
     const existing = schedule.inspection_report;
     const initialOutcome = existing?.execution_status || 'Belum Dilaporkan';
+    const initialList = buildInitialChecklist(schedule, units);
     setExecutionStatus(initialOutcome);
-    setChecklist(buildInitialChecklist(schedule, units));
+    setChecklist(initialList);
     setConstraints(existing?.constraints || '');
     setAjayStatus(existing?.ajay_status || 'Menunggu Dicek');
     setAjayNotes(existing?.ajay_notes || '');
     setNewUnitName('');
+    setNewUnitQty(1);
+    setExpandedGroups({});
+    // Hanya otomatis centang Completed jika belum Completed & bukan Tertunda/Terlaksana Sebagian (agar jadwal 2 hari tidak tertutup prematur di hari ke-1)
     setMarkCompleted(
       schedule.status !== 'Completed' &&
-        initialOutcome !== 'Tertunda'
+        (initialOutcome === 'Terlaksana Penuh' ||
+          initialOutcome === 'Belum Dilaporkan')
     );
     setErrorMsg(null);
     setIsCopied(false);
@@ -131,32 +156,71 @@ export default function InspectionReportModal({
     const total = checklist.length;
     const done = checklist.filter(u => u.status === 'selesai').length;
     const issues = checklist.filter(u => u.status === 'kendala').length;
-    return { total, done, issues };
+    const remaining = Math.max(0, total - done);
+    return { total, done, issues, remaining };
   }, [checklist]);
 
+  const groupedUnits = useMemo(
+    () => groupChecklistByBaseName(checklist),
+    [checklist]
+  );
+
+  const remainingDescriptions = useMemo(
+    () => buildRemainingUnitDescriptions(checklist),
+    [checklist]
+  );
+
   if (!isOpen || !schedule) return null;
+
+  const syncOutcomeFromList = (next: InspectionUnitCheck[]) => {
+    if (next.length === 0 || executionStatus === 'Tertunda') return;
+    const allDone = next.every(u => u.status === 'selesai');
+    const anyDone = next.some(u => u.status === 'selesai');
+    if (allDone) {
+      setExecutionStatus('Terlaksana Penuh');
+      if (schedule.status !== 'Completed') setMarkCompleted(true);
+    } else if (anyDone) {
+      setExecutionStatus('Terlaksana Sebagian');
+      setMarkCompleted(false);
+    }
+  };
 
   const setUnitStatus = (id: string, status: UnitCheckStatus) => {
     setChecklist(prev => {
       const next = prev.map(u => (u.id === id ? { ...u, status } : u));
-      // Bantu otomatis tentukan status keterlaksanaan dari progres unit
-      if (next.length > 0 && executionStatus !== 'Tertunda') {
-        const allDone = next.every(u => u.status === 'selesai');
-        const anyDone = next.some(u => u.status === 'selesai');
-        if (allDone) {
-          setExecutionStatus('Terlaksana Penuh');
-          if (schedule.status !== 'Completed') setMarkCompleted(true);
-        } else if (anyDone) {
-          setExecutionStatus('Terlaksana Sebagian');
-          if (schedule.status !== 'Completed') setMarkCompleted(true);
-        }
-      }
+      syncOutcomeFromList(next);
       return next;
     });
   };
 
   const setUnitNote = (id: string, note: string) => {
     setChecklist(prev => prev.map(u => (u.id === id ? { ...u, note } : u)));
+  };
+
+  const adjustGroupDoneCount = (baseName: string, targetDone: number) => {
+    setChecklist(prev => {
+      const matchingIds = prev
+        .filter(item => {
+          const itemBase = item.name.replace(/\s+#\d+\s*$/, '').trim() || item.name;
+          return itemBase === baseName;
+        })
+        .map(i => i.id);
+
+      const clamped = Math.max(0, Math.min(matchingIds.length, targetDone));
+      const doneSet = new Set(matchingIds.slice(0, clamped));
+      const next = prev.map(item => {
+        if (!matchingIds.includes(item.id)) return item;
+        if (doneSet.has(item.id)) {
+          return { ...item, status: 'selesai' as UnitCheckStatus };
+        }
+        return {
+          ...item,
+          status: (item.status === 'kendala' ? 'kendala' : 'belum') as UnitCheckStatus,
+        };
+      });
+      syncOutcomeFromList(next);
+      return next;
+    });
   };
 
   const handleMarkAllDone = () => {
@@ -168,11 +232,24 @@ export default function InspectionReportModal({
   const handleAddUnit = () => {
     const name = newUnitName.trim();
     if (!name) return;
-    setChecklist(prev => [
-      ...prev,
-      { id: `extra-${Date.now()}`, name, status: 'belum', note: '' },
-    ]);
+    const qty = Math.max(1, Math.min(100, Math.round(newUnitQty) || 1));
+    const ts = Date.now();
+    const added: InspectionUnitCheck[] = [];
+    if (qty === 1) {
+      added.push({ id: `extra-${ts}`, name, status: 'belum', note: '' });
+    } else {
+      for (let i = 1; i <= qty; i++) {
+        added.push({
+          id: `extra-${ts}-${i}`,
+          name: `${name} #${i}`,
+          status: 'belum',
+          note: '',
+        });
+      }
+    }
+    setChecklist(prev => [...prev, ...added]);
     setNewUnitName('');
+    setNewUnitQty(1);
   };
 
   const handleRemoveUnit = (id: string) => {
@@ -194,7 +271,10 @@ export default function InspectionReportModal({
       if (checklist.every(u => u.status === 'selesai')) return 'Terlaksana Penuh';
       if (checklist.some(u => u.status === 'selesai')) return 'Terlaksana Sebagian';
     }
-    if (markCompleted && (constraints.trim() || ajayNotes.trim() || ajayStatus !== 'Menunggu Dicek')) {
+    if (
+      markCompleted &&
+      (constraints.trim() || ajayNotes.trim() || ajayStatus !== 'Menunggu Dicek')
+    ) {
       return 'Terlaksana Penuh';
     }
     return executionStatus;
@@ -203,13 +283,31 @@ export default function InspectionReportModal({
   const buildReportPayload = (outcomeOverride?: ExecutionOutcome): InspectionReport => {
     const existing = schedule.inspection_report;
     const nowIso = new Date().toISOString();
+    const todayIso = toWibDate(new Date());
     const userLabel = activeUser || 'Tim Lapangan';
+    const finalOutcome = outcomeOverride || executionStatus;
     const ajayChanged =
       ajayStatus !== (existing?.ajay_status || 'Menunggu Dicek') ||
       ajayNotes.trim() !== (existing?.ajay_notes || '').trim();
 
+    const prevLogs = Array.isArray(existing?.daily_logs) ? [...existing.daily_logs] : [];
+    const doneNow = checklist.filter(u => u.status === 'selesai').length;
+    const totalNow = checklist.length;
+    const newLog = {
+      date: todayIso,
+      done_count: doneNow,
+      total_count: totalNow,
+      summary: `${finalOutcome}${totalNow > 0 ? ` (${doneNow}/${totalNow} Unit)` : ''}`,
+      updated_by: userLabel,
+      updated_at: nowIso,
+    };
+    const existingIdx = prevLogs.findIndex(l => l.date === todayIso);
+    if (existingIdx >= 0) prevLogs[existingIdx] = newLog;
+    else prevLogs.push(newLog);
+
     return {
-      execution_status: outcomeOverride || executionStatus,
+      ...existing,
+      execution_status: finalOutcome,
       units_checklist: checklist,
       constraints: constraints.trim(),
       ajay_status: ajayStatus,
@@ -218,6 +316,7 @@ export default function InspectionReportModal({
       reported_at: nowIso,
       conditioned_by: ajayChanged ? userLabel : existing?.conditioned_by,
       conditioned_at: ajayChanged ? nowIso : existing?.conditioned_at,
+      daily_logs: prevLogs.slice(-14),
     };
   };
 
@@ -278,10 +377,51 @@ export default function InspectionReportModal({
     }
   };
 
+  const handleExtendOneDay = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    setErrorMsg(null);
+    try {
+      const baseEnd = schedule.end_date || schedule.start_date;
+      const nextEnd = addDaysIso(baseEnd, 1);
+      const finalOutcome =
+        executionStatus === 'Belum Dilaporkan' ? 'Terlaksana Sebagian' : executionStatus;
+      const payload = buildReportPayload(finalOutcome);
+      await onSave(schedule.id, payload, false, nextEnd);
+      onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal memperpanjang tanggal jadwal.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleLaunchContinuation = async () => {
+    if (isSaving || !onCreateContinuation) return;
+    setIsSaving(true);
+    setErrorMsg(null);
+    try {
+      const finalOutcome =
+        executionStatus === 'Belum Dilaporkan' ? 'Terlaksana Sebagian' : executionStatus;
+      const payload = buildReportPayload(finalOutcome);
+      await onSave(schedule.id, payload, false);
+      onClose();
+      onCreateContinuation(schedule, payload, remainingDescriptions);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal menyiapkan jadwal lanjutan.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const agendaLabel =
     schedule.agenda_type === 'Lainnya'
       ? schedule.manual_agenda || 'Lainnya'
       : schedule.agenda_type || 'Riksa Uji';
+
+  const nextDayCandidate = addDaysIso(schedule.end_date || schedule.start_date, 1);
+  const showMultiDayFollowup =
+    remainingDescriptions.length > 0 && executionStatus !== 'Terlaksana Penuh';
 
   return (
     <div
@@ -348,7 +488,7 @@ export default function InspectionReportModal({
                     onClick={() => {
                       setExecutionStatus(opt.id);
                       if (schedule.status !== 'Completed') {
-                        setMarkCompleted(opt.id !== 'Tertunda' && opt.id !== 'Belum Dilaporkan');
+                        setMarkCompleted(opt.id === 'Terlaksana Penuh');
                       }
                     }}
                     className={`px-3 py-2.5 rounded-xl border text-xs font-bold text-left transition-all cursor-pointer active:scale-98 ${
@@ -372,13 +512,15 @@ export default function InspectionReportModal({
                   className="rounded text-emerald-600 focus:ring-emerald-500 h-4 w-4 cursor-pointer"
                 />
                 <span>
-                  Otomatis tandai jadwal ini menjadi <strong>Completed</strong> saat disimpan (tidak perlu ubah status dua kali)
+                  {executionStatus === 'Terlaksana Sebagian'
+                    ? 'Tandai jadwal ini Completed (centang hanya jika tidak dilanjut di hari lain)'
+                    : 'Otomatis tandai jadwal ini menjadi Completed saat disimpan'}
                 </span>
               </label>
             )}
           </div>
 
-          {/* 2. Checklist Progres Unit */}
+          {/* 2. Checklist Progres Unit (Tergrup by Nama Unit + Qty) */}
           <div className="space-y-2.5 bg-slate-50/70 p-3.5 rounded-2xl border border-slate-200">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
@@ -388,7 +530,7 @@ export default function InspectionReportModal({
                 </label>
                 <p className="text-[10px] text-slate-500 font-medium">
                   {stats.total > 0
-                    ? `${stats.done}/${stats.total} unit selesai${stats.issues > 0 ? ` · ${stats.issues} kendala` : ''}`
+                    ? `${stats.done}/${stats.total} unit selesai${stats.remaining > 0 ? ` · Sisa ${stats.remaining} unit` : ''}${stats.issues > 0 ? ` · ${stats.issues} kendala` : ''}`
                     : 'Belum ada unit tercatat di jadwal — tambahkan di bawah jika perlu'}
                 </p>
               </div>
@@ -403,84 +545,164 @@ export default function InspectionReportModal({
               )}
             </div>
 
-            {checklist.length > 0 && (
-              <div className="space-y-2">
-                {checklist.map((u, idx) => (
-                  <div
-                    key={u.id}
-                    className={`p-2.5 rounded-xl border bg-white space-y-2 ${
-                      u.status === 'selesai'
-                        ? 'border-emerald-200'
-                        : u.status === 'kendala'
-                          ? 'border-amber-300 bg-amber-50/20'
-                          : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-800 leading-snug">
-                        {idx + 1}. {u.name}
-                      </span>
-                      {u.id.startsWith('extra-') && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveUnit(u.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
-                          title="Hapus unit tambahan"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+            {groupedUnits.length > 0 && (
+              <div className="space-y-2.5">
+                {groupedUnits.map(group => {
+                  const total = group.items.length;
+                  const isMulti = total > 1;
+                  const isExpanded =
+                    !isMulti ||
+                    expandedGroups[group.baseName] === true ||
+                    total <= 5 ||
+                    group.issues > 0;
+
+                  return (
+                    <div
+                      key={group.baseName}
+                      className={`rounded-xl border bg-white p-2.5 space-y-2 ${
+                        group.done === total
+                          ? 'border-emerald-200'
+                          : group.issues > 0
+                            ? 'border-amber-300 bg-amber-50/15'
+                            : 'border-slate-200'
+                      }`}
+                    >
+                      {isMulti && (
+                        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 pb-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-slate-800 truncate">
+                              {group.baseName}
+                            </p>
+                            <p className="text-[10px] font-semibold text-slate-500">
+                              <span className="text-emerald-700 font-bold">{group.done}/{total}</span> selesai
+                              {group.pending + group.issues > 0 && (
+                                <span className="text-amber-700"> · Sisa {group.pending + group.issues} unit</span>
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => adjustGroupDoneCount(group.baseName, group.done - 1)}
+                              disabled={group.done <= 0}
+                              className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                              title="Kurangi jumlah selesai"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="text-xs font-mono font-black px-2 text-slate-800">
+                              {group.done}/{total}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => adjustGroupDoneCount(group.baseName, group.done + 1)}
+                              disabled={group.done >= total}
+                              className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 disabled:opacity-40 cursor-pointer"
+                              title="Tambah 1 unit selesai"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGroups(prev => ({
+                                  ...prev,
+                                  [group.baseName]: !isExpanded,
+                                }))
+                              }
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 cursor-pointer"
+                              title={isExpanded ? 'Sembunyikan rincian unit' : 'Lihat rincian per unit'}
+                            >
+                              {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {isExpanded && (
+                        <div className="space-y-2">
+                          {group.items.map(u => (
+                            <div
+                              key={u.id}
+                              className={`p-2 rounded-lg border space-y-1.5 ${
+                                u.status === 'selesai'
+                                  ? 'border-emerald-200 bg-emerald-50/25'
+                                  : u.status === 'kendala'
+                                    ? 'border-amber-300 bg-amber-50/30'
+                                    : 'border-slate-200 bg-slate-50/40'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-800 leading-snug">
+                                  {u.name}
+                                </span>
+                                {u.id.startsWith('extra-') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveUnit(u.id)}
+                                    className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                    title="Hapus unit tambahan"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setUnitStatus(u.id, 'selesai')}
+                                  className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                                    u.status === 'selesai'
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="h-3 w-3" /> Selesai
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setUnitStatus(u.id, 'belum')}
+                                  className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                                    u.status === 'belum'
+                                      ? 'bg-slate-700 text-white border-slate-700'
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <Clock className="h-3 w-3" /> Belum
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setUnitStatus(u.id, 'kendala')}
+                                  className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                                    u.status === 'kendala'
+                                      ? 'bg-amber-500 text-white border-amber-500'
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                                  }`}
+                                >
+                                  <AlertTriangle className="h-3 w-3" /> Kendala
+                                </button>
+                              </div>
+
+                              <input
+                                type="text"
+                                value={u.note || ''}
+                                onChange={e => setUnitNote(u.id, e.target.value)}
+                                placeholder="Catatan singkat unit ini (opsional)"
+                                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-700 focus:outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
-
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setUnitStatus(u.id, 'selesai')}
-                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                          u.status === 'selesai'
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50'
-                        }`}
-                      >
-                        <CheckCircle2 className="h-3 w-3" /> Selesai
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setUnitStatus(u.id, 'belum')}
-                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                          u.status === 'belum'
-                            ? 'bg-slate-700 text-white border-slate-700'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Clock className="h-3 w-3" /> Belum
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setUnitStatus(u.id, 'kendala')}
-                        className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                          u.status === 'kendala'
-                            ? 'bg-amber-500 text-white border-amber-500'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
-                        }`}
-                      >
-                        <AlertTriangle className="h-3 w-3" /> Kendala
-                      </button>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={u.note || ''}
-                      onChange={e => setUnitNote(u.id, e.target.value)}
-                      placeholder="Catatan singkat unit ini (opsional, mis. sedang running / butuh grounding ulang)"
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-700 focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
-            {/* Add Extra Unit */}
+            {/* Add Extra Unit + Qty */}
             <div className="flex gap-2 pt-1">
               <input
                 type="text"
@@ -492,9 +714,20 @@ export default function InspectionReportModal({
                     handleAddUnit();
                   }
                 }}
-                placeholder="Tambah unit tambahan yang ditemukan di lokasi..."
-                className="flex-1 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500"
+                placeholder="Tambah unit tambahan di lokasi..."
+                className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500"
               />
+              <div className="flex items-center bg-white border border-slate-200 rounded-xl px-2 gap-1 shrink-0">
+                <span className="text-[9px] font-extrabold text-slate-400 uppercase">Qty</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={newUnitQty}
+                  onChange={e => setNewUnitQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  className="w-10 text-center text-xs font-extrabold text-slate-800 focus:outline-none"
+                />
+              </div>
               <button
                 type="button"
                 onClick={handleAddUnit}
@@ -505,6 +738,42 @@ export default function InspectionReportModal({
               </button>
             </div>
           </div>
+
+          {/* Aksi Lanjut Hari Berikutnya jika masih ada sisa unit belum selesai */}
+          {showMultiDayFollowup && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5">
+              <div>
+                <p className="text-xs font-extrabold text-amber-900">
+                  Masih ada {stats.remaining} unit belum selesai ({remainingDescriptions.join(', ')})
+                </p>
+                <p className="text-[11px] text-amber-800 font-medium mt-0.5">
+                  Jika dilanjutkan besok ({nextDayCandidate}), pilih sesuai kondisi tim:
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => handleExtendOneDay().catch(() => {})}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-amber-100/70 border border-amber-300 text-amber-900 text-xs font-bold cursor-pointer"
+                >
+                  <CalendarPlus className="h-3.5 w-3.5 text-amber-700" />
+                  <span>+ Perpanjang ke {nextDayCandidate} (Tim Sama)</span>
+                </button>
+                {onCreateContinuation && (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleLaunchContinuation().catch(() => {})}
+                    className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer shadow-xs"
+                  >
+                    <CornerDownRight className="h-3.5 w-3.5" />
+                    <span>Buat Jadwal Lanjutan (Sisa Unit)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* 3. Kendala & Catatan Lapangan */}
           <div className="space-y-2">
@@ -565,7 +834,7 @@ export default function InspectionReportModal({
               rows={2}
               value={ajayNotes}
               onChange={e => setAjayNotes(e.target.value)}
-              placeholder="Catatan pengondisian / tindak lanjut teknis (mis. lanjut pembuatan laporan, jadwalkan ulang 1 unit minggu depan)..."
+              placeholder="Catatan pengondisian / tindak lanjut teknis (mis. lanjut pembuatan laporan, sisa unit dijadwalkan ulang)..."
               className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-indigo-500 resize-y font-medium"
             />
 

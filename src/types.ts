@@ -57,6 +57,15 @@ export interface InspectionUnitCheck {
   note?: string;
 }
 
+export interface InspectionDailyLog {
+  date: string;
+  done_count: number;
+  total_count: number;
+  summary?: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+
 export interface InspectionReport {
   execution_status: ExecutionOutcome;
   units_checklist: InspectionUnitCheck[];
@@ -67,6 +76,9 @@ export interface InspectionReport {
   reported_at?: string;
   conditioned_by?: string;
   conditioned_at?: string;
+  parent_schedule_id?: string;
+  continued_to_schedule_id?: string;
+  daily_logs?: InspectionDailyLog[];
 }
 
 export interface Schedule {

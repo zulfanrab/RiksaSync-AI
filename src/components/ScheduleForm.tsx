@@ -10,6 +10,11 @@ import {
 } from 'lucide-react';
 import { Schedule, Manpower, Unit, ManpowerAbsence, SupportTeamDetail } from '../types';
 import { toWibDate } from '../lib/dateUtils';
+import {
+  formatUnitDescriptionWithQty,
+  parseUnitDescriptionWithQty,
+  type UnitDescItem
+} from '../lib/unitQuantity';
 
 interface ScheduleFormProps {
   initialSchedule?: Schedule | null;
@@ -107,7 +112,7 @@ export default function ScheduleForm({
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
-  const [unitDescriptions, setUnitDescriptions] = useState<string[]>(['']);
+  const [unitItems, setUnitItems] = useState<UnitDescItem[]>([{ name: '', qty: 1 }]);
   const [leadExpertId, setLeadExpertId] = useState('');
   const [hideLeadExpert, setHideLeadExpert] = useState(false);
   const [selectedSupportIds, setSelectedSupportIds] = useState<string[]>([]);
@@ -247,7 +252,11 @@ export default function ScheduleForm({
       setStartTime(initialSchedule.start_time || '');
       setEndTime(initialSchedule.end_time || '');
       setSelectedUnitIds(initialSchedule.unit_ids || []);
-      setUnitDescriptions(initialSchedule.unit_descriptions && initialSchedule.unit_descriptions.length > 0 ? initialSchedule.unit_descriptions : ['']);
+      setUnitItems(
+        initialSchedule.unit_descriptions && initialSchedule.unit_descriptions.length > 0
+          ? initialSchedule.unit_descriptions.map(parseUnitDescriptionWithQty)
+          : [{ name: '', qty: 1 }]
+      );
       setLeadExpertId(initialSchedule.lead_expert_id || '');
       setHideLeadExpert(Boolean(initialSchedule.hide_lead_expert || ((initialSchedule.agenda_type || 'Riksa Uji') === 'Riksa Uji' && !initialSchedule.lead_expert_id)));
       setSelectedSupportIds(initialSchedule.support_ids || []);
@@ -274,7 +283,7 @@ export default function ScheduleForm({
       setStartTime('09:00');
       setEndTime(isSat ? '14:00' : '17:00'); // Senin-Jumat: 09:00-17:00, Sabtu: 09:00-14:00
       setSelectedUnitIds([]);
-      setUnitDescriptions(['']);
+      setUnitItems([{ name: '', qty: 1 }]);
       setLeadExpertId('');
       setHideLeadExpert(false);
       setSelectedSupportIds([]);
@@ -319,7 +328,7 @@ export default function ScheduleForm({
   const handleStartDateChange = (val: string) => {
     setStartDate(val);
     setIsTodayChecked(false);
-    if (!endDate || endDate < val || isUntilFinished) {
+    if (!endDate || endDate < val) {
       setEndDate(val);
     }
     // Auto-adjust operating hours to Saturday (14:00) vs Weekday (17:00) if not custom
@@ -348,9 +357,6 @@ export default function ScheduleForm({
     setIsUntilFinished(untilFinished);
     if (untilFinished) {
       setEndTime('');
-      if (startDate && (!endDate || endDate !== startDate)) {
-        setEndDate(startDate);
-      }
     } else {
       setEndTime(end);
     }
@@ -456,7 +462,7 @@ export default function ScheduleForm({
   // K3 Technical Tool Autocomplete Suggestions (Matches multi-word tail or last word cleanly)
   const descSuggestions = useMemo(() => {
     if (activeDescIndex === null) return [];
-    const val = unitDescriptions[activeDescIndex] || '';
+    const val = unitItems[activeDescIndex]?.name || '';
     if (!val.trim()) return [];
 
     // Extract active search fragment after last comma/semicolon/colon or trailing words
@@ -490,14 +496,15 @@ export default function ScheduleForm({
     });
 
     return matches.slice(0, 15);
-  }, [activeDescIndex, unitDescriptions, historyTerms, units]);
+  }, [activeDescIndex, unitItems, historyTerms, units]);
 
   // Apply K3 autocomplete recommendation cleanly without duplicating previous words (e.g. "Mobile Cra" -> "Mobile Crane")
   const selectDescSuggestion = (suggestion: string) => {
     if (activeDescIndex === null) return;
-    setUnitDescriptions(prev => {
+    setUnitItems(prev => {
       const updated = [...prev];
-      const currentVal = updated[activeDescIndex] || '';
+      const currentItem = updated[activeDescIndex] || { name: '', qty: 1 };
+      const currentVal = currentItem.name;
       const words = currentVal.trimEnd().split(/\s+/);
       const suggestionLower = suggestion.toLowerCase();
 
@@ -511,7 +518,7 @@ export default function ScheduleForm({
         }
       }
       const prefixWords = words.slice(0, words.length - overlapCount);
-      updated[activeDescIndex] = [...prefixWords, suggestion].join(' ');
+      updated[activeDescIndex] = { ...currentItem, name: [...prefixWords, suggestion].join(' ') };
       return updated;
     });
     setShowDescSuggestions(false);
@@ -528,11 +535,14 @@ export default function ScheduleForm({
   // Helper: append Quick-Add template chip labels
   const handleAppendChip = (chipLabel: string) => {
     const targetIdx = activeDescIndex !== null ? activeDescIndex : 0;
-    setUnitDescriptions(prev => {
+    setUnitItems(prev => {
       const updated = [...prev];
-      const currentVal = updated[targetIdx] || '';
-      // append custom formatting template
-      updated[targetIdx] = currentVal + (currentVal ? ' ' : '') + chipLabel + ': ';
+      const currentItem = updated[targetIdx] || { name: '', qty: 1 };
+      const currentVal = currentItem.name;
+      updated[targetIdx] = {
+        ...currentItem,
+        name: currentVal + (currentVal ? ' ' : '') + chipLabel + ': '
+      };
       return updated;
     });
   };
@@ -741,30 +751,40 @@ export default function ScheduleForm({
   };
 
   const handleAddDescriptionRow = () => {
-    setUnitDescriptions(prev => [...prev, '']);
+    setUnitItems(prev => [...prev, { name: '', qty: 1 }]);
   };
 
   const handleDuplicateDescriptionRow = (index: number) => {
-    setUnitDescriptions(prev => {
+    setUnitItems(prev => {
       const updated = [...prev];
-      const valToDuplicate = updated[index] || '';
+      const valToDuplicate = updated[index] ? { ...updated[index] } : { name: '', qty: 1 };
       updated.splice(index + 1, 0, valToDuplicate);
       return updated;
     });
   };
 
   const handleDescriptionChange = (index: number, value: string) => {
-    setUnitDescriptions(prev => {
+    setUnitItems(prev => {
       const updated = [...prev];
-      updated[index] = value;
+      const current = updated[index] || { name: '', qty: 1 };
+      updated[index] = { ...current, name: value };
+      return updated;
+    });
+  };
+
+  const handleQtyChange = (index: number, qty: number) => {
+    setUnitItems(prev => {
+      const updated = [...prev];
+      const current = updated[index] || { name: '', qty: 1 };
+      updated[index] = { ...current, qty: Math.max(1, Math.min(200, Math.round(qty) || 1)) };
       return updated;
     });
   };
 
   const handleRemoveDescriptionRow = (index: number) => {
-    setUnitDescriptions(prev => {
+    setUnitItems(prev => {
       if (prev.length <= 1) {
-        return [''];
+        return [{ name: '', qty: 1 }];
       }
       return prev.filter((_, idx) => idx !== index);
     });
@@ -802,7 +822,7 @@ export default function ScheduleForm({
     }
 
     // Save to local storage history on submit
-    const newItems = unitDescriptions.filter(val => val.trim() !== '');
+    const newItems = unitItems.map(u => u.name.trim()).filter(Boolean);
     if (newItems.length > 0) {
       try {
         const currentHist = JSON.parse(localStorage.getItem('equipment_history') || '[]');
@@ -844,6 +864,10 @@ export default function ScheduleForm({
       };
     });
 
+    const serializedDescriptions = unitItems
+      .map(u => formatUnitDescriptionWithQty(u.name, u.qty))
+      .filter(Boolean);
+
     savingLockRef.current = true;
     setIsSaving(true);
     try {
@@ -857,7 +881,7 @@ export default function ScheduleForm({
         start_time: startTime || undefined,
         end_time: isUntilFinished ? undefined : (endTime || undefined),
         unit_ids: agendaType === 'Riksa Uji' ? selectedUnitIds : [],
-        unit_descriptions: agendaType === 'Riksa Uji' ? unitDescriptions.filter(val => val.trim() !== '') : [],
+        unit_descriptions: agendaType === 'Riksa Uji' ? serializedDescriptions : [],
         lead_expert_id: agendaType === 'Riksa Uji' && !hideLeadExpert ? (leadExpertId || null) : null,
         hide_lead_expert: agendaType === 'Riksa Uji' ? hideLeadExpert : false,
         support_ids: finalSupportIds,
@@ -867,7 +891,10 @@ export default function ScheduleForm({
         agenda_type: agendaType,
         manual_agenda: agendaType === 'Lainnya' ? manualAgenda.trim() : undefined,
         is_until_finished: isUntilFinished,
-        location: location || clientAddress.trim() || undefined
+        location: location || clientAddress.trim() || undefined,
+        ...(initialSchedule && !initialSchedule.id && initialSchedule.inspection_report
+          ? { inspection_report: initialSchedule.inspection_report }
+          : {})
       });
     } catch (err: any) {
       console.error(err);
@@ -889,7 +916,11 @@ export default function ScheduleForm({
       <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4 shrink-0 bg-white z-10">
         <div>
           <h3 className="font-bold text-slate-800 text-sm md:text-base tracking-tight uppercase">
-            {initialSchedule ? 'Ubah Plotting Jadwal' : 'Tambah Plotting Baru'}
+            {initialSchedule?.id
+              ? 'Ubah Plotting Jadwal'
+              : initialSchedule?.inspection_report?.parent_schedule_id
+                ? 'Buat Jadwal Lanjutan (Sisa Unit)'
+                : 'Tambah Plotting Baru'}
           </h3>
           <p className="text-[10px] text-slate-400 mt-0.5">Lengkapi data koordinasi riksa teknik & persiapan Surat Tugas di bawah ini</p>
         </div>
@@ -1261,11 +1292,7 @@ export default function ScheduleForm({
                   <span>Selesai</span>
                   <span className="text-rose-500">*</span>
                 </span>
-                {isUntilFinished ? (
-                  <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-mono truncate">
-                    1 Hari
-                  </span>
-                ) : endDate ? (
+                {endDate ? (
                   <span className={`text-[9px] sm:text-[10px] font-bold px-1.5 py-0.5 rounded truncate ${
                     getDayDetailInfo(endDate)?.isSunday 
                       ? 'bg-rose-100 text-rose-700 font-extrabold' 
@@ -1282,9 +1309,8 @@ export default function ScheduleForm({
                 required
                 min={startDate || undefined}
                 value={endDate}
-                disabled={isUntilFinished}
                 onChange={e => handleEndDateChange(e.target.value)}
-                className={`w-full min-w-0 max-w-full bg-white border disabled:bg-slate-100 disabled:opacity-80 disabled:cursor-not-allowed rounded-lg px-2 sm:px-3 py-1.5 text-xs text-slate-800 focus:outline-none font-semibold h-10 transition-colors ${
+                className={`w-full min-w-0 max-w-full bg-white border rounded-lg px-2 sm:px-3 py-1.5 text-xs text-slate-800 focus:outline-none font-semibold h-10 transition-colors ${
                   getDayDetailInfo(endDate)?.isSunday
                     ? 'border-rose-300 focus:border-rose-500 focus:ring-1 focus:ring-rose-500/20'
                     : 'border-slate-200 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10'
@@ -1330,14 +1356,11 @@ export default function ScheduleForm({
                   setIsUntilFinished(checked);
                   if (checked) {
                     setEndTime('');
-                    if (startDate && (!endDate || endDate !== startDate)) {
-                      setEndDate(startDate);
-                    }
                   }
                 }}
                 className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/10 h-3.5 w-3.5"
               />
-              <span>Sampai Selesai (Fleksibel)</span>
+              <span>Sampai Selesai (Jam Fleksibel)</span>
             </label>
           </div>
 
@@ -1480,14 +1503,14 @@ export default function ScheduleForm({
               </div>
             </div>
 
-            {/* Dynamic Detail Deskripsi Unit with active word lookup Suggestions */}
+            {/* Dynamic Detail Deskripsi Unit with Quantity & Autocomplete */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider block">
-                  Detail Deskripsi Unit (Opsional)
+                  Detail Unit &amp; Jumlah (Qty)
                 </label>
                 <span className="text-[10px] text-slate-400 font-medium">
-                  {unitDescriptions.filter(d => d.trim() !== '').length} terisi
+                  {unitItems.filter(d => d.name.trim() !== '').length} jenis · Total {unitItems.reduce((acc, u) => acc + (u.name.trim() ? u.qty : 0), 0)} unit
                 </span>
               </div>
 
@@ -1513,14 +1536,14 @@ export default function ScheduleForm({
 
               <div className="space-y-2 bg-slate-50/50 p-3 rounded-xl border border-slate-200">
                 <div className="space-y-2">
-                  {unitDescriptions.map((desc, index) => (
+                  {unitItems.map((item, index) => (
                     <div key={index} className="flex items-center gap-2 relative">
-                      <div className="flex-1 relative">
+                      <div className="flex-1 relative min-w-0">
                         <input
                           type="text"
                           autoComplete="off"
                           data-lpignore="true"
-                          value={desc}
+                          value={item.name}
                           onChange={e => handleDescriptionChange(index, e.target.value)}
                           onKeyDown={e => handleDescKeyDown(e, index)}
                           onFocus={() => {
@@ -1533,7 +1556,7 @@ export default function ScheduleForm({
                               setShowDescSuggestions(false);
                             }, 250);
                           }}
-                          placeholder={`Contoh: Forklift No. Ser_09${index + 1} atau Boiler`}
+                          placeholder={`Contoh: Gondola atau Forklift No. Ser_09${index + 1}`}
                           className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 placeholder-slate-400 font-medium h-10"
                         />
 
@@ -1556,6 +1579,19 @@ export default function ScheduleForm({
                             ))}
                           </div>
                         )}
+                      </div>
+
+                      {/* Quantity Input */}
+                      <div className="flex items-center bg-white border border-slate-200 rounded-lg h-10 px-1.5 gap-1 shrink-0" title="Jumlah Unit (Qty)">
+                        <span className="text-[9px] font-extrabold text-slate-400 uppercase pl-1">Qty</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={200}
+                          value={item.qty}
+                          onChange={e => handleQtyChange(index, parseInt(e.target.value, 10) || 1)}
+                          className="w-11 text-center text-xs font-extrabold text-slate-800 focus:outline-none bg-transparent"
+                        />
                       </div>
                       
                       {/* Duplicate Button */}

@@ -28,6 +28,7 @@ import { sendPushNotification, formatScheduleNotification } from './lib/pushNoti
 import {
   SCHEDULE_META_URL_PREFIX,
   ScheduleMetaFallback,
+  addDaysIso,
   isMissingScheduleColumnError,
   readLocalScheduleMetaMap,
   writeLocalScheduleMeta
@@ -1161,9 +1162,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         }
 
         const newId = data?.[0]?.id;
-        if (newId && (usedMetaFallback || scheduleData.hide_lead_expert)) {
+        if (newId && (usedMetaFallback || scheduleData.hide_lead_expert || scheduleData.inspection_report)) {
           await syncScheduleMetaFallback(newId, {
-            hide_lead_expert: Boolean(scheduleData.hide_lead_expert)
+            hide_lead_expert: Boolean(scheduleData.hide_lead_expert),
+            ...(scheduleData.inspection_report ? { inspection_report: scheduleData.inspection_report } : {})
           });
         }
 
@@ -1342,7 +1344,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
   const handleSaveInspectionReport = async (
     scheduleId: string,
     report: InspectionReport,
-    markCompleted: boolean
+    markCompleted: boolean,
+    newEndDate?: string
   ) => {
     setActionError(null);
     setSchedules(prev =>
@@ -1352,6 +1355,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               ...s,
               inspection_report: report,
               status: markCompleted ? 'Completed' : s.status,
+              end_date: newEndDate || s.end_date,
               updated_by: activeUser || s.updated_by
             }
           : s
@@ -1367,6 +1371,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               ...s,
               inspection_report: report,
               status: markCompleted ? ('Completed' as const) : s.status,
+              end_date: newEndDate || s.end_date,
               updated_by: activeUser || s.updated_by
             }
           : s
@@ -1382,13 +1387,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     if (markCompleted) {
       updatePayload.status = 'Completed';
     }
+    if (newEndDate) {
+      updatePayload.end_date = newEndDate;
+    }
 
     let { error } = await supabase.from('schedules').update(updatePayload).eq('id', scheduleId);
     if (error && isMissingScheduleColumnError(error.message)) {
-      if (markCompleted) {
+      const fallbackPatch: any = { updated_by: activeUser || undefined };
+      if (markCompleted) fallbackPatch.status = 'Completed';
+      if (newEndDate) fallbackPatch.end_date = newEndDate;
+      if (markCompleted || newEndDate) {
         const retryRes = await supabase
           .from('schedules')
-          .update({ status: 'Completed', updated_by: activeUser || undefined })
+          .update(fallbackPatch)
           .eq('id', scheduleId);
         error = retryRes.error;
       } else {
@@ -1404,6 +1415,46 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       throw new Error(`Gagal menyimpan catatan hasil pemeriksaan: ${error.message}`);
     }
     setSummaryTrigger(p => p + 1);
+  };
+
+  const handleCreateContinuationSchedule = (
+    sourceSchedule: Schedule,
+    report: InspectionReport,
+    remainingDescriptions: string[]
+  ) => {
+    const nextDate = addDaysIso(sourceSchedule.end_date || sourceSchedule.start_date, 1);
+    setSelectedDate(nextDate);
+    setEditingSchedule({
+      id: '', // Buat baru (bukan timpa jadwal asal)
+      client_name: sourceSchedule.client_name,
+      client_address: sourceSchedule.client_address,
+      pic_name: sourceSchedule.pic_name,
+      pic_phone: sourceSchedule.pic_phone,
+      start_date: nextDate,
+      end_date: nextDate,
+      start_time: sourceSchedule.start_time || '09:00',
+      end_time: sourceSchedule.end_time,
+      is_until_finished: sourceSchedule.is_until_finished,
+      unit_ids: sourceSchedule.unit_ids || [],
+      unit_descriptions: remainingDescriptions,
+      lead_expert_id: sourceSchedule.lead_expert_id || undefined,
+      hide_lead_expert: sourceSchedule.hide_lead_expert,
+      support_ids: sourceSchedule.support_ids || [],
+      priority: sourceSchedule.priority,
+      status: 'Scheduled',
+      agenda_type: sourceSchedule.agenda_type || 'Riksa Uji',
+      manual_agenda: sourceSchedule.manual_agenda,
+      location: sourceSchedule.location,
+      inspection_report: {
+        execution_status: 'Belum Dilaporkan',
+        units_checklist: [],
+        constraints: report.constraints ? `Lanjutan dari ${sourceSchedule.start_date}: ${report.constraints}` : '',
+        ajay_status: 'Menunggu Dicek',
+        ajay_notes: report.ajay_notes || '',
+        parent_schedule_id: sourceSchedule.id
+      }
+    });
+    setIsFormOpen(true);
   };
 
   const handleQuickAddSchedule = (dateStr: string) => {
@@ -1919,6 +1970,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 onQuickAddSchedule={handleQuickAddSchedule}
                 onUpdateScheduleStatus={handleUpdateScheduleStatus}
                 onSaveInspectionReport={handleSaveInspectionReport}
+                onCreateContinuationSchedule={handleCreateContinuationSchedule}
               />
 
               {/* Manpower & WhatsApp Dispatcher Row */}

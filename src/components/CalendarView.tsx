@@ -47,7 +47,17 @@ interface CalendarViewProps {
   onDeleteSchedule: (id: string) => void;
   onQuickAddSchedule?: (dateStr: string) => void;
   onUpdateScheduleStatus?: (id: string, newStatus: Schedule['status']) => void;
-  onSaveInspectionReport?: (scheduleId: string, report: InspectionReport, markCompleted: boolean) => Promise<void>;
+  onSaveInspectionReport?: (
+    scheduleId: string,
+    report: InspectionReport,
+    markCompleted: boolean,
+    newEndDate?: string
+  ) => Promise<void>;
+  onCreateContinuationSchedule?: (
+    sourceSchedule: Schedule,
+    report: InspectionReport,
+    remainingDescriptions: string[]
+  ) => void;
 }
 
 export default function CalendarView({
@@ -63,7 +73,8 @@ export default function CalendarView({
   onDeleteSchedule,
   onQuickAddSchedule,
   onUpdateScheduleStatus,
-  onSaveInspectionReport
+  onSaveInspectionReport,
+  onCreateContinuationSchedule
 }: CalendarViewProps) {
   const parseLocalDate = (dateStr?: string): Date => {
     if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
@@ -1870,6 +1881,7 @@ export default function CalendarView({
           activeUser={activeUser}
           onClose={() => setReportModalSchedule(null)}
           onSave={onSaveInspectionReport}
+          onCreateContinuation={onCreateContinuationSchedule}
         />
       )}
     </div>

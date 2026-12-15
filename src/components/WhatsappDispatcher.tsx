@@ -5,10 +5,25 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
-import { Copy, Check, Calendar, Smartphone, Info, Send, Clock, ExternalLink, ClipboardCheck } from 'lucide-react';
+import {
+  Copy,
+  Check,
+  Calendar,
+  Smartphone,
+  Info,
+  Send,
+  Clock,
+  ExternalLink,
+  ClipboardCheck,
+  CalendarDays,
+  ListChecks,
+} from 'lucide-react';
 import { Schedule, Manpower, Unit, ManpowerAbsence } from '../types';
 import { toWibDate } from '../lib/dateUtils';
-import { formatDailyRecapWhatsapp } from '../lib/inspectionReport';
+import {
+  formatPeriodTechnicalRecapWhatsapp,
+  getDayIndexLabel,
+} from '../lib/inspectionReport';
 
 interface WhatsappDispatcherProps {
   schedules: Schedule[];
@@ -17,6 +32,10 @@ interface WhatsappDispatcherProps {
   absences: ManpowerAbsence[];
   selectedDate: string; // YYYY-MM-DD
 }
+
+type DispatcherCategory = 'schedule' | 'technical';
+type SchedulePeriodMode = 'detailed' | 'daily_compact' | 'weekly' | 'monthly';
+type TechnicalPeriodMode = 'daily' | 'weekly' | 'monthly';
 
 function parseLocalYmd(dateStr: string): Date {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) return new Date();
@@ -29,9 +48,11 @@ export default function WhatsappDispatcher({
   units,
   manpowerList,
   absences = [],
-  selectedDate
+  selectedDate,
 }: WhatsappDispatcherProps) {
-  const [activeTab, setActiveTab] = useState<'today' | 'weekly' | 'report'>('today');
+  const [category, setCategory] = useState<DispatcherCategory>('schedule');
+  const [scheduleMode, setScheduleMode] = useState<SchedulePeriodMode>('detailed');
+  const [techMode, setTechMode] = useState<TechnicalPeriodMode>('daily');
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [previewText, setPreviewText] = useState('');
   const [isCopied, setIsCopied] = useState(false);
@@ -55,7 +76,7 @@ export default function WhatsappDispatcher({
     const day = date.getDay(); // 0 is Sunday, 1 is Monday...
     const diffToMonday = date.getDate() - day + (day === 0 ? -6 : 1);
     const monday = new Date(date.getFullYear(), date.getMonth(), diffToMonday);
-    
+
     const week: Date[] = [];
     for (let i = 0; i < 7; i++) {
       const nextDay = new Date(monday);
@@ -71,7 +92,7 @@ export default function WhatsappDispatcher({
     const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
     const months = [
       'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
     ];
     return `${days[d.getDay()]}, ${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
   };
@@ -80,7 +101,7 @@ export default function WhatsappDispatcher({
     const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
-      'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'
+      'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des',
     ];
     return `${days[d.getDay()]}, ${d.getDate()} ${months[d.getMonth()]}${includeYear ? ` ${d.getFullYear()}` : ''}`;
   };
@@ -113,7 +134,11 @@ export default function WhatsappDispatcher({
   const getTeamNamesForSchedule = (s: Schedule): string[] => {
     const lead = !s.hide_lead_expert ? manpowerList.find(m => m.id === s.lead_expert_id) : undefined;
     const supports = (s.support_ids || [])
-      .map(sid => manpowerList.find(m => m.id === sid)?.name || (sid.startsWith('vendor:') ? `${sid.substring(7)} (Vendor)` : null))
+      .map(
+        sid =>
+          manpowerList.find(m => m.id === sid)?.name ||
+          (sid.startsWith('vendor:') ? `${sid.substring(7)} (Vendor)` : null)
+      )
       .filter(Boolean) as string[];
 
     const teamMembers: string[] = [];
@@ -122,14 +147,25 @@ export default function WhatsappDispatcher({
     return teamMembers;
   };
 
-  const generateTodayText = (): string => {
+  const getUnitSummaryInline = (s: Schedule): string => {
+    if (s.unit_descriptions && s.unit_descriptions.length > 0) {
+      return s.unit_descriptions.join(', ');
+    }
+    if (s.unit_ids && s.unit_ids.length > 0) {
+      return s.unit_ids
+        .map(uid => units.find(u => u.id === uid)?.unit_name)
+        .filter(Boolean)
+        .join(', ');
+    }
+    return '';
+  };
+
+  const generateTodayDetailedText = (): string => {
     const daySchedules = getSchedulesForDay(selectedDate);
     const dayAbsences = absences.filter(a => a.date === selectedDate);
     const isActuallyToday = selectedDate === toWibDate(new Date());
-    
-    let text = isActuallyToday
-      ? `*AGENDA TIM - HARI INI*\n`
-      : `*AGENDA TIM OPERASIONAL*\n`;
+
+    let text = isActuallyToday ? `*AGENDA TIM - HARI INI*\n` : `*AGENDA TIM OPERASIONAL*\n`;
     text += `📅 ${formatIndonesianDate(selectedDate)}\n`;
     text += `━━━━━━━━━━━━━━━━━━\n\n`;
 
@@ -138,39 +174,39 @@ export default function WhatsappDispatcher({
       text += `• Tidak ada agenda lapangan terjadwal pada tanggal ini. Seluruh tim standby di kantor.\n\n`;
     } else {
       daySchedules.forEach((s, idx) => {
-        const agendaLabel = s.agenda_type === 'Lainnya' 
-          ? (s.manual_agenda || 'Lainnya') 
-          : s.agenda_type || 'Riksa Uji';
+        const agendaLabel =
+          s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
 
-        const statusLabel = s.status === 'Draft' ? 'DRAFT' : s.status === 'Scheduled' ? 'TERJADWAL' : s.status === 'Completed' ? 'SELESAI' : 'BATAL';
+        const statusLabel =
+          s.status === 'Draft'
+            ? 'DRAFT'
+            : s.status === 'Scheduled'
+              ? 'TERJADWAL'
+              : s.status === 'Completed'
+                ? 'SELESAI'
+                : 'BATAL';
 
         const isRiksa = !s.agenda_type || s.agenda_type === 'Riksa Uji';
         const targetLabel = isRiksa ? 'Klien' : 'Tujuan/Instansi';
-        text += `*${idx + 1}. [${statusLabel}] ${targetLabel}: ${s.client_name}*\n`;
+        const dayTag = getDayIndexLabel(s, selectedDate);
+        text += `*${idx + 1}. [${statusLabel}${dayTag ? ` · ${dayTag}` : ''}] ${targetLabel}: ${s.client_name}*\n`;
         text += `• Kegiatan: ${agendaLabel}\n`;
-        
-        // Time (Format WIB & Sampai Selesai yang presisi tanpa '--:--')
-        const timeStr = formatDispatchTime(s);
-        text += `• Jam: ${timeStr}\n`;
+        text += `• Jam: ${formatDispatchTime(s)}\n`;
 
-        // PIC Klien
-        const picContact = s.pic_name 
-          ? `${s.pic_name}${s.pic_phone ? ` (${s.pic_phone})` : ''}` 
+        const picContact = s.pic_name
+          ? `${s.pic_name}${s.pic_phone ? ` (${s.pic_phone})` : ''}`
           : 'Belum ditentukan';
         text += `• ${isRiksa ? 'PIC Klien' : 'PIC/Penanggung Jawab'}: ${picContact}\n`;
 
-        // Location (location fallback ke client_address)
         const loc = s.location || s.client_address;
         if (loc) {
           text += `• Lokasi: ${loc}\n`;
         }
 
-        // Personnel (Combine Lead, Supports & Vendor, no SKP)
         const teamMembers = getTeamNamesForSchedule(s);
         const teamStr = teamMembers.length > 0 ? teamMembers.join(', ') : 'Belum ditentukan';
         text += `• ${isRiksa ? 'Tim Eksekusi' : 'Tim Penugasan'}: ${teamStr}\n`;
 
-        // Unit descriptions if any
         if (s.unit_descriptions && s.unit_descriptions.length > 0) {
           text += `• Detail / Daftar Alat:\n`;
           s.unit_descriptions.forEach(desc => {
@@ -191,7 +227,6 @@ export default function WhatsappDispatcher({
       });
     }
 
-    // Absences Section
     if (dayAbsences.length > 0) {
       text += `*Berhalangan Hadir / Absen:*\n`;
       dayAbsences.forEach(abs => {
@@ -206,7 +241,46 @@ export default function WhatsappDispatcher({
       text += `_Note: Tim lapangan jangan lupa bawa kelengkapan peralatan uji. Silakan hubungi PIC Klien sebelum meluncur ke lokasi._\n\n`;
     }
     text += `_made by: AksaraSyncAI (Developed by IT)_`;
-    
+
+    return text;
+  };
+
+  const generateTodayCompactText = (): string => {
+    const daySchedules = getSchedulesForDay(selectedDate);
+    const dayAbsences = absences.filter(a => a.date === selectedDate);
+
+    let text = `*REKAP AGENDA HARIAN (${daySchedules.length} KEGIATAN)*\n`;
+    text += `📅 ${formatIndonesianDate(selectedDate)}\n`;
+    text += `━━━━━━━━━━━━━━━━━━\n\n`;
+
+    if (daySchedules.length === 0) {
+      text += `• Tidak ada agenda lapangan. Seluruh tim standby di kantor.\n\n`;
+    } else {
+      daySchedules.forEach((s, idx) => {
+        const agendaLabel =
+          s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
+        const statusIcon =
+          s.status === 'Completed' ? '✅' : s.status === 'Cancelled' ? '❌' : s.status === 'Draft' ? '📝' : '📌';
+        const dayTag = getDayIndexLabel(s, selectedDate);
+        const teamStr = getTeamNamesForSchedule(s).join(', ') || 'Belum ditentukan';
+        const unitInline = getUnitSummaryInline(s);
+        text += `${idx + 1}. ${statusIcon} *${s.client_name}* [${agendaLabel}${dayTag ? ` · ${dayTag}` : ''}]\n`;
+        text += `   🕒 ${formatDispatchTime(s)} | 👥 ${teamStr}${unitInline ? ` | ⚙️ ${unitInline}` : ''}\n`;
+      });
+      text += `\n`;
+    }
+
+    if (dayAbsences.length > 0) {
+      const absList = dayAbsences
+        .map(abs => {
+          const person = manpowerList.find(m => m.id === abs.manpower_id);
+          return `${person?.name || 'Staf'} (${abs.absence_type})`;
+        })
+        .join(', ');
+      text += `🚫 Absen/Izin: ${absList}\n\n`;
+    }
+
+    text += `_made by: AksaraSyncAI_`;
     return text;
   };
 
@@ -219,38 +293,48 @@ export default function WhatsappDispatcher({
 
     let activeDaysCount = 0;
 
-    weekDays.forEach((day) => {
+    weekDays.forEach(day => {
       const dateStr = formatDateString(day);
       const daySchedules = getSchedulesForDay(dateStr);
       const dayAbsences = absences.filter(a => a.date === dateStr);
-      
+
       if (daySchedules.length > 0 || dayAbsences.length > 0) {
         activeDaysCount++;
-        
+
         const indonesianMonths = [
           'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-          'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+          'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
         ];
         const indonesianDays = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
         const dayLabel = `*${indonesianDays[day.getDay()]}, ${day.getDate()} ${indonesianMonths[day.getMonth()]} ${day.getFullYear()}*`;
-        
+
         text += `${dayLabel}\n`;
-        
-        daySchedules.forEach((s) => {
-          const agendaLabel = s.agenda_type === 'Lainnya' ? (s.manual_agenda || 'Lainnya') : s.agenda_type || 'Riksa Uji';
+
+        daySchedules.forEach(s => {
+          const agendaLabel =
+            s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
           const timeStr = formatDispatchTime(s);
           const teamMembers = getTeamNamesForSchedule(s);
           const teamDisplay = teamMembers.length > 0 ? teamMembers.join(', ') : 'Belum Ditugaskan';
-          const statusLabel = s.status === 'Draft' ? 'DRAFT' : s.status === 'Scheduled' ? 'TERJADWAL' : s.status === 'Completed' ? 'SELESAI' : 'BATAL';
-          
+          const statusLabel =
+            s.status === 'Draft'
+              ? 'DRAFT'
+              : s.status === 'Scheduled'
+                ? 'TERJADWAL'
+                : s.status === 'Completed'
+                  ? 'SELESAI'
+                  : 'BATAL';
+
           text += `• [${statusLabel}] [${agendaLabel}] ${s.client_name} | Jam: ${timeStr} | Tim: ${teamDisplay}\n`;
         });
 
         if (dayAbsences.length > 0) {
-          const absSummary = dayAbsences.map(abs => {
-            const person = manpowerList.find(m => m.id === abs.manpower_id);
-            return `${person?.name || 'Staf'} (${abs.absence_type})`;
-          }).join(', ');
+          const absSummary = dayAbsences
+            .map(abs => {
+              const person = manpowerList.find(m => m.id === abs.manpower_id);
+              return `${person?.name || 'Staf'} (${abs.absence_type})`;
+            })
+            .join(', ');
           text += `• 🚫 Absen/Izin: ${absSummary}\n`;
         }
         text += `\n`;
@@ -266,15 +350,95 @@ export default function WhatsappDispatcher({
     return text;
   };
 
+  const generateMonthlyText = (): string => {
+    const base = parseLocalYmd(selectedDate);
+    const year = base.getFullYear();
+    const month = base.getMonth();
+    const months = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+    ];
+    const firstDayStr = formatDateString(new Date(year, month, 1));
+    const lastDayStr = formatDateString(new Date(year, month + 1, 0));
+
+    const monthSchedules = schedules
+      .filter(s => {
+        if (!s.start_date) return false;
+        const endDate = s.end_date || s.start_date;
+        return s.start_date <= lastDayStr && endDate >= firstDayStr;
+      })
+      .sort((a, b) => a.start_date.localeCompare(b.start_date));
+
+    const completedCount = monthSchedules.filter(s => s.status === 'Completed').length;
+    const scheduledCount = monthSchedules.filter(s => s.status === 'Scheduled').length;
+    const draftCount = monthSchedules.filter(s => s.status === 'Draft').length;
+
+    let text = `*REKAP JADWAL BULANAN*\n`;
+    text += `📅 Bulan: *${months[month]} ${year}*\n`;
+    text += `━━━━━━━━━━━━━━━━━━\n\n`;
+
+    if (monthSchedules.length === 0) {
+      text += `Tidak ada agenda operasional tercatat pada bulan ini.\n\n_made by: AksaraSyncAI_`;
+      return text;
+    }
+
+    text += `📊 Total: *${monthSchedules.length} Agenda* (✅ ${completedCount} Selesai | 📌 ${scheduledCount} Terjadwal | 📝 ${draftCount} Draft)\n\n`;
+
+    monthSchedules.forEach((s, idx) => {
+      const agendaLabel =
+        s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
+      const statusIcon =
+        s.status === 'Completed' ? '✅' : s.status === 'Cancelled' ? '❌' : s.status === 'Draft' ? '📝' : '📌';
+      const dateSpan =
+        s.end_date && s.end_date > s.start_date
+          ? `${s.start_date.slice(8, 10)}–${s.end_date.slice(8, 10)}/${s.start_date.slice(5, 7)}`
+          : `${s.start_date.slice(8, 10)}/${s.start_date.slice(5, 7)}`;
+      const teamDisplay = getTeamNamesForSchedule(s).join(', ') || 'Belum Ditugaskan';
+      const unitInline = getUnitSummaryInline(s);
+
+      text += `${idx + 1}. ${statusIcon} [${dateSpan}] *${s.client_name}* (${agendaLabel})\n`;
+      text += `   👥 ${teamDisplay}${unitInline ? ` | ⚙️ ${unitInline}` : ''}\n`;
+    });
+
+    text += `\n_made by: AksaraSyncAI_`;
+    return text;
+  };
+
   useEffect(() => {
-    if (activeTab === 'today') {
-      setPreviewText(generateTodayText());
-    } else if (activeTab === 'weekly') {
+    if (category === 'technical') {
+      setPreviewText(
+        formatPeriodTechnicalRecapWhatsapp(
+          schedules,
+          manpowerList,
+          units,
+          selectedDate,
+          techMode,
+          onlyIssues
+        )
+      );
+      return;
+    }
+
+    if (scheduleMode === 'detailed') {
+      setPreviewText(generateTodayDetailedText());
+    } else if (scheduleMode === 'daily_compact') {
+      setPreviewText(generateTodayCompactText());
+    } else if (scheduleMode === 'weekly') {
       setPreviewText(generateWeeklyText());
     } else {
-      setPreviewText(formatDailyRecapWhatsapp(schedules, manpowerList, units, selectedDate, onlyIssues));
+      setPreviewText(generateMonthlyText());
     }
-  }, [activeTab, onlyIssues, selectedDate, schedules, absences, manpowerList, units]);
+  }, [
+    category,
+    scheduleMode,
+    techMode,
+    onlyIssues,
+    selectedDate,
+    schedules,
+    absences,
+    manpowerList,
+    units,
+  ]);
 
   const handleCopy = async () => {
     let copied = false;
@@ -315,75 +479,110 @@ export default function WhatsappDispatcher({
     window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
 
+  const activeBadgeLabel =
+    category === 'technical'
+      ? `Ajay · ${techMode === 'daily' ? 'Harian' : techMode === 'weekly' ? 'Mingguan' : 'Bulanan'}`
+      : scheduleMode === 'detailed'
+        ? 'Rinci'
+        : scheduleMode === 'daily_compact'
+          ? 'Harian'
+          : scheduleMode === 'weekly'
+            ? 'Mingguan'
+            : 'Bulanan';
+
   return (
-    <div id="whatsapp-dispatcher-card" className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+    <div id="whatsapp-dispatcher-card" className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3.5">
       {/* Title & Badge */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-100 text-emerald-600">
             <Smartphone className="h-4 w-4" />
           </div>
           <div>
             <h3 className="font-bold text-slate-800 text-sm tracking-tight">WhatsApp Dispatcher</h3>
-            <p className="text-[11px] text-slate-500">Kirim format rekap jadwal operasional secara instan</p>
+            <p className="text-[11px] text-slate-500">Rekap jadwal operasional &amp; laporan teknik (Ajay)</p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-100">
+        <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-100 shrink-0">
           <Send className="h-2.5 w-2.5" /> WA Ready
         </span>
       </div>
 
-      {/* Button Toggles */}
-      <div className="flex gap-1.5 p-1 bg-slate-100 rounded-xl">
+      {/* Category Switch: Jadwal Operasional vs Report Teknik Ajay */}
+      <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
         <button
-          onClick={() => setActiveTab('today')}
-          className={`flex-1 flex items-center justify-center gap-1 py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
-            activeTab === 'today'
-              ? 'bg-white text-slate-800 shadow-sm'
-              : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50/50'
+          type="button"
+          onClick={() => setCategory('schedule')}
+          className={`flex items-center justify-center gap-1.5 py-2 text-[11px] font-extrabold rounded-lg transition-all cursor-pointer ${
+            category === 'schedule'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-white/60'
           }`}
         >
-          <Clock className="h-3.5 w-3.5" />
-          Hari Ini
+          <CalendarDays className="h-3.5 w-3.5" />
+          <span>Jadwal Operasional</span>
         </button>
         <button
-          onClick={() => setActiveTab('weekly')}
-          className={`flex-1 flex items-center justify-center gap-1 py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
-            activeTab === 'weekly'
-              ? 'bg-white text-slate-800 shadow-sm'
-              : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50/50'
-          }`}
-        >
-          <Calendar className="h-3.5 w-3.5" />
-          Mingguan
-        </button>
-        <button
-          onClick={() => setActiveTab('report')}
-          className={`flex-1 flex items-center justify-center gap-1 py-2 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
-            activeTab === 'report'
-              ? 'bg-white text-emerald-700 shadow-sm'
-              : 'text-slate-500 hover:text-slate-700 hover:bg-slate-50/50'
+          type="button"
+          onClick={() => setCategory('technical')}
+          className={`flex items-center justify-center gap-1.5 py-2 text-[11px] font-extrabold rounded-lg transition-all cursor-pointer ${
+            category === 'technical'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-white/60'
           }`}
         >
           <ClipboardCheck className="h-3.5 w-3.5" />
-          Hasil Riksa
+          <span>Report Teknik (Ajay)</span>
         </button>
       </div>
 
-      {/* Info Context */}
-      <div className="space-y-2">
-        <div className="flex items-start gap-2 text-[10px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100 font-medium">
-          <Info className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
-          <p>
-            {activeTab === 'today'
-              ? `Menghasilkan rekap agenda berangkat untuk tanggal ${formatIndonesianDate(selectedDate)}.`
-              : activeTab === 'weekly'
-                ? `Menghasilkan rekap mingguan dari Senin s.d. Minggu yang berisi rekap hari-demi-hari.`
-                : `Rekap hasil pemeriksaan, progres unit, kendala & pengondisian Ajay untuk ${formatIndonesianDate(selectedDate)}.`}
-          </p>
+      {/* Sub-mode Period Toggles */}
+      {category === 'schedule' ? (
+        <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100/80 rounded-xl">
+          {[
+            { id: 'detailed' as const, label: 'Rinci', icon: ListChecks },
+            { id: 'daily_compact' as const, label: 'Harian', icon: Clock },
+            { id: 'weekly' as const, label: 'Mingguan', icon: Calendar },
+            { id: 'monthly' as const, label: 'Bulanan', icon: CalendarDays },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setScheduleMode(tab.id)}
+              className={`flex items-center justify-center gap-1 py-1.5 text-[10px] font-bold rounded-lg transition-all cursor-pointer ${
+                scheduleMode === tab.id
+                  ? 'bg-white text-emerald-700 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <tab.icon className="h-3 w-3 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          ))}
         </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-indigo-50/70 rounded-xl border border-indigo-100">
+            {[
+              { id: 'daily' as const, label: 'Harian' },
+              { id: 'weekly' as const, label: 'Mingguan' },
+              { id: 'monthly' as const, label: 'Bulanan' },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTechMode(tab.id)}
+                className={`py-1.5 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
+                  techMode === tab.id
+                    ? 'bg-white text-indigo-700 shadow-xs'
+                    : 'text-slate-600 hover:text-indigo-700'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-        {activeTab === 'report' && (
           <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-amber-800 bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-1.5 cursor-pointer w-full">
             <input
               type="checkbox"
@@ -391,9 +590,25 @@ export default function WhatsappDispatcher({
               onChange={e => setOnlyIssues(e.target.checked)}
               className="rounded text-amber-600 focus:ring-amber-500 h-3.5 w-3.5 cursor-pointer"
             />
-            <span>Tampilkan hanya yang ada kendala / tertunda (atensi Ajay)</span>
+            <span>Hanya yang ada kendala / sisa unit (atensi Ajay)</span>
           </label>
-        )}
+        </div>
+      )}
+
+      {/* Info Context */}
+      <div className="flex items-start gap-2 text-[10px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100 font-medium">
+        <Info className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+        <p>
+          {category === 'technical'
+            ? `Report terpisah khusus hasil pemeriksaan, progres unit (Qty), kendala & tindak lanjut Ajay (${techMode === 'daily' ? formatIndonesianDate(selectedDate) : techMode === 'weekly' ? 'Minggu berjalan' : 'Bulan terpilih'}).`
+            : scheduleMode === 'detailed'
+              ? `Detail lengkap per klien (jam, PIC, lokasi, tim & alat) untuk ${formatIndonesianDate(selectedDate)}.`
+              : scheduleMode === 'daily_compact'
+                ? `Ringkasan padat 1 hari penuh untuk ${formatIndonesianDate(selectedDate)}.`
+                : scheduleMode === 'weekly'
+                  ? `Rekap mingguan Senin s.d. Minggu pada periode tanggal terpilih.`
+                  : `Rekap lengkap seluruh kegiatan operasional dalam bulan terpilih.`}
+        </p>
       </div>
 
       {/* Text Preview Box */}
@@ -410,7 +625,7 @@ export default function WhatsappDispatcher({
           />
           <div className="absolute top-2 right-2 flex items-center gap-1.5">
             <span className="text-[8px] uppercase tracking-widest font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              {activeTab === 'today' ? 'Harian' : activeTab === 'weekly' ? 'Mingguan' : 'Hasil Riksa'}
+              {activeBadgeLabel}
             </span>
           </div>
         </div>
