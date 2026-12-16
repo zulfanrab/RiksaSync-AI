@@ -1,5 +1,5 @@
-// AksaraSync AI - Service Worker v9 (Network-Only /api/*, Safe Offline Fallback & Clean Navigation)
-const CACHE_NAME = 'aksarasync-v9';
+// AksaraSync AI - Service Worker v10 (Network-Only /api/*, Safe Offline Fallback & Clean Navigation)
+const CACHE_NAME = 'aksarasync-v10';
 const STATIC_ASSETS = ['/', '/index.html', '/logo-AksaraSyncAI.png', '/custom-notification.mp3'];
 
 // ── Install: pre-cache static assets ──────────────────────────────────────
