@@ -173,13 +173,13 @@ export default function InspectionReportModal({
   if (!isOpen || !schedule) return null;
 
   const syncOutcomeFromList = (next: InspectionUnitCheck[]) => {
-    if (next.length === 0 || executionStatus === 'Tertunda') return;
+    if (next.length === 0) return;
     const allDone = next.every(u => u.status === 'selesai');
     const anyDone = next.some(u => u.status === 'selesai');
     if (allDone) {
       setExecutionStatus('Terlaksana Penuh');
       if (schedule.status !== 'Completed') setMarkCompleted(true);
-    } else if (anyDone) {
+    } else if (executionStatus !== 'Tertunda' && anyDone) {
       setExecutionStatus('Terlaksana Sebagian');
       setMarkCompleted(false);
     }

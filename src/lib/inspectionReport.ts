@@ -106,11 +106,18 @@ export function getInspectionProgress(schedule: Schedule, units: Unit[]) {
   };
 }
 
-export function isMissingScheduleColumnError(msg: string): boolean {
+export function isMissingScheduleColumnError(msg: string, code?: string): boolean {
   const lower = (msg || '').toLowerCase();
+  const isSchemaCode = code === '42703' || code === 'PGRST204';
+  const mentionsMetaCol =
+    lower.includes('hide_lead_expert') || lower.includes('inspection_report');
   return (
-    (lower.includes('hide_lead_expert') || lower.includes('inspection_report')) &&
-    (lower.includes('column') || lower.includes('schema cache') || lower.includes('pgrst204'))
+    mentionsMetaCol &&
+    (isSchemaCode ||
+      lower.includes('column') ||
+      lower.includes('schema cache') ||
+      lower.includes('field') ||
+      lower.includes('pgrst204'))
   );
 }
 
@@ -180,6 +187,7 @@ function formatMonthIndo(dateStr: string): string {
 function formatGroupedUnitsLines(checklist: InspectionUnitCheck[], compact = false): string[] {
   const groups = groupChecklistByBaseName(checklist);
   const lines: string[] = [];
+  const indent = compact ? '   ↳ ' : '';
 
   groups.forEach((g, idx) => {
     const total = g.items.length;
@@ -188,26 +196,33 @@ function formatGroupedUnitsLines(checklist: InspectionUnitCheck[], compact = fal
       const icon = item.status === 'selesai' ? '✅' : item.status === 'kendala' ? '⚠️' : '⏳';
       const stLabel = item.status === 'selesai' ? 'Selesai' : item.status === 'kendala' ? 'Kendala' : 'Belum';
       const noteTxt = item.note?.trim() ? ` (${item.note.trim()})` : '';
-      lines.push(`${compact ? '   ' : ''}${icon} ${compact ? '' : `${idx + 1}. `}${g.baseName} — ${stLabel}${noteTxt}`);
+      lines.push(`${indent}${icon} ${compact ? '' : `${idx + 1}. `}${g.baseName} — ${stLabel}${noteTxt}`);
       return;
     }
 
     const remaining = g.pending + g.issues;
     const icon = remaining === 0 ? '✅' : g.done > 0 ? '🟡' : g.issues > 0 ? '⚠️' : '⏳';
     const remInfo = remaining > 0 ? ` · Sisa ${remaining} unit` : '';
-    lines.push(`${compact ? '   ' : ''}${icon} ${compact ? '' : `${idx + 1}. `}${g.baseName}: ${g.done}/${total} Selesai${remInfo}`);
+    lines.push(`${indent}${icon} ${compact ? '' : `${idx + 1}. `}${g.baseName}: ${g.done}/${total} Selesai${remInfo}`);
 
     // Tampilkan catatan spesifik per nomor unit jika ada
     g.items.forEach(item => {
       if (item.status === 'kendala' || item.note?.trim()) {
         const subIcon = item.status === 'kendala' ? '⚠️' : item.status === 'selesai' ? '✅' : '⏳';
         const subNote = item.note?.trim() ? `: ${item.note.trim()}` : ' (Kendala)';
-        lines.push(`     ${subIcon} ${item.name}${subNote}`);
+        lines.push(`${compact ? '      ' : '     '}${subIcon} ${item.name}${subNote}`);
       }
     });
   });
 
   return lines;
+}
+
+function formatCompletedUnitsInline(checklist: InspectionUnitCheck[]): string {
+  const groups = groupChecklistByBaseName(checklist);
+  return groups
+    .map(g => (g.items.length > 1 ? `${g.baseName} (${g.items.length} Unit)` : g.baseName))
+    .join(', ');
 }
 
 export function formatSingleReportWhatsapp(
@@ -367,10 +382,20 @@ export function formatPeriodTechnicalRecapWhatsapp(
     else unrepCount++;
   });
 
+  const summaryBadges = [
+    fullCount > 0 ? `✅ ${fullCount} Penuh` : '',
+    partialCount > 0 ? `🟡 ${partialCount} Sebagian` : '',
+    delayedCount > 0 ? `🔴 ${delayedCount} Tertunda` : '',
+    unrepCount > 0 ? `⏳ ${unrepCount} Belum Lapor` : '',
+  ].filter(Boolean);
+
   text += `📊 *Ringkasan (${matchedSchedules.length} Jadwal`;
   if (totalAllUnits > 0) text += ` · ${totalDoneUnits}/${totalAllUnits} Unit Selesai`;
   text += `):*\n`;
-  text += `✅ ${fullCount} Penuh | 🟡 ${partialCount} Sebagian | 🔴 ${delayedCount} Tertunda | ⏳ ${unrepCount} Belum Lapor\n\n`;
+  if (summaryBadges.length > 0) {
+    text += `${summaryBadges.join('  |  ')}\n`;
+  }
+  text += `\n`;
 
   if (filtered.length === 0) {
     text += `✅ Tidak ada kendala atau sisa unit tertunda pada periode ini.\n\n_made by: AksaraSyncAI_`;
@@ -393,25 +418,45 @@ export function formatPeriodTechnicalRecapWhatsapp(
       s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
     const dayTag = period === 'daily' ? getDayIndexLabel(s, selectedDate) : null;
     const dateTag = period !== 'daily'
-      ? ` · ${s.start_date}${s.end_date && s.end_date > s.start_date ? ` s.d. ${s.end_date}` : ''}`
+      ? `${s.start_date}${s.end_date && s.end_date > s.start_date ? ` s.d. ${s.end_date}` : ''}`
       : '';
+    const subTags = [agendaLabel, dayTag, dateTag].filter(Boolean).join(' · ');
 
-    text += `*${idx + 1}. ${statusIcon} ${s.client_name}* (${agendaLabel}${dayTag ? ` · ${dayTag}` : ''}${dateTag})\n`;
-    text += `• Tim: ${formatTeamNames(s, manpowerList)}\n`;
-    text += `• Hasil: *${prog.status}*${prog.totalUnits > 0 ? ` — ${prog.doneUnits}/${prog.totalUnits} Unit selesai` : ''}\n`;
+    const hasUnitNotes = checklist.some(u => Boolean(u.note?.trim()));
+    const isAllUnitsDoneClean =
+      prog.status === 'Terlaksana Penuh' &&
+      checklist.length > 0 &&
+      prog.pendingUnits === 0 &&
+      prog.issueUnits === 0 &&
+      !hasUnitNotes;
 
-    if (checklist.length > 0 && prog.hasReport) {
-      const groupedLines = formatGroupedUnitsLines(checklist, true);
-      if (groupedLines.length > 0) {
-        text += groupedLines.join('\n') + '\n';
+    text += `*${idx + 1}. ${statusIcon} ${s.client_name}*\n`;
+    text += `   _${subTags}_\n`;
+    text += `   Tim: ${formatTeamNames(s, manpowerList)}\n`;
+
+    if (isAllUnitsDoneClean) {
+      text += `   Hasil: *Terlaksana Penuh (${prog.doneUnits}/${prog.totalUnits} Unit)* — ${formatCompletedUnitsInline(checklist)}\n`;
+    } else {
+      text += `   Hasil: *${prog.status}*${prog.totalUnits > 0 ? ` (${prog.doneUnits}/${prog.totalUnits} Unit selesai)` : ''}\n`;
+      if (checklist.length > 0 && prog.hasReport) {
+        const groupedLines = formatGroupedUnitsLines(checklist, true);
+        if (groupedLines.length > 0) {
+          text += groupedLines.join('\n') + '\n';
+        }
       }
     }
 
     if (report?.constraints?.trim()) {
-      text += `• Kendala: ${report.constraints.trim()}\n`;
+      text += `   ↳ Kendala: ${report.constraints.trim().replace(/\n+/g, '; ')}\n`;
     }
-    if (report?.ajay_status && (report.ajay_status !== 'Menunggu Dicek' || report.ajay_notes?.trim())) {
-      text += `• Pengondisian Ajay: *${report.ajay_status}*${report.ajay_notes?.trim() ? ` — ${report.ajay_notes.trim()}` : ''}\n`;
+    const showAjayLine =
+      report?.ajay_status &&
+      (report.ajay_notes?.trim() ||
+        (report.ajay_status !== 'Menunggu Dicek' &&
+          !(prog.status === 'Terlaksana Penuh' && report.ajay_status === 'Selesai')));
+    if (showAjayLine && report?.ajay_status) {
+      const cleanNote = report.ajay_notes?.trim().replace(/\n+/g, '; ');
+      text += `   ↳ Tindak Lanjut Ajay: *${report.ajay_status}*${cleanNote ? ` — ${cleanNote}` : ''}\n`;
     }
     text += `\n`;
   });
