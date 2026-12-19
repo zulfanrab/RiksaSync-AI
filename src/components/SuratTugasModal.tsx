@@ -409,7 +409,7 @@ export default function SuratTugasModal({
                     <th className="py-1 px-2 w-8 text-center">No</th>
                     <th className="py-1 px-2">Nama Resmi</th>
                     <th className="py-1 px-2 w-28 text-center">NIK</th>
-                    <th className="py-1 px-2">Jabatan Resmi</th>
+                    <th className="py-1 px-2">Jabatan</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
