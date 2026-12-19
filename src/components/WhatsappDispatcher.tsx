@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   Copy,
@@ -21,9 +21,44 @@ import {
 import { Schedule, Manpower, Unit, ManpowerAbsence } from '../types';
 import { toWibDate } from '../lib/dateUtils';
 import {
+  SCHEDULE_CATEGORIES,
+  filterSchedulesByPeriod,
   formatPeriodTechnicalRecapWhatsapp,
+  getCustomAgendaLabel,
   getDayIndexLabel,
+  normalizeScheduleCategory,
+  type ReportCategoryFilter,
+  type ScheduleCategory,
 } from '../lib/inspectionReport';
+
+const WA_REPORT_FILTER_KEY = 'riksasync_wa_report_filter_v1';
+
+interface PersistedReportFilter {
+  categories: ScheduleCategory[];
+  customLainnyaLabels: string[] | null;
+}
+
+function readPersistedReportFilter(): PersistedReportFilter {
+  try {
+    const raw = localStorage.getItem(WA_REPORT_FILTER_KEY);
+    if (!raw) return { categories: ['Riksa Uji'], customLainnyaLabels: null };
+    const parsed = JSON.parse(raw);
+    const validCats = Array.isArray(parsed?.categories)
+      ? parsed.categories.filter((c: unknown): c is ScheduleCategory =>
+          SCHEDULE_CATEGORIES.includes(c as ScheduleCategory)
+        )
+      : [];
+    const customLabels = Array.isArray(parsed?.customLainnyaLabels)
+      ? parsed.customLainnyaLabels.filter((x: unknown): x is string => typeof x === 'string')
+      : null;
+    return {
+      categories: validCats.length > 0 ? validCats : ['Riksa Uji'],
+      customLainnyaLabels: customLabels,
+    };
+  } catch {
+    return { categories: ['Riksa Uji'], customLainnyaLabels: null };
+  }
+}
 
 interface WhatsappDispatcherProps {
   schedules: Schedule[];
@@ -54,9 +89,79 @@ export default function WhatsappDispatcher({
   const [scheduleMode, setScheduleMode] = useState<SchedulePeriodMode>('detailed');
   const [techMode, setTechMode] = useState<TechnicalPeriodMode>('daily');
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [reportFilter, setReportFilter] = useState<PersistedReportFilter>(readPersistedReportFilter);
   const [previewText, setPreviewText] = useState('');
   const [isCopied, setIsCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WA_REPORT_FILTER_KEY, JSON.stringify(reportFilter));
+    } catch {
+      // Abaikan jika penyimpanan lokal penuh / dibatasi
+    }
+  }, [reportFilter]);
+
+  const periodSchedulesForReport = useMemo(
+    () => filterSchedulesByPeriod(schedules, selectedDate, techMode),
+    [schedules, selectedDate, techMode]
+  );
+
+  const lainnyaSubOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    periodSchedulesForReport.forEach(s => {
+      if (normalizeScheduleCategory(s.agenda_type) !== 'Lainnya') return;
+      const label = getCustomAgendaLabel(s);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [periodSchedulesForReport]);
+
+  const categoryCounts = useMemo(() => {
+    const map: Record<ScheduleCategory, number> = {
+      'Riksa Uji': 0,
+      Meeting: 0,
+      Survey: 0,
+      Lainnya: 0,
+    };
+    periodSchedulesForReport.forEach(s => {
+      map[normalizeScheduleCategory(s.agenda_type)] += 1;
+    });
+    return map;
+  }, [periodSchedulesForReport]);
+
+  const toggleReportCategory = (cat: ScheduleCategory) => {
+    setReportFilter(prev => {
+      const exists = prev.categories.includes(cat);
+      const nextCategories = exists
+        ? prev.categories.filter(c => c !== cat)
+        : [...prev.categories, cat];
+      return {
+        categories: nextCategories,
+        customLainnyaLabels: cat === 'Lainnya' && !exists ? null : prev.customLainnyaLabels,
+      };
+    });
+  };
+
+  const toggleLainnyaSubLabel = (label: string) => {
+    setReportFilter(prev => {
+      const allLabels = lainnyaSubOptions.map(o => o.label);
+      const current = prev.customLainnyaLabels === null ? allLabels : prev.customLainnyaLabels;
+      const next = current.includes(label)
+        ? current.filter(item => item !== label)
+        : [...current, label];
+      const allSelected = allLabels.length > 0 && allLabels.every(l => next.includes(l));
+      return {
+        ...prev,
+        categories: prev.categories.includes('Lainnya')
+          ? prev.categories
+          : [...prev.categories, 'Lainnya'],
+        customLainnyaLabels: allSelected ? null : next,
+      };
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -406,6 +511,10 @@ export default function WhatsappDispatcher({
 
   useEffect(() => {
     if (category === 'technical') {
+      const activeFilter: ReportCategoryFilter = {
+        categories: reportFilter.categories,
+        customLainnyaLabels: reportFilter.customLainnyaLabels,
+      };
       setPreviewText(
         formatPeriodTechnicalRecapWhatsapp(
           schedules,
@@ -413,7 +522,8 @@ export default function WhatsappDispatcher({
           units,
           selectedDate,
           techMode,
-          onlyIssues
+          onlyIssues,
+          activeFilter
         )
       );
       return;
@@ -433,6 +543,7 @@ export default function WhatsappDispatcher({
     scheduleMode,
     techMode,
     onlyIssues,
+    reportFilter,
     selectedDate,
     schedules,
     absences,
@@ -479,9 +590,19 @@ export default function WhatsappDispatcher({
     window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
 
+  const reportFilterBadge =
+    reportFilter.categories.length === 0
+      ? 'Kosong'
+      : reportFilter.categories.length === SCHEDULE_CATEGORIES.length &&
+          reportFilter.customLainnyaLabels === null
+        ? 'Semua'
+        : reportFilter.categories.length === 1
+          ? reportFilter.categories[0]
+          : `${reportFilter.categories.length} Jenis`;
+
   const activeBadgeLabel =
     category === 'technical'
-      ? `Ajay · ${techMode === 'daily' ? 'Harian' : techMode === 'weekly' ? 'Mingguan' : 'Bulanan'}`
+      ? `${reportFilterBadge} · ${techMode === 'daily' ? 'Harian' : techMode === 'weekly' ? 'Mingguan' : 'Bulanan'}`
       : scheduleMode === 'detailed'
         ? 'Rinci'
         : scheduleMode === 'daily_compact'
@@ -500,15 +621,15 @@ export default function WhatsappDispatcher({
           </div>
           <div>
             <h3 className="font-bold text-slate-800 text-sm tracking-tight">WhatsApp Dispatcher</h3>
-            <p className="text-[11px] text-slate-500">Rekap jadwal operasional &amp; laporan teknik (Ajay)</p>
+            <p className="text-[11px] text-slate-500">Rekap jadwal operasional &amp; laporan hasil kegiatan</p>
           </div>
         </div>
         <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-100 shrink-0">
-          <Send className="h-2.5 w-2.5" /> WA Ready
+          <Send className="h-2.5 w-2.5" /> Siap WA
         </span>
       </div>
 
-      {/* Category Switch: Jadwal Operasional vs Report Teknik Ajay */}
+      {/* Category Switch: Jadwal Operasional vs Laporan Hasil */}
       <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
         <button
           type="button"
@@ -532,7 +653,7 @@ export default function WhatsappDispatcher({
           }`}
         >
           <ClipboardCheck className="h-3.5 w-3.5" />
-          <span>Report Teknik (Ajay)</span>
+          <span>Laporan Hasil</span>
         </button>
       </div>
 
@@ -583,6 +704,97 @@ export default function WhatsappDispatcher({
             ))}
           </div>
 
+          {/* Filter Jenis Kegiatan (diingat per perangkat) */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[10px] font-extrabold text-slate-600 uppercase tracking-wider">
+                Pilih Jenis Kegiatan
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setReportFilter({ categories: ['Riksa Uji'], customLainnyaLabels: null })}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white hover:bg-emerald-50 text-emerald-700 border border-slate-200 cursor-pointer"
+                >
+                  Riksa Uji Saja
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReportFilter({ categories: [...SCHEDULE_CATEGORIES], customLainnyaLabels: null })
+                  }
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white hover:bg-indigo-50 text-indigo-700 border border-slate-200 cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {SCHEDULE_CATEGORIES.map(cat => {
+                const checked = reportFilter.categories.includes(cat);
+                return (
+                  <label
+                    key={cat}
+                    className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer select-none transition-colors ${
+                      checked
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleReportCategory(cat)}
+                        className="rounded text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5 cursor-pointer shrink-0"
+                      />
+                      <span className="truncate">{cat}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                      {categoryCounts[cat]}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            {/* Sub-centang otomatis per label kegiatan manual jika kategori Lainnya aktif */}
+            {reportFilter.categories.includes('Lainnya') && lainnyaSubOptions.length > 0 && (
+              <div className="pt-1.5 border-t border-slate-200/80 space-y-1">
+                <span className="text-[10px] font-bold text-slate-500 block">
+                  Rincian kegiatan Lainnya di periode ini:
+                </span>
+                <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                  {lainnyaSubOptions.map(opt => {
+                    const subChecked =
+                      reportFilter.customLainnyaLabels === null ||
+                      reportFilter.customLainnyaLabels.includes(opt.label);
+                    return (
+                      <label
+                        key={opt.label}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 cursor-pointer hover:bg-slate-50"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={subChecked}
+                            onChange={() => toggleLainnyaSubLabel(opt.label)}
+                            className="rounded text-indigo-600 focus:ring-indigo-500 h-3 w-3 cursor-pointer shrink-0"
+                          />
+                          <span className="truncate" title={opt.label}>
+                            {opt.label}
+                          </span>
+                        </span>
+                        <span className="font-mono text-slate-400 shrink-0">({opt.count})</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-amber-800 bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-1.5 cursor-pointer w-full">
             <input
               type="checkbox"
@@ -590,7 +802,7 @@ export default function WhatsappDispatcher({
               onChange={e => setOnlyIssues(e.target.checked)}
               className="rounded text-amber-600 focus:ring-amber-500 h-3.5 w-3.5 cursor-pointer"
             />
-            <span>Hanya yang ada kendala / sisa unit (atensi Ajay)</span>
+            <span>Hanya yang ada kendala / belum selesai</span>
           </label>
         </div>
       )}
@@ -600,7 +812,7 @@ export default function WhatsappDispatcher({
         <Info className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
         <p>
           {category === 'technical'
-            ? `Report terpisah khusus hasil pemeriksaan, progres unit (Qty), kendala & tindak lanjut Ajay (${techMode === 'daily' ? formatIndonesianDate(selectedDate) : techMode === 'weekly' ? 'Minggu berjalan' : 'Bulan terpilih'}).`
+            ? `Laporan khusus hasil kegiatan sesuai jenis yang dicentang (${techMode === 'daily' ? formatIndonesianDate(selectedDate) : techMode === 'weekly' ? 'Minggu berjalan' : 'Bulan terpilih'}). Pilihan centang diingat di perangkat ini.`
             : scheduleMode === 'detailed'
               ? `Detail lengkap per klien (jam, PIC, lokasi, tim & alat) untuk ${formatIndonesianDate(selectedDate)}.`
               : scheduleMode === 'daily_compact'

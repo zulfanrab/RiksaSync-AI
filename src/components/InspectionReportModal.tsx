@@ -18,13 +18,17 @@ import {
   CornerDownRight,
   ChevronDown,
   ChevronUp,
+  Link2,
+  ExternalLink,
+  FileText,
 } from 'lucide-react';
 import type {
-  AjayConditionStatus,
+  ConditionStatus,
   ExecutionOutcome,
   InspectionReport,
   InspectionUnitCheck,
   Manpower,
+  ReportLinkItem,
   Schedule,
   Unit,
   UnitCheckStatus,
@@ -33,11 +37,16 @@ import {
   addDaysIso,
   buildInitialChecklist,
   formatSingleReportWhatsapp,
+  getCustomAgendaLabel,
+  getReportUiConfig,
+  normalizeScheduleCategory,
+  sanitizeReportLinks,
 } from '../lib/inspectionReport';
 import {
   buildRemainingUnitDescriptions,
   groupChecklistByBaseName,
 } from '../lib/unitQuantity';
+import { normalizeSafeUrl } from '../lib/meetingLinks';
 import { toWibDate } from '../lib/dateUtils';
 
 interface InspectionReportModalProps {
@@ -77,7 +86,7 @@ const OUTCOME_OPTIONS: {
   },
   {
     id: 'Tertunda',
-    label: '🔴 Tertunda / Reschedule',
+    label: '🔴 Tertunda / Dijadwal Ulang',
     activeCls: 'bg-rose-600 text-white border-rose-600 shadow-sm',
   },
   {
@@ -85,23 +94,6 @@ const OUTCOME_OPTIONS: {
     label: '⏳ Belum Dilaporkan',
     activeCls: 'bg-slate-700 text-white border-slate-700 shadow-sm',
   },
-];
-
-const AJAY_STATUS_OPTIONS: AjayConditionStatus[] = [
-  'Menunggu Dicek',
-  'Sedang Dikondisikan',
-  'Siap Laporan / BA',
-  'Jadwal Ulang',
-  'Selesai',
-];
-
-const CONSTRAINT_CHIPS = [
-  'Unit sedang beroperasi/produksi',
-  'Dokumen belum lengkap',
-  'Akses / izin lokasi terbatas',
-  'Unit rusak / perlu perbaikan',
-  'Reschedule oleh klien',
-  'Kendala cuaca',
 ];
 
 export default function InspectionReportModal({
@@ -117,10 +109,13 @@ export default function InspectionReportModal({
   const [executionStatus, setExecutionStatus] =
     useState<ExecutionOutcome>('Belum Dilaporkan');
   const [checklist, setChecklist] = useState<InspectionUnitCheck[]>([]);
+  const [resultSummary, setResultSummary] = useState('');
+  const [reportLinks, setReportLinks] = useState<ReportLinkItem[]>([]);
+  const [showOptionalUnits, setShowOptionalUnits] = useState(false);
   const [constraints, setConstraints] = useState('');
-  const [ajayStatus, setAjayStatus] =
-    useState<AjayConditionStatus>('Menunggu Dicek');
-  const [ajayNotes, setAjayNotes] = useState('');
+  const [conditionStatus, setConditionStatus] =
+    useState<ConditionStatus>('Menunggu Dicek');
+  const [conditionNotes, setConditionNotes] = useState('');
   const [newUnitName, setNewUnitName] = useState('');
   const [newUnitQty, setNewUnitQty] = useState(1);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -134,11 +129,16 @@ export default function InspectionReportModal({
     const existing = schedule.inspection_report;
     const initialOutcome = existing?.execution_status || 'Belum Dilaporkan';
     const initialList = buildInitialChecklist(schedule, units);
+    const initialLinks = sanitizeReportLinks(existing?.links);
     setExecutionStatus(initialOutcome);
     setChecklist(initialList);
+    setResultSummary(existing?.result_summary || '');
+    setReportLinks(initialLinks);
+    // Untuk kegiatan Lainnya, buka dropdown daftar unit hanya jika memang sudah ada data unit tersimpan
+    setShowOptionalUnits(initialList.length > 0);
     setConstraints(existing?.constraints || '');
-    setAjayStatus(existing?.ajay_status || 'Menunggu Dicek');
-    setAjayNotes(existing?.ajay_notes || '');
+    setConditionStatus(existing?.ajay_status || 'Menunggu Dicek');
+    setConditionNotes(existing?.ajay_notes || '');
     setNewUnitName('');
     setNewUnitQty(1);
     setExpandedGroups({});
@@ -265,34 +265,83 @@ export default function InspectionReportModal({
     });
   };
 
+  const resolveValidatedLinks = (): { links: ReportLinkItem[]; error: string | null } => {
+    const cleaned: ReportLinkItem[] = [];
+    for (let i = 0; i < reportLinks.length; i++) {
+      const label = (reportLinks[i].label || '').trim();
+      const rawUrl = (reportLinks[i].url || '').trim();
+      if (!label && !rawUrl) continue;
+      if (!rawUrl) {
+        return { links: [], error: `Alamat tautan #${i + 1} belum diisi.` };
+      }
+      const safe = normalizeSafeUrl(rawUrl);
+      if (!safe) {
+        return {
+          links: [],
+          error: `Alamat tautan #${i + 1} tidak valid. Gunakan format seperti https://...`,
+        };
+      }
+      cleaned.push({ label, url: safe });
+    }
+    return { links: cleaned, error: null };
+  };
+
+  const handleAddLinkRow = () => {
+    setReportLinks(prev => [...prev, { label: '', url: '' }]);
+  };
+
+  const handleUpdateLinkRow = (index: number, patch: Partial<ReportLinkItem>) => {
+    setReportLinks(prev =>
+      prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleRemoveLinkRow = (index: number) => {
+    setReportLinks(prev => prev.filter((_, idx) => idx !== index));
+  };
+
   const resolveFinalOutcome = (): ExecutionOutcome => {
     if (executionStatus !== 'Belum Dilaporkan') return executionStatus;
     if (checklist.length > 0) {
       if (checklist.every(u => u.status === 'selesai')) return 'Terlaksana Penuh';
       if (checklist.some(u => u.status === 'selesai')) return 'Terlaksana Sebagian';
     }
+    const hasLink = reportLinks.some(l => Boolean(l.url.trim()));
     if (
       markCompleted &&
-      (constraints.trim() || ajayNotes.trim() || ajayStatus !== 'Menunggu Dicek')
+      (resultSummary.trim() ||
+        constraints.trim() ||
+        conditionNotes.trim() ||
+        conditionStatus !== 'Menunggu Dicek' ||
+        hasLink)
     ) {
       return 'Terlaksana Penuh';
     }
     return executionStatus;
   };
 
-  const buildReportPayload = (outcomeOverride?: ExecutionOutcome): InspectionReport => {
+  const buildReportPayload = (
+    outcomeOverride?: ExecutionOutcome,
+    linksOverride?: ReportLinkItem[]
+  ): InspectionReport => {
     const existing = schedule.inspection_report;
     const nowIso = new Date().toISOString();
     const todayIso = toWibDate(new Date());
     const userLabel = activeUser || 'Tim Lapangan';
     const finalOutcome = outcomeOverride || executionStatus;
-    const ajayChanged =
-      ajayStatus !== (existing?.ajay_status || 'Menunggu Dicek') ||
-      ajayNotes.trim() !== (existing?.ajay_notes || '').trim();
+    const conditionChanged =
+      conditionStatus !== (existing?.ajay_status || 'Menunggu Dicek') ||
+      conditionNotes.trim() !== (existing?.ajay_notes || '').trim();
+
+    const category = normalizeScheduleCategory(schedule.agenda_type);
+    const effectiveChecklist =
+      category === 'Meeting' || category === 'Survey' ? [] : checklist;
+    const effectiveLinks =
+      linksOverride !== undefined ? linksOverride : sanitizeReportLinks(reportLinks);
 
     const prevLogs = Array.isArray(existing?.daily_logs) ? [...existing.daily_logs] : [];
-    const doneNow = checklist.filter(u => u.status === 'selesai').length;
-    const totalNow = checklist.length;
+    const doneNow = effectiveChecklist.filter(u => u.status === 'selesai').length;
+    const totalNow = effectiveChecklist.length;
     const newLog = {
       date: todayIso,
       done_count: doneNow,
@@ -308,24 +357,32 @@ export default function InspectionReportModal({
     return {
       ...existing,
       execution_status: finalOutcome,
-      units_checklist: checklist,
+      units_checklist: effectiveChecklist,
+      result_summary: resultSummary.trim(),
+      links: effectiveLinks,
       constraints: constraints.trim(),
-      ajay_status: ajayStatus,
-      ajay_notes: ajayNotes.trim(),
+      ajay_status: conditionStatus,
+      ajay_notes: conditionNotes.trim(),
       reported_by: userLabel,
       reported_at: nowIso,
-      conditioned_by: ajayChanged ? userLabel : existing?.conditioned_by,
-      conditioned_at: ajayChanged ? nowIso : existing?.conditioned_at,
+      conditioned_by: conditionChanged ? userLabel : existing?.conditioned_by,
+      conditioned_at: conditionChanged ? nowIso : existing?.conditioned_at,
       daily_logs: prevLogs.slice(-14),
     };
   };
 
   const handleCopyWa = async () => {
+    const { links, error } = resolveValidatedLinks();
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
+    setErrorMsg(null);
     const text = formatSingleReportWhatsapp(
       schedule,
       manpowerList,
       units,
-      buildReportPayload(resolveFinalOutcome())
+      buildReportPayload(resolveFinalOutcome(), links)
     );
     let ok = false;
     try {
@@ -359,11 +416,16 @@ export default function InspectionReportModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
+    const { links, error } = resolveValidatedLinks();
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
     setIsSaving(true);
     setErrorMsg(null);
     try {
       const finalOutcome = resolveFinalOutcome();
-      const payload = buildReportPayload(finalOutcome);
+      const payload = buildReportPayload(finalOutcome, links);
       const shouldComplete =
         schedule.status !== 'Completed' &&
         markCompleted &&
@@ -371,7 +433,7 @@ export default function InspectionReportModal({
       await onSave(schedule.id, payload, shouldComplete);
       onClose();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menyimpan catatan hasil pemeriksaan.');
+      setErrorMsg(err?.message || 'Gagal menyimpan catatan hasil kegiatan.');
     } finally {
       setIsSaving(false);
     }
@@ -379,6 +441,11 @@ export default function InspectionReportModal({
 
   const handleExtendOneDay = async () => {
     if (isSaving) return;
+    const { links, error } = resolveValidatedLinks();
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
     setIsSaving(true);
     setErrorMsg(null);
     try {
@@ -386,7 +453,7 @@ export default function InspectionReportModal({
       const nextEnd = addDaysIso(baseEnd, 1);
       const finalOutcome =
         executionStatus === 'Belum Dilaporkan' ? 'Terlaksana Sebagian' : executionStatus;
-      const payload = buildReportPayload(finalOutcome);
+      const payload = buildReportPayload(finalOutcome, links);
       await onSave(schedule.id, payload, false, nextEnd);
       onClose();
     } catch (err: any) {
@@ -398,12 +465,17 @@ export default function InspectionReportModal({
 
   const handleLaunchContinuation = async () => {
     if (isSaving || !onCreateContinuation) return;
+    const { links, error } = resolveValidatedLinks();
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
     setIsSaving(true);
     setErrorMsg(null);
     try {
       const finalOutcome =
         executionStatus === 'Belum Dilaporkan' ? 'Terlaksana Sebagian' : executionStatus;
-      const payload = buildReportPayload(finalOutcome);
+      const payload = buildReportPayload(finalOutcome, links);
       await onSave(schedule.id, payload, false);
       onClose();
       onCreateContinuation(schedule, payload, remainingDescriptions);
@@ -414,14 +486,28 @@ export default function InspectionReportModal({
     }
   };
 
-  const agendaLabel =
-    schedule.agenda_type === 'Lainnya'
-      ? schedule.manual_agenda || 'Lainnya'
-      : schedule.agenda_type || 'Riksa Uji';
+  const ui = getReportUiConfig(schedule.agenda_type);
+  const agendaLabel = getCustomAgendaLabel(schedule);
+  const statusOptions = ui.statusOptions.includes(conditionStatus)
+    ? ui.statusOptions
+    : [...ui.statusOptions, conditionStatus];
 
+  const isUnitsVisible =
+    ui.showUnitsMode === 'always' || (ui.showUnitsMode === 'optional' && showOptionalUnits);
   const nextDayCandidate = addDaysIso(schedule.end_date || schedule.start_date, 1);
   const showMultiDayFollowup =
-    remainingDescriptions.length > 0 && executionStatus !== 'Terlaksana Penuh';
+    ui.showUnitsMode !== 'hidden' &&
+    remainingDescriptions.length > 0 &&
+    executionStatus !== 'Terlaksana Penuh';
+
+  // Hitung nomor urut bagian secara dinamis sesuai bagian yang tampil
+  let sectionNum = 1;
+  const numOutcome = sectionNum++;
+  const numSummary = ui.showUnitsMode !== 'always' ? sectionNum++ : 0;
+  const numUnits = ui.showUnitsMode !== 'hidden' ? sectionNum++ : 0;
+  const numConstraints = sectionNum++;
+  const numLinks = sectionNum++;
+  const numCondition = sectionNum++;
 
   return (
     <div
@@ -441,7 +527,7 @@ export default function InspectionReportModal({
             </div>
             <div className="min-w-0">
               <h3 className="font-extrabold text-slate-800 text-sm sm:text-base leading-tight">
-                Catatan Hasil Pemeriksaan
+                {ui.modalTitle}
               </h3>
               <p className="text-xs font-bold text-emerald-700 truncate mt-0.5">
                 {schedule.client_name}
@@ -473,10 +559,10 @@ export default function InspectionReportModal({
             </div>
           )}
 
-          {/* 1. Status Keterlaksanaan */}
+          {/* Status Keterlaksanaan */}
           <div className="space-y-2">
             <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider block">
-              1. Status Keterlaksanaan Kegiatan
+              {numOutcome}. Status Keterlaksanaan Kegiatan
             </label>
             <div className="grid grid-cols-2 gap-2">
               {OUTCOME_OPTIONS.map(opt => {
@@ -513,37 +599,81 @@ export default function InspectionReportModal({
                 />
                 <span>
                   {executionStatus === 'Terlaksana Sebagian'
-                    ? 'Tandai jadwal ini Completed (centang hanya jika tidak dilanjut di hari lain)'
-                    : 'Otomatis tandai jadwal ini menjadi Completed saat disimpan'}
+                    ? 'Tandai jadwal ini Selesai (centang hanya jika tidak dilanjut di hari lain)'
+                    : 'Otomatis tandai jadwal ini menjadi Selesai saat disimpan'}
                 </span>
               </label>
             )}
           </div>
 
-          {/* 2. Checklist Progres Unit (Tergrup by Nama Unit + Qty) */}
+          {/* Ringkasan Hasil (untuk Meeting, Survey, dan Kegiatan Lainnya) */}
+          {ui.showUnitsMode !== 'always' && (
+            <div className="space-y-2">
+              <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                <span>{numSummary}. {ui.summaryLabel}</span>
+              </label>
+              <textarea
+                rows={4}
+                value={resultSummary}
+                onChange={e => setResultSummary(e.target.value)}
+                placeholder={ui.summaryPlaceholder}
+                className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium leading-relaxed"
+              />
+            </div>
+          )}
+
+          {/* Daftar Unit: wajib tampil untuk Riksa Uji, opsional dropdown untuk Lainnya, disembunyikan untuk Meeting/Survey */}
+          {ui.showUnitsMode !== 'hidden' && (
           <div className="space-y-2.5 bg-slate-50/70 p-3.5 rounded-2xl border border-slate-200">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
                   <Wrench className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>2. Progres Unit yang Diperiksa</span>
+                  <span>
+                    {numUnits}. {ui.showUnitsMode === 'optional' ? 'Daftar Unit / Item (Opsional)' : 'Progres Unit yang Diperiksa'}
+                  </span>
                 </label>
                 <p className="text-[10px] text-slate-500 font-medium">
                   {stats.total > 0
                     ? `${stats.done}/${stats.total} unit selesai${stats.remaining > 0 ? ` · Sisa ${stats.remaining} unit` : ''}${stats.issues > 0 ? ` · ${stats.issues} kendala` : ''}`
-                    : 'Belum ada unit tercatat di jadwal — tambahkan di bawah jika perlu'}
+                    : ui.showUnitsMode === 'optional'
+                      ? 'Biarkan tertutup bila kegiatan ini tidak melibatkan pemeriksaan unit'
+                      : 'Belum ada unit tercatat di jadwal — tambahkan di bawah jika perlu'}
                 </p>
               </div>
-              {checklist.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleMarkAllDone}
-                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer active:scale-95"
-                >
-                  ✓ Tandai Semua Selesai
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {isUnitsVisible && checklist.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMarkAllDone}
+                    className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer active:scale-95"
+                  >
+                    ✓ Tandai Semua Selesai
+                  </button>
+                )}
+                {ui.showUnitsMode === 'optional' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalUnits(prev => !prev)}
+                    className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 flex items-center gap-1 cursor-pointer"
+                  >
+                    {showOptionalUnits ? (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" /> Tutup
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" /> Buka
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {isUnitsVisible && (
+              <>
 
             {groupedUnits.length > 0 && (
               <div className="space-y-2.5">
@@ -737,7 +867,10 @@ export default function InspectionReportModal({
                 <Plus className="h-3.5 w-3.5" /> Tambah
               </button>
             </div>
+              </>
+            )}
           </div>
+          )}
 
           {/* Aksi Lanjut Hari Berikutnya jika masih ada sisa unit belum selesai */}
           {showMultiDayFollowup && (
@@ -775,13 +908,13 @@ export default function InspectionReportModal({
             </div>
           )}
 
-          {/* 3. Kendala & Catatan Lapangan */}
+          {/* Kendala & Catatan */}
           <div className="space-y-2">
             <label className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider block">
-              3. Kendala &amp; Catatan Lapangan
+              {numConstraints}. {ui.constraintsLabel}
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {CONSTRAINT_CHIPS.map(chip => (
+              {ui.constraintChips.map(chip => (
                 <button
                   key={chip}
                   type="button"
@@ -796,17 +929,88 @@ export default function InspectionReportModal({
               rows={3}
               value={constraints}
               onChange={e => setConstraints(e.target.value)}
-              placeholder="Tuliskan kendala di lokasi, temuan teknis, atau catatan kondisi pekerjaan..."
+              placeholder={ui.constraintsPlaceholder}
               className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium"
             />
           </div>
 
-          {/* 4. Pengondisian Teknis (Ajay & Tim) */}
+          {/* Tautan Lampiran (opsional, bisa lebih dari 1) */}
+          <div className="space-y-2.5 bg-slate-50/70 border border-slate-200 rounded-2xl p-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                <Link2 className="h-3.5 w-3.5 text-sky-600" />
+                <span>{numLinks}. Tautan Lampiran (Opsional)</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleAddLinkRow}
+                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 flex items-center gap-1 cursor-pointer active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5" /> Tambah Link
+              </button>
+            </div>
+
+            {reportLinks.length === 0 ? (
+              <p className="text-[11px] text-slate-500 font-medium">
+                Belum ada tautan ditambahkan ({ui.linkPlaceholder}).
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {reportLinks.map((link, idx) => {
+                  const previewUrl = normalizeSafeUrl(link.url);
+                  return (
+                    <div
+                      key={idx}
+                      className="flex flex-col sm:flex-row gap-2 bg-white border border-slate-200 rounded-xl p-2.5"
+                    >
+                      <input
+                        type="text"
+                        value={link.label}
+                        onChange={e => handleUpdateLinkRow(idx, { label: e.target.value })}
+                        placeholder={`Judul link #${idx + 1} (opsional)`}
+                        className="sm:w-44 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-sky-500 font-medium"
+                      />
+                      <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                        <input
+                          type="text"
+                          value={link.url}
+                          onChange={e => handleUpdateLinkRow(idx, { url: e.target.value })}
+                          placeholder="https://drive.google.com/..."
+                          className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-sky-500 font-medium"
+                        />
+                        {previewUrl && (
+                          <a
+                            href={previewUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 shrink-0"
+                            title="Buka tautan"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLinkRow(idx)}
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 cursor-pointer shrink-0"
+                          title="Hapus tautan"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Pengondisian */}
           <div className="space-y-2.5 bg-indigo-50/50 border border-indigo-200 rounded-2xl p-3.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="text-[11px] font-extrabold text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
                 <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
-                <span>4. Pengondisian Teknis (Ajay &amp; Tim)</span>
+                <span>{numCondition}. Pengondisian</span>
               </label>
               <span className="text-[10px] font-semibold text-indigo-600">
                 Terbuka untuk seluruh tim
@@ -814,13 +1018,13 @@ export default function InspectionReportModal({
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {AJAY_STATUS_OPTIONS.map(st => (
+              {statusOptions.map(st => (
                 <button
                   key={st}
                   type="button"
-                  onClick={() => setAjayStatus(st)}
+                  onClick={() => setConditionStatus(st)}
                   className={`text-[11px] font-bold px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer ${
-                    ajayStatus === st
+                    conditionStatus === st
                       ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                       : 'bg-white text-slate-700 border-indigo-100 hover:bg-indigo-50'
                   }`}
@@ -832,9 +1036,9 @@ export default function InspectionReportModal({
 
             <textarea
               rows={2}
-              value={ajayNotes}
-              onChange={e => setAjayNotes(e.target.value)}
-              placeholder="Catatan pengondisian / tindak lanjut teknis (mis. lanjut pembuatan laporan, sisa unit dijadwalkan ulang)..."
+              value={conditionNotes}
+              onChange={e => setConditionNotes(e.target.value)}
+              placeholder={ui.notesPlaceholder}
               className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-indigo-500 resize-y font-medium"
             />
 
@@ -865,7 +1069,7 @@ export default function InspectionReportModal({
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" />
-                <span>Copy WA Hasil Ini</span>
+                <span>Salin WA Hasil Ini</span>
               </>
             )}
           </button>

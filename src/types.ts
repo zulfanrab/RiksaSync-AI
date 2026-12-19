@@ -43,12 +43,23 @@ export type ExecutionOutcome =
 
 export type UnitCheckStatus = 'selesai' | 'belum' | 'kendala';
 
-export type AjayConditionStatus =
+export type ConditionStatus =
   | 'Menunggu Dicek'
   | 'Sedang Dikondisikan'
   | 'Siap Laporan / BA'
+  | 'Siap Notulensi'
+  | 'Siap Hasil Survey'
+  | 'Tindak Lanjut'
   | 'Jadwal Ulang'
   | 'Selesai';
+
+/** Alias lama untuk kompatibilitas tipe */
+export type AjayConditionStatus = ConditionStatus;
+
+export interface ReportLinkItem {
+  label: string;
+  url: string;
+}
 
 export interface InspectionUnitCheck {
   id: string;
@@ -69,8 +80,12 @@ export interface InspectionDailyLog {
 export interface InspectionReport {
   execution_status: ExecutionOutcome;
   units_checklist: InspectionUnitCheck[];
+  result_summary?: string;
+  links?: ReportLinkItem[];
   constraints: string;
-  ajay_status: AjayConditionStatus;
+  /** Key JSON dipertahankan agar kompatibel dengan data yang sudah tersimpan */
+  ajay_status: ConditionStatus;
+  /** Key JSON dipertahankan agar kompatibel dengan data yang sudah tersimpan */
   ajay_notes: string;
   reported_by?: string;
   reported_at?: string;
@@ -105,7 +120,7 @@ export interface Schedule {
   manual_agenda?: string;      // Manual text input for 'Lainnya'
   is_until_finished?: boolean; // Until finished option
   location?: string;           // Meeting or Survey Location
-  inspection_report?: InspectionReport; // Catatan hasil pemeriksaan & pengondisian teknis (Ajay)
+  inspection_report?: InspectionReport; // Catatan hasil kegiatan & pengondisian
 }
 
 export interface Client {

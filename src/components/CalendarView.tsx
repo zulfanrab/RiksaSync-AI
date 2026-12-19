@@ -31,7 +31,11 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import SuratTugasModal from './SuratTugasModal';
 import InspectionReportModal from './InspectionReportModal';
-import { getInspectionProgress } from '../lib/inspectionReport';
+import {
+  getInspectionProgress,
+  getReportUiConfig,
+  sanitizeReportLinks,
+} from '../lib/inspectionReport';
 import { toWibDate, getWibTimeParts } from '../lib/dateUtils';
 
 interface CalendarViewProps {
@@ -1142,7 +1146,7 @@ export default function CalendarView({
                           }}
                           className="text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-lg border border-emerald-200 cursor-pointer flex items-center gap-1"
                         >
-                          <ClipboardCheck className="h-3 w-3" /> Hasil Riksa
+                          <ClipboardCheck className="h-3 w-3" /> {getReportUiConfig(s.agenda_type).buttonLabel}
                         </button>
                       )}
                       <button
@@ -1347,10 +1351,10 @@ export default function CalendarView({
                             <button
                               onClick={() => setReportModalSchedule(s)}
                               className="text-[9px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded border border-emerald-200 transition-all cursor-pointer flex items-center gap-1"
-                              title="Catat Hasil Pemeriksaan, Progres Unit & Pengondisian Ajay"
+                              title="Catat hasil kegiatan & pengondisian"
                             >
                               <ClipboardCheck className="h-3 w-3" />
-                              Hasil Riksa
+                              {getReportUiConfig(s.agenda_type).buttonLabel}
                             </button>
                           )}
                           <button
@@ -1651,7 +1655,7 @@ export default function CalendarView({
                           </div>
                         </div>
 
-                        {/* Ringkasan Hasil Pemeriksaan jika sudah diisi */}
+                        {/* Ringkasan hasil kegiatan jika sudah diisi */}
                         {s.inspection_report && getInspectionProgress(s, units).hasReport && (
                           <div className="mt-2 p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200 text-[11px] space-y-1">
                             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1659,12 +1663,22 @@ export default function CalendarView({
                                 📋 Hasil: {s.inspection_report.execution_status}
                               </span>
                               <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
-                                Ajay: {s.inspection_report.ajay_status}
+                                Pengondisian: {s.inspection_report.ajay_status}
                               </span>
                             </div>
+                            {s.inspection_report.result_summary?.trim() && (
+                              <p className="text-slate-600 line-clamp-2">
+                                <strong>Ringkasan:</strong> {s.inspection_report.result_summary}
+                              </p>
+                            )}
                             {s.inspection_report.constraints && (
                               <p className="text-slate-600 line-clamp-2">
                                 <strong>Kendala:</strong> {s.inspection_report.constraints}
+                              </p>
+                            )}
+                            {sanitizeReportLinks(s.inspection_report.links).length > 0 && (
+                              <p className="text-sky-700 font-semibold text-[10px]">
+                                🔗 {sanitizeReportLinks(s.inspection_report.links).length} tautan lampiran
                               </p>
                             )}
                           </div>
@@ -1710,10 +1724,10 @@ export default function CalendarView({
                                   setReportModalSchedule(s);
                                 }}
                                 className="text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-200 transition-all flex items-center gap-1.5 cursor-pointer"
-                                title="Catat Hasil Pemeriksaan, Progres Unit & Pengondisian Ajay"
+                                title="Catat hasil kegiatan & pengondisian"
                               >
                                 <ClipboardCheck className="h-3.5 w-3.5" />
-                                <span>Hasil Riksa</span>
+                                <span>{getReportUiConfig(s.agenda_type).buttonLabel}</span>
                               </button>
                             )}
                             <button
@@ -1871,7 +1885,7 @@ export default function CalendarView({
         units={units}
       />
 
-      {/* Modal Catatan Hasil Pemeriksaan & Pengondisian Ajay */}
+      {/* Modal Catatan Hasil Kegiatan & Pengondisian */}
       {onSaveInspectionReport && (
         <InspectionReportModal
           isOpen={!!reportModalSchedule}
