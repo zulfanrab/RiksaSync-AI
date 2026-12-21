@@ -13,6 +13,7 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useUser } from '../context/UserContext';
 import { toWibDate } from '../lib/dateUtils';
 import { isAllowedAttendanceAdmin } from './AttendanceRecapModule';
+import { isExternalManpower } from '../lib/manpowerFilter';
 
 interface ManpowerManagementProps {
   manpowerList: Manpower[];
@@ -111,7 +112,7 @@ export default function ManpowerManagement({
       ].filter(Boolean).join(' ').toLowerCase();
 
       const matchesSearch = searchTarget.includes(searchTerm.toLowerCase());
-      const kat = m.kategori_tim || (m.status === 'external' ? 'Eksternal' : 'Internal');
+      const kat = isExternalManpower(m) ? 'Eksternal' : 'Internal';
       const matchesStatus = 
         filterStatus === 'all' || 
         (filterStatus === 'internal' && kat === 'Internal') ||
@@ -154,9 +155,9 @@ export default function ManpowerManagement({
     setNamaLengkap(person.nama_lengkap || person.name || '');
     setNik(person.nik || '');
     setJabatanResmi(person.jabatan_resmi || person.role || '');
-    const kat = person.kategori_tim || (person.status === 'external' ? 'Eksternal' : 'Internal');
+    const kat = isExternalManpower(person) ? 'Eksternal' : 'Internal';
     setKategoriTim(kat);
-    setStatus(person.status || (kat === 'Eksternal' ? 'external' : 'internal'));
+    setStatus(kat === 'Eksternal' ? 'external' : 'internal');
     setStatusAktif(person.status_aktif !== undefined ? person.status_aktif : true);
     setRole(person.role || person.jabatan_resmi || 'Ahli Spesialis');
     setSelectedSkps(person.skp || []);
@@ -897,7 +898,7 @@ export default function ManpowerManagement({
                 ) : (
                   <div className="divide-y divide-slate-100">
                     {filteredManpower.map((person) => {
-                      const kat = person.kategori_tim || (person.status === 'external' ? 'Eksternal' : 'Internal');
+                      const kat = isExternalManpower(person) ? 'Eksternal' : 'Internal';
                       const isAktif = person.status_aktif !== false;
                       const displayName = person.nama_lengkap || person.name;
 

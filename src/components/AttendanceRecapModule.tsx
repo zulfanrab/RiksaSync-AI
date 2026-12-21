@@ -20,6 +20,11 @@ import { useUser } from '../context/UserContext';
 import { AttendanceRecord, ManpowerAbsence, Manpower } from '../types';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
+  buildExternalIdentitySet,
+  isInternalManpower,
+  isRecordFromExternalManpower,
+} from '../lib/manpowerFilter';
+import {
   safeParseDate,
   toWibDate,
   getWibTimeParts,
@@ -306,18 +311,25 @@ export default function AttendanceRecapModule({
     loadAllAttendanceData();
   }, [loadAllAttendanceData]);
 
-  // ── 3. ROSTER DINAMIS KARYAWAN ───────────────────────────────────────────────
-  // Menggabungkan BASE_MASTER_EMPLOYEES + manpowerList + unique email di log absensi
+  // ── 3. ROSTER DINAMIS KARYAWAN (KHUSUS TIM INTERNAL — EKSTERNAL DIKECUALIKAN) ──
+  // Menggabungkan BASE_MASTER_EMPLOYEES + manpowerList internal aktif + unique email log internal
+  const externalIdentities = useMemo(
+    () => buildExternalIdentitySet(manpowerList || []),
+    [manpowerList]
+  );
+
   const dynamicRoster = useMemo<MasterEmployee[]>(() => {
     const map = new Map<string, MasterEmployee>();
 
-    // A. 13 Karyawan Inti PT Aksara Riksa Perdana
+    // A. 13 Karyawan Inti PT Aksara Riksa Perdana (kecuali jika ditandai Eksternal di master Manpower)
     BASE_MASTER_EMPLOYEES.forEach(emp => {
+      if (isRecordFromExternalManpower(emp.email, emp.fullName, externalIdentities)) return;
       map.set(emp.email.toLowerCase(), { ...emp });
     });
 
-    // B. Tambahkan dari manpowerList jika ada nama baru
+    // B. Tambahkan HANYA personel Internal aktif dari manpowerList (eksternal seperti Viari/Wahyudi/dll. selalu dibuang)
     (manpowerList || []).forEach(mp => {
+      if (!isInternalManpower(mp, { requireActive: true })) return;
       const generatedEmail = (mp as any).email || `${mp.name.toLowerCase().replace(/[^a-z0-9]/g, '')}@aksarariksapjk3.com`;
       const emailLower = generatedEmail.toLowerCase();
       if (!map.has(emailLower)) {
@@ -327,30 +339,30 @@ export default function AttendanceRecapModule({
           fullName: mp.name,
           email: emailLower,
           role: mp.role || 'Tenaga Ahli',
-          division: (mp as any).division || (mp.status === 'internal' ? 'Ahli' : 'Eksternal')
+          division: (mp as any).division || 'Ahli'
         });
       }
     });
 
-    // C. Pindai attendance_logs untuk menangkap karyawan aktif lain pada periode ini
+    // C. Pindai attendance_logs hanya untuk karyawan internal lain (abaikan log pihak eksternal)
     allRecords.forEach(rec => {
       const email = (rec.employee_email || '').trim().toLowerCase();
-      if (email && !map.has(email)) {
-        const empName = rec.employee_name || email.split('@')[0];
-        const capName = empName.charAt(0).toUpperCase() + empName.slice(1);
-        map.set(email, {
-          id: 'dyn_' + email,
-          username: capName.split(' ')[0],
-          fullName: capName,
-          email: email,
-          role: 'Staff Operasional',
-          division: 'Umum'
-        });
-      }
+      if (!email || map.has(email)) return;
+      if (isRecordFromExternalManpower(email, rec.employee_name, externalIdentities)) return;
+      const empName = rec.employee_name || email.split('@')[0];
+      const capName = empName.charAt(0).toUpperCase() + empName.slice(1);
+      map.set(email, {
+        id: 'dyn_' + email,
+        username: capName.split(' ')[0],
+        fullName: capName,
+        email: email,
+        role: 'Staff Operasional',
+        division: 'Umum'
+      });
     });
 
     return Array.from(map.values());
-  }, [manpowerList, allRecords]);
+  }, [manpowerList, allRecords, externalIdentities]);
 
   // ── 4. KALKULASI REKAPITULASI, DEDUPLIKASI HARIAN & TOTAL (SINGLE SOURCE OF TRUTH) ──
   const { recapData, totals, workingDays, monthStr } = useMemo(() => {
@@ -504,14 +516,13 @@ export default function AttendanceRecapModule({
       if (!dateWib || !dateWib.startsWith(mStr)) return;
 
       const mp = (manpowerList || []).find(m => m.id === abs.manpower_id);
+      if (!mp || !isInternalManpower(mp, { requireActive: false })) return;
       let email = '';
-      if (mp) {
-        const found = dynamicRoster.find(e =>
-          e.fullName.toLowerCase() === mp.name.toLowerCase() ||
-          e.username.toLowerCase() === mp.name.toLowerCase()
-        );
-        if (found) email = found.email.toLowerCase();
-      }
+      const found = dynamicRoster.find(e =>
+        e.fullName.toLowerCase() === mp.name.toLowerCase() ||
+        e.username.toLowerCase() === mp.name.toLowerCase()
+      );
+      if (found) email = found.email.toLowerCase();
       if (!email || !recapMap[email]) return;
 
       const r = recapMap[email];

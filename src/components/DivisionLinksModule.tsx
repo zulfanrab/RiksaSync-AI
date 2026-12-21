@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Manpower, QuickLink, QuickLinkPinsConfig } from '../types';
+import { QuickLink, QuickLinkPinsConfig, Manpower } from '../types';
+import { isExternalManpower, isInternalManpower } from '../lib/manpowerFilter';
 import { supabase } from '../lib/supabase';
 import { useUser } from '../context/UserContext';
 import {
@@ -290,15 +291,17 @@ export default function DivisionLinksModule({
     return unlockedDivisions.has(div) || unlockedDivisions.has('Umum');
   };
 
-  // Daftar personel internal aktif dari master Manpower (kecuali eksternal)
+  // Daftar personel internal aktif dari master Manpower (strict: tidak pernah memuat eksternal)
   const internalManpower = useMemo(() => {
     return manpowerList
-      .filter(m => {
-        const isInternal = m.kategori_tim ? m.kategori_tim === 'Internal' : m.status !== 'external';
-        const isActive = m.status_aktif !== false;
-        return isInternal && isActive;
-      })
+      .filter(m => isInternalManpower(m, { requireActive: true }))
       .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  }, [manpowerList]);
+
+  const externalManpowerIds = useMemo(() => {
+    return new Set(
+      manpowerList.filter(m => isExternalManpower(m)).map(m => m.id)
+    );
   }, [manpowerList]);
 
   const ownerNameById = useMemo(() => {
@@ -311,7 +314,16 @@ export default function DivisionLinksModule({
 
   const getLinkOwnerIds = (link: QuickLink): string[] => {
     if (!Array.isArray(link.owners)) return [];
-    return Array.from(new Set(link.owners.filter(id => typeof id === 'string' && Boolean(id.trim()))));
+    return Array.from(
+      new Set(
+        link.owners.filter(
+          id =>
+            typeof id === 'string' &&
+            Boolean(id.trim()) &&
+            !externalManpowerIds.has(id)
+        )
+      )
+    );
   };
 
   const getOwnerDisplayName = (ownerId: string): string => {
@@ -332,18 +344,18 @@ export default function DivisionLinksModule({
       });
     });
     return { counts, unassigned };
-  }, [quickLinks]);
+  }, [quickLinks, externalManpowerIds]);
 
   const extraSavedOwnerIds = useMemo(() => {
     const internalIds = new Set(internalManpower.map(m => m.id));
     const extras = new Set<string>();
     quickLinks.forEach(l => {
       getLinkOwnerIds(l).forEach(id => {
-        if (!internalIds.has(id)) extras.add(id);
+        if (!internalIds.has(id) && !externalManpowerIds.has(id)) extras.add(id);
       });
     });
     return Array.from(extras);
-  }, [quickLinks, internalManpower]);
+  }, [quickLinks, internalManpower, externalManpowerIds]);
 
   // Filtered links (cegah search oracle membocorkan URL rahasia tautan terkunci)
   const filteredLinks = useMemo(() => {
@@ -631,7 +643,14 @@ export default function DivisionLinksModule({
     }
 
     const cleanedOwnerIds: string[] = Array.from(
-      new Set(linkOwnerIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())))
+      new Set(
+        linkOwnerIds.filter(
+          (id): id is string =>
+            typeof id === 'string' &&
+            Boolean(id.trim()) &&
+            !externalManpowerIds.has(id)
+        )
+      )
     );
 
     const authorMetadata = JSON.stringify({

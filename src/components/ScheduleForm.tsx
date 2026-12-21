@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Schedule, Manpower, Unit, ManpowerAbsence, SupportTeamDetail } from '../types';
 import { toWibDate } from '../lib/dateUtils';
+import { isInternalManpower } from '../lib/manpowerFilter';
 import {
   formatUnitDescriptionWithQty,
   parseUnitDescriptionWithQty,
@@ -679,7 +680,7 @@ export default function ScheduleForm({
   // =========================================================================
   const availableSupportList = useMemo(() => {
     return manpowerList.filter(m => {
-      const isInternal = m.kategori_tim ? m.kategori_tim === 'Internal' : (m.status !== 'external');
+      const isInternal = isInternalManpower(m, { requireActive: false });
       const isActive = m.status_aktif !== false;
       const notLeadExpert = agendaType !== 'Riksa Uji' || m.id !== leadExpertId;
       return isInternal && isActive && notLeadExpert;

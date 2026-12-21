@@ -17,6 +17,7 @@ import {
   formatDurationHours
 } from '../lib/dateUtils';
 import AttendanceRecapModule, { isAllowedAttendanceAdmin, ManualAttendanceNote } from './AttendanceRecapModule';
+import { isInternalManpower } from '../lib/manpowerFilter';
 import {
   FileText,
   Camera,
@@ -185,10 +186,10 @@ export default function AttendanceModule({
   );
   const [showRecapModal, setShowRecapModal] = useState<boolean>(false);
 
-  // Daftar lengkap seluruh personel tim PT Aksara Riksa Perdana
+  // Daftar lengkap personel INTERNAL PT Aksara Riksa Perdana (eksternal dikecualikan dari absensi)
   const allEmployeesList = useMemo(() => {
     if (manpowerList && manpowerList.length > 0) {
-      return manpowerList;
+      return manpowerList.filter(m => isInternalManpower(m, { requireActive: false }));
     }
     return [
       { id: 'm1',  name: 'Angga',    role: 'Leader & Ahli Utama' },
@@ -201,9 +202,7 @@ export default function AttendanceModule({
       { id: 'm8',  name: 'Aulia',    role: 'Support Staff' },
       { id: 'm9',  name: 'Disa',     role: 'Support Staff' },
       { id: 'm10', name: 'Marsya',   role: 'Support Staff' },
-      { id: 'm11', name: 'Zulfan',   role: 'IT Staff' },
-      { id: 'm12', name: 'Katez',    role: 'Ahli Eksternal' },
-      { id: 'm13', name: 'Riyan',    role: 'Helper & Teknisi' }
+      { id: 'm11', name: 'Zulfan',   role: 'IT Staff' }
     ];
   }, [manpowerList]);
 
