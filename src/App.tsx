@@ -850,6 +850,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           let locked = l.is_locked;
           let pin = l.pin;
           let isCustomPin: boolean | undefined = undefined;
+          let owners: string[] | undefined = undefined;
           let author = l.created_by || 'System';
 
           if (typeof l.created_by === 'string' && l.created_by.startsWith('{')) {
@@ -859,6 +860,11 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 author = meta.u || meta.author || author;
                 if (!div) div = meta.d || meta.division;
                 if (locked === undefined) locked = meta.l !== undefined ? meta.l : meta.is_locked;
+                if (Array.isArray(meta.ow)) {
+                  owners = meta.ow.filter((id: unknown): id is string => typeof id === 'string' && Boolean(id.trim()));
+                } else if (Array.isArray(meta.owners)) {
+                  owners = meta.owners.filter((id: unknown): id is string => typeof id === 'string' && Boolean(id.trim()));
+                }
                 if (meta.cp !== undefined) {
                   isCustomPin = Boolean(meta.cp);
                   pin = isCustomPin ? (meta.p || meta.pin || l.pin || '') : '';
@@ -875,11 +881,15 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           const resolvedPin = resolvedCustomPinFlag === false
             ? ''
             : (pin || localMatch?.pin || meta.pin || '');
+          const resolvedOwners = owners !== undefined
+            ? owners
+            : (Array.isArray(localMatch?.owners) ? localMatch.owners : []);
 
           return {
             ...l,
             created_by: author,
             division: div || localMatch?.division || meta.division || 'Umum',
+            owners: resolvedOwners,
             is_locked: locked !== undefined ? locked : (localMatch?.is_locked !== undefined ? localMatch.is_locked : (meta.is_locked !== undefined ? meta.is_locked : true)),
             pin: resolvedPin,
             is_custom_pin: resolvedCustomPinFlag
@@ -2127,6 +2137,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           <div className={activeTab === 'links' ? 'h-full flex-1' : 'hidden'}>
             <DivisionLinksModule
               quickLinks={quickLinks}
+              manpowerList={manpowerList}
               activeUser={activeUser}
               onRefreshAll={loadAllData}
             />

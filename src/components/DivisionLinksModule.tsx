@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { QuickLink, QuickLinkPinsConfig } from '../types';
+import { Manpower, QuickLink, QuickLinkPinsConfig } from '../types';
 import { supabase } from '../lib/supabase';
 import { useUser } from '../context/UserContext';
 import {
@@ -29,7 +29,9 @@ import {
   X,
   Share2,
   Globe,
-  Tag
+  Tag,
+  UserCheck,
+  Users
 } from 'lucide-react';
 
 export const LINK_DIVISIONS = [
@@ -122,12 +124,14 @@ const EMOJI_PRESETS = ['🔗', '📁', '📊', '📝', '🛠️', '💰', '📈'
 
 interface DivisionLinksModuleProps {
   quickLinks: QuickLink[];
+  manpowerList?: Manpower[];
   activeUser: string | null;
   onRefreshAll: () => Promise<void>;
 }
 
 export default function DivisionLinksModule({
   quickLinks,
+  manpowerList = [],
   activeUser,
   onRefreshAll
 }: DivisionLinksModuleProps) {
@@ -140,6 +144,7 @@ export default function DivisionLinksModule({
   }, [currentUser, activeUser, activeUserEmail]);
 
   const [selectedDivision, setSelectedDivision] = useState<string>('all');
+  const [selectedOwner, setSelectedOwner] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -155,7 +160,7 @@ export default function DivisionLinksModule({
           divisionPins: { ...DEFAULT_PINS_CONFIG.divisionPins, ...(parsed.divisionPins || {}) }
         };
       }
-    } catch (e) {}
+    } catch (e) { }
     return DEFAULT_PINS_CONFIG;
   });
 
@@ -169,7 +174,7 @@ export default function DivisionLinksModule({
           divisionPins: { ...DEFAULT_PINS_CONFIG.divisionPins, ...(parsed.divisionPins || {}) }
         });
       }
-    } catch (e) {}
+    } catch (e) { }
   }, [quickLinks]);
 
   // Session-based unlocked links & divisions
@@ -199,6 +204,7 @@ export default function DivisionLinksModule({
   const [linkEmoji, setLinkEmoji] = useState('🔗');
   const [linkDivision, setLinkDivision] = useState('Teknik & Operasional');
   const [customDivision, setCustomDivision] = useState('');
+  const [linkOwnerIds, setLinkOwnerIds] = useState<string[]>([]);
   const [linkIsLocked, setLinkIsLocked] = useState(true);
   const [useCustomPin, setUseCustomPin] = useState(false);
   const [linkPin, setLinkPin] = useState('');
@@ -284,6 +290,61 @@ export default function DivisionLinksModule({
     return unlockedDivisions.has(div) || unlockedDivisions.has('Umum');
   };
 
+  // Daftar personel internal aktif dari master Manpower (kecuali eksternal)
+  const internalManpower = useMemo(() => {
+    return manpowerList
+      .filter(m => {
+        const isInternal = m.kategori_tim ? m.kategori_tim === 'Internal' : m.status !== 'external';
+        const isActive = m.status_aktif !== false;
+        return isInternal && isActive;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  }, [manpowerList]);
+
+  const ownerNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    manpowerList.forEach(m => {
+      if (m.id) map.set(m.id, m.name);
+    });
+    return map;
+  }, [manpowerList]);
+
+  const getLinkOwnerIds = (link: QuickLink): string[] => {
+    if (!Array.isArray(link.owners)) return [];
+    return Array.from(new Set(link.owners.filter(id => typeof id === 'string' && Boolean(id.trim()))));
+  };
+
+  const getOwnerDisplayName = (ownerId: string): string => {
+    return ownerNameById.get(ownerId) || ownerId;
+  };
+
+  const ownerFilterCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let unassigned = 0;
+    quickLinks.forEach(l => {
+      const owners = getLinkOwnerIds(l);
+      if (owners.length === 0) {
+        unassigned += 1;
+        return;
+      }
+      owners.forEach(id => {
+        counts.set(id, (counts.get(id) || 0) + 1);
+      });
+    });
+    return { counts, unassigned };
+  }, [quickLinks]);
+
+  const extraSavedOwnerIds = useMemo(() => {
+    const internalIds = new Set(internalManpower.map(m => m.id));
+    const extras = new Set<string>();
+    quickLinks.forEach(l => {
+      getLinkOwnerIds(l).forEach(id => {
+        if (!internalIds.has(id)) extras.add(id);
+      });
+    });
+    return Array.from(extras);
+  }, [quickLinks, internalManpower]);
+
   // Filtered links (cegah search oracle membocorkan URL rahasia tautan terkunci)
   const filteredLinks = useMemo(() => {
     return quickLinks.filter(l => {
@@ -291,17 +352,26 @@ export default function DivisionLinksModule({
       if (selectedDivision !== 'all' && div !== selectedDivision) {
         return false;
       }
+      const owners = getLinkOwnerIds(l);
+      if (selectedOwner === 'unassigned') {
+        if (owners.length > 0) return false;
+      } else if (selectedOwner !== 'all') {
+        if (!owners.includes(selectedOwner)) return false;
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchTitle = (l.title || '').toLowerCase().includes(q);
         const matchDiv = div.toLowerCase().includes(q);
+        const matchOwner = owners.some(id => getOwnerDisplayName(id).toLowerCase().includes(q));
         const canSearchUrl = l.is_locked === false || isLinkCurrentlyUnlocked(l) || isPinAdmin;
         const matchUrl = canSearchUrl && (l.url || '').toLowerCase().includes(q);
-        return matchTitle || matchUrl || matchDiv;
+        return matchTitle || matchUrl || matchDiv || matchOwner;
       }
       return true;
     });
-  }, [quickLinks, selectedDivision, searchQuery, unlockedLinkIds, unlockedDivisions, pinsConfig, isPinAdmin]);
+  }, [quickLinks, selectedDivision, selectedOwner, searchQuery, unlockedLinkIds, unlockedDivisions, pinsConfig, isPinAdmin, ownerNameById]);
+
+  const hasActiveFilter = selectedDivision !== 'all' || selectedOwner !== 'all' || searchQuery.trim() !== '';
 
   // Dynamic divisions list (Predefined + Any custom existing divisions, dinormalisasi)
   const allAvailableDivisions = useMemo(() => {
@@ -422,7 +492,8 @@ export default function DivisionLinksModule({
                 d: l.division || 'Umum / Shared',
                 l: l.is_locked !== false,
                 p: '',
-                cp: false
+                cp: false,
+                ow: Array.isArray(l.owners) ? l.owners : []
               });
               return supabase
                 .from('quick_links')
@@ -470,6 +541,10 @@ export default function DivisionLinksModule({
       setLinkDivision('Teknik & Operasional');
       setCustomDivision('');
     }
+    // Pre-isi penanggung jawab jika sedang memfilter satu personel internal tertentu
+    setLinkOwnerIds(
+      selectedOwner !== 'all' && selectedOwner !== 'unassigned' ? [selectedOwner] : []
+    );
     setLinkIsLocked(true);
     setUseCustomPin(false);
     setLinkPin('');
@@ -500,6 +575,7 @@ export default function DivisionLinksModule({
       setLinkDivision('Kustom');
       setCustomDivision(normDiv);
     }
+    setLinkOwnerIds(getLinkOwnerIds(link));
     setLinkIsLocked(link.is_locked !== false);
     const activeCustomPin = resolveLinkCustomPin(link);
     if (activeCustomPin) {
@@ -554,12 +630,17 @@ export default function DivisionLinksModule({
       resolvedPin = '';
     }
 
+    const cleanedOwnerIds: string[] = Array.from(
+      new Set(linkOwnerIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())))
+    );
+
     const authorMetadata = JSON.stringify({
       u: activeUser || 'System',
       d: resolvedDiv,
       l: resolvedLocked,
       p: resolvedPin,
-      cp: resolvedIsCustomPin
+      cp: resolvedIsCustomPin,
+      ow: cleanedOwnerIds
     });
 
     const normalizedUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : `https://${trimmedUrl}`;
@@ -569,6 +650,7 @@ export default function DivisionLinksModule({
       url: normalizedUrl,
       emoji: linkEmoji || '🔗',
       division: resolvedDiv,
+      owners: cleanedOwnerIds,
       is_locked: resolvedLocked,
       pin: resolvedPin,
       is_custom_pin: resolvedIsCustomPin,
@@ -730,7 +812,7 @@ export default function DivisionLinksModule({
         if (!customPin) {
           sessionStorage.setItem('unlocked_divisions', JSON.stringify(Array.from(updatedDivs)));
         }
-      } catch {}
+      } catch { }
 
       // Buka URL secara sinkron dalam konteks interaksi user agar tidak diblokir popup blocker Safari/iOS/mobile!
       window.open(link.url, '_blank', 'noopener,noreferrer');
@@ -802,7 +884,7 @@ export default function DivisionLinksModule({
       setUnlockedLinkIds(updatedLinks);
       try {
         sessionStorage.setItem('unlocked_quick_links', JSON.stringify(Array.from(updatedLinks)));
-      } catch {}
+      } catch { }
       return;
     }
 
@@ -821,7 +903,7 @@ export default function DivisionLinksModule({
     try {
       sessionStorage.setItem('unlocked_divisions', JSON.stringify(Array.from(updatedDivs)));
       sessionStorage.setItem('unlocked_quick_links', JSON.stringify(Array.from(updatedLinks)));
-    } catch {}
+    } catch { }
   };
 
   const handleCopyLink = async (link: QuickLink, e: React.MouseEvent) => {
@@ -837,7 +919,7 @@ export default function DivisionLinksModule({
         await navigator.clipboard.writeText(link.url);
         ok = true;
       }
-    } catch {}
+    } catch { }
     if (!ok) {
       try {
         const ta = document.createElement('textarea');
@@ -848,7 +930,7 @@ export default function DivisionLinksModule({
         ta.select();
         ok = document.execCommand('copy');
         document.body.removeChild(ta);
-      } catch {}
+      } catch { }
     }
     if (ok) {
       setCopiedId(link.id);
@@ -919,16 +1001,14 @@ export default function DivisionLinksModule({
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none flex-1">
             <button
               onClick={() => setSelectedDivision('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                selectedDivision === 'all'
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${selectedDivision === 'all'
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200/80'
-              }`}
+                }`}
             >
               <span>🌐 Semua Divisi</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
-                selectedDivision === 'all' ? 'bg-indigo-700/60 text-white' : 'bg-slate-200 text-slate-600'
-              }`}>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${selectedDivision === 'all' ? 'bg-indigo-700/60 text-white' : 'bg-slate-200 text-slate-600'
+                }`}>
                 {quickLinks.length}
               </span>
             </button>
@@ -941,17 +1021,15 @@ export default function DivisionLinksModule({
                 <button
                   key={divName}
                   onClick={() => setSelectedDivision(divName)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                    isSelected
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${isSelected
                       ? 'bg-indigo-600 text-white shadow-xs'
                       : `bg-slate-50 ${style.pill} hover:bg-slate-100 border`
-                  }`}
+                    }`}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${style.badge}`} />
                   <span>{divName}</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
-                    isSelected ? 'bg-indigo-700/60 text-white' : 'bg-white text-slate-600 border border-slate-200'
-                  }`}>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${isSelected ? 'bg-indigo-700/60 text-white' : 'bg-white text-slate-600 border border-slate-200'
+                    }`}>
                     {count}
                   </span>
                 </button>
@@ -968,7 +1046,7 @@ export default function DivisionLinksModule({
               type="search"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Cari nama tautan atau link..."
+              placeholder="Cari nama tautan, link, atau PJ..."
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
@@ -990,6 +1068,52 @@ export default function DivisionLinksModule({
             )}
           </div>
         </div>
+
+        {/* Baris Filter Penanggung Jawab (Personel Internal) */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 shrink-0">
+              <UserCheck className="h-3.5 w-3.5 text-indigo-500" />
+              <span>Penanggung Jawab:</span>
+            </span>
+            <select
+              aria-label="Filter Penanggung Jawab"
+              value={selectedOwner}
+              onChange={e => setSelectedOwner(e.target.value)}
+              className={`min-w-0 flex-1 sm:flex-initial sm:min-w-[230px] px-3 py-1.5 rounded-xl border text-xs font-bold outline-none cursor-pointer transition-colors ${selectedOwner !== 'all'
+                  ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+            >
+              <option value="all">Semua Penanggung Jawab ({quickLinks.length})</option>
+              <option value="unassigned">Belum Ditentukan ({ownerFilterCounts.unassigned})</option>
+              {internalManpower.map(m => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({ownerFilterCounts.counts.get(m.id) || 0})
+                </option>
+              ))}
+              {extraSavedOwnerIds.map(id => (
+                <option key={id} value={id}>
+                  {getOwnerDisplayName(id)} ({ownerFilterCounts.counts.get(id) || 0})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDivision('all');
+                setSelectedOwner('all');
+                setSearchQuery('');
+              }}
+              className="self-start sm:self-auto px-2.5 py-1 rounded-lg text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer shrink-0"
+            >
+              Reset Filter
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 3. Link Cards Grid */}
@@ -1009,20 +1133,43 @@ export default function DivisionLinksModule({
                 🔗
               </div>
               <h3 className="text-base font-bold text-slate-800">
-                {searchQuery ? 'Tautan Tidak Ditemukan' : 'Belum Ada Tautan di Divisi Ini'}
+                {searchQuery
+                  ? 'Tautan Tidak Ditemukan'
+                  : selectedOwner === 'unassigned'
+                    ? 'Semua Tautan Sudah Memiliki Penanggung Jawab'
+                    : selectedOwner !== 'all'
+                      ? `Belum Ada Tautan untuk ${getOwnerDisplayName(selectedOwner)}`
+                      : 'Belum Ada Tautan di Divisi Ini'}
               </h3>
               <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                 {searchQuery
                   ? `Tidak ada tautan yang cocok dengan kata kunci "${searchQuery}". Silakan coba kata kunci lain.`
-                  : 'Mulai simpan tautan penting, Google Drive, atau formulir kerja dengan menekan tombol Tambah Tautan Baru.'}
+                  : selectedOwner !== 'all'
+                    ? 'Coba ganti filter penanggung jawab atau tambahkan tautan baru yang dikelola personel ini.'
+                    : 'Mulai simpan tautan penting, Google Drive, atau formulir kerja dengan menekan tombol Tambah Tautan Baru.'}
               </p>
-              <button
-                onClick={openAddLinkModal}
-                className="mt-2 inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all cursor-pointer active:scale-95"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Tambah Tautan Pertama</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDivision('all');
+                      setSelectedOwner('all');
+                      setSearchQuery('');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                  >
+                    Tampilkan Semua
+                  </button>
+                )}
+                <button
+                  onClick={openAddLinkModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all cursor-pointer active:scale-95"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Tambah Tautan Pertama</span>
+                </button>
+              </div>
             </>
           )}
         </div>
@@ -1041,7 +1188,7 @@ export default function DivisionLinksModule({
               const u = new URL(link.url);
               shortHost = u.hostname;
               hostname = u.hostname + (u.pathname !== '/' && u.pathname.length > 1 ? u.pathname : '');
-            } catch (e) {}
+            } catch (e) { }
             const displayPreview = isLocked && !isUnlocked && !isPinAdmin
               ? `${shortHost} (Terkunci PIN)`
               : hostname;
@@ -1113,6 +1260,45 @@ export default function DivisionLinksModule({
                     <ExternalLink className="h-3 w-3 text-slate-400 shrink-0" />
                     <span className="truncate">{displayPreview}</span>
                   </div>
+
+                  {/* Penanggung Jawab Tautan / Database */}
+                  {(() => {
+                    const linkOwners = getLinkOwnerIds(link);
+                    if (linkOwners.length === 0) {
+                      return (
+                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-medium">
+                          <Users className="h-3 w-3 shrink-0" />
+                          <span>Belum ada penanggung jawab</span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 shrink-0">
+                          <UserCheck className="h-3 w-3 text-indigo-500" />
+                          <span>PJ:</span>
+                        </span>
+                        {linkOwners.map(ownerId => {
+                          const ownerName = getOwnerDisplayName(ownerId);
+                          const isFilteredByThis = selectedOwner === ownerId;
+                          return (
+                            <button
+                              key={ownerId}
+                              type="button"
+                              onClick={() => setSelectedOwner(isFilteredByThis ? 'all' : ownerId)}
+                              title={`Filter tautan yang dikelola ${ownerName}`}
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${isFilteredByThis
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                                }`}
+                            >
+                              {ownerName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Card Actions Footer */}
@@ -1187,9 +1373,8 @@ export default function DivisionLinksModule({
             >
               {/* Modal Header */}
               <div className="px-6 pt-6 pb-4 flex flex-col items-center text-center bg-gradient-to-b from-amber-50 to-white border-b border-slate-100">
-                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-3 shadow-sm transition-all ${
-                  pinSuccess ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'
-                }`}>
+                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-3 shadow-sm transition-all ${pinSuccess ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'
+                  }`}>
                   {pinSuccess ? <Unlock className="h-6 w-6" /> : <Lock className="h-6 w-6" />}
                 </div>
                 <h3 className="text-base font-black text-slate-800 leading-tight">
@@ -1237,17 +1422,15 @@ export default function DivisionLinksModule({
                         onChange={e => handleDigitChange(i, e.target.value)}
                         onKeyDown={e => handleDigitKeyDown(i, e)}
                         style={!showPinMask && supportsWebkitTextSecurity ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
-                        className={`w-12 h-14 text-center text-2xl font-bold font-mono rounded-xl border transition-all focus:outline-none shadow-xs ${
-                          !showPinMask && !supportsWebkitTextSecurity ? 'text-transparent caret-indigo-600' : ''
-                        } ${
-                          pinError
+                        className={`w-12 h-14 text-center text-2xl font-bold font-mono rounded-xl border transition-all focus:outline-none shadow-xs ${!showPinMask && !supportsWebkitTextSecurity ? 'text-transparent caret-indigo-600' : ''
+                          } ${pinError
                             ? 'border-rose-400 bg-rose-50/50 text-rose-700 animate-shake'
                             : pinSuccess
-                            ? 'border-emerald-400 bg-emerald-50/50 text-emerald-700'
-                            : pinDigits[i]
-                            ? 'border-indigo-400 bg-indigo-50/30 text-indigo-700'
-                            : 'border-slate-200 bg-slate-50 text-slate-800 focus:border-indigo-500 focus:bg-white'
-                        }`}
+                              ? 'border-emerald-400 bg-emerald-50/50 text-emerald-700'
+                              : pinDigits[i]
+                                ? 'border-indigo-400 bg-indigo-50/30 text-indigo-700'
+                                : 'border-slate-200 bg-slate-50 text-slate-800 focus:border-indigo-500 focus:bg-white'
+                          }`}
                       />
                       {/* Firefox masking fallback (since Firefox ignores -webkit-text-security) */}
                       {!showPinMask && !supportsWebkitTextSecurity && pinDigits[i] && (
@@ -1554,9 +1737,8 @@ export default function DivisionLinksModule({
                           key={em}
                           type="button"
                           onClick={() => setLinkEmoji(em)}
-                          className={`w-7 h-7 rounded-lg text-sm flex items-center justify-center transition-all cursor-pointer ${
-                            linkEmoji === em ? 'bg-indigo-100 ring-2 ring-indigo-400 scale-110' : 'bg-slate-100 hover:bg-slate-200'
-                          }`}
+                          className={`w-7 h-7 rounded-lg text-sm flex items-center justify-center transition-all cursor-pointer ${linkEmoji === em ? 'bg-indigo-100 ring-2 ring-indigo-400 scale-110' : 'bg-slate-100 hover:bg-slate-200'
+                            }`}
                         >
                           {em}
                         </button>
@@ -1608,6 +1790,77 @@ export default function DivisionLinksModule({
                         placeholder="Ketik nama divisi baru..."
                         required
                       />
+                    )}
+                  </div>
+
+                  {/* Penanggung Jawab Selection (Internal Manpower Only) */}
+                  <div className="space-y-2 bg-slate-50/80 border border-slate-200 rounded-2xl p-3.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                        <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
+                        <span>Penanggung Jawab (Internal)</span>
+                      </label>
+                      {linkOwnerIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setLinkOwnerIds([])}
+                          className="text-[10px] font-bold text-slate-500 hover:text-rose-600 cursor-pointer"
+                        >
+                          Kosongkan ({linkOwnerIds.length})
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-relaxed">
+                      Pilih personel internal yang bertanggung jawab mengelola tautan, database, atau pekerjaan terkait (bisa lebih dari 1).
+                    </p>
+
+                    {internalManpower.length === 0 ? (
+                      <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
+                        Data personel internal belum tersedia. Pastikan master Manpower sudah dimuat.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {internalManpower.map(m => {
+                          const selected = linkOwnerIds.includes(m.id);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setLinkOwnerIds(prev =>
+                                  prev.includes(m.id)
+                                    ? prev.filter(id => id !== m.id)
+                                    : [...prev, m.id]
+                                );
+                              }}
+                              title={m.role || m.name}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all cursor-pointer active:scale-95 ${selected
+                                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50 hover:border-indigo-300'
+                                }`}
+                            >
+                              {selected && <Check className="h-3 w-3 shrink-0" />}
+                              <span>{m.name}</span>
+                            </button>
+                          );
+                        })}
+
+                        {/* Pertahankan penanggung jawab lama yang tidak lagi di daftar internal aktif agar bisa dilihat/dilepas manual */}
+                        {linkOwnerIds
+                          .filter(id => !internalManpower.some(m => m.id === id))
+                          .map(id => (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => setLinkOwnerIds(prev => prev.filter(x => x !== id))}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border bg-amber-50 text-amber-800 border-amber-300 text-[11px] font-bold cursor-pointer"
+                              title="Klik untuk melepas penanggung jawab lama ini"
+                            >
+                              <span>{getOwnerDisplayName(id)}</span>
+                              <X className="h-3 w-3 shrink-0" />
+                            </button>
+                          ))}
+                      </div>
                     )}
                   </div>
 

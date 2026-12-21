@@ -188,6 +188,8 @@ export interface QuickLink {
   url: string;
   emoji: string;
   division?: string;
+  /** ID personel Manpower internal yang bertanggung jawab mengelola tautan / database */
+  owners?: string[];
   is_locked?: boolean;
   pin?: string;
   is_custom_pin?: boolean;
