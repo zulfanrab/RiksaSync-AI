@@ -25,6 +25,7 @@ import PenomoranModule from './components/PenomoranModule';
 import MonthlyMeetingModule from './components/meeting/MonthlyMeetingModule';
 import { safeIsoDate, toWibDate, getWibTimeParts, getWibDayOfWeek } from './lib/dateUtils';
 import { sendPushNotification, formatScheduleNotification } from './lib/pushNotifier';
+import { useBackdropDismiss } from './lib/useBackdropDismiss';
 import {
   SCHEDULE_META_URL_PREFIX,
   ScheduleMetaFallback,
@@ -570,6 +571,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
   const [editingSchedule, setEditingSchedule] = useState<Schedule | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [summaryTrigger, setSummaryTrigger] = useState(0);
+
+  const scheduleFormBackdrop = useBackdropDismiss(() => {
+    setIsFormOpen(false);
+    setEditingSchedule(null);
+  }, isFormOpen);
+  const manpowerBackdrop = useBackdropDismiss(
+    () => setIsManpowerMgmtOpen(false),
+    isManpowerMgmtOpen
+  );
+  const sqlEditorBackdrop = useBackdropDismiss(
+    () => setIsSqlEditorOpen(false),
+    isSqlEditorOpen
+  );
 
   // Global Keyboard Shortcut: Ctrl+J / Cmd+J toggle AI Chat, Escape closes topmost modal
   useEffect(() => {
@@ -2171,12 +2185,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         )}
         {isFormOpen && (
           <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setIsFormOpen(false);
-                setEditingSchedule(null);
-              }
-            }}
+            {...scheduleFormBackdrop}
             className="fixed inset-0 z-50 overflow-y-auto flex items-start sm:items-center justify-center p-2.5 sm:p-4 bg-slate-900/40 backdrop-blur-sm"
           >
             <motion.div
@@ -2205,11 +2214,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
         {isManpowerMgmtOpen && (
           <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setIsManpowerMgmtOpen(false);
-              }
-            }}
+            {...manpowerBackdrop}
             className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm"
           >
             <motion.div
@@ -2231,11 +2236,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
         {isSqlEditorOpen && (
           <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setIsSqlEditorOpen(false);
-              }
-            }}
+            {...sqlEditorBackdrop}
             className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm"
           >
             <motion.div

@@ -37,6 +37,7 @@ import {
   sanitizeReportLinks,
 } from '../lib/inspectionReport';
 import { toWibDate, getWibTimeParts } from '../lib/dateUtils';
+import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 
 interface CalendarViewProps {
   schedules: Schedule[];
@@ -115,6 +116,11 @@ export default function CalendarView({
       </span>
     );
   };
+
+  const dateDetailBackdrop = useBackdropDismiss(
+    () => setActiveModalDate(null),
+    Boolean(activeModalDate)
+  );
 
   // Close Date Detail Modal on Escape key
   useEffect(() => {
@@ -1473,7 +1479,7 @@ export default function CalendarView({
       {activeModalDate && (
         <div 
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 transition-all duration-200 animate-in fade-in"
-          onClick={() => setActiveModalDate(null)}
+          {...dateDetailBackdrop}
         >
           <div 
             className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"

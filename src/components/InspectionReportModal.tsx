@@ -48,6 +48,7 @@ import {
 } from '../lib/unitQuantity';
 import { normalizeSafeUrl } from '../lib/meetingLinks';
 import { toWibDate } from '../lib/dateUtils';
+import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 
 interface InspectionReportModalProps {
   isOpen: boolean;
@@ -123,6 +124,7 @@ export default function InspectionReportModal({
   const [isSaving, setIsSaving] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const backdropProps = useBackdropDismiss(onClose, !isSaving);
 
   useEffect(() => {
     if (!isOpen || !schedule) return;
@@ -512,7 +514,7 @@ export default function InspectionReportModal({
   return (
     <div
       className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
-      onClick={() => !isSaving && onClose()}
+      {...backdropProps}
     >
       <form
         onSubmit={handleSubmit}

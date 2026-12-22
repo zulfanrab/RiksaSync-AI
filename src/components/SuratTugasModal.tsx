@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { 
   X, 
   FileText, 
@@ -67,6 +68,7 @@ export default function SuratTugasModal({
   const [loadingDbNomor, setLoadingDbNomor] = useState<boolean>(false);
 
   const isBusy = isDownloadingDocx || isDownloadingPdf;
+  const backdropProps = useBackdropDismiss(onClose, !isBusy);
   const nomorUrut = Math.max(1, Math.min(9999, parseInt(nomorUrutInput, 10) || 1));
 
   // Fetch suggested next Surat Tugas number from Supabase Penomoran DB
@@ -280,7 +282,7 @@ export default function SuratTugasModal({
   return (
     <div 
       className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto animate-in fade-in duration-200"
-      onClick={() => { if (!isBusy) onClose(); }}
+      {...backdropProps}
     >
       <div 
         className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] my-auto flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
