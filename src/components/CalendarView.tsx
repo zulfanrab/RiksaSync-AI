@@ -92,6 +92,16 @@ export default function CalendarView({
   };
 
   const [currentMonth, setCurrentMonth] = useState<Date>(() => parseLocalDate(selectedDate));
+
+  // Sinkronkan bulan kalender bila selectedDate diubah dari luar (mis. klik "Lihat di Kalender" di Chat AI)
+  useEffect(() => {
+    const target = parseLocalDate(selectedDate);
+    setCurrentMonth(prev =>
+      prev.getFullYear() === target.getFullYear() && prev.getMonth() === target.getMonth()
+        ? prev
+        : new Date(target.getFullYear(), target.getMonth(), 1)
+    );
+  }, [selectedDate]);
   const [viewMode, setViewMode] = useState<'monthly' | 'weekly' | 'agenda'>('monthly');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
   const [activeModalDate, setActiveModalDate] = useState<string | null>(null);

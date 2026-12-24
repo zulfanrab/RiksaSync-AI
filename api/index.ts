@@ -52,7 +52,135 @@ const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || '').trim();
 const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
 const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || 'mailto:admin@aksarasync.com').trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+const GEMINI_FALLBACK_MODELS = Array.from(
+  new Set([GEMINI_MODEL, 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean))
+);
 const GAS_URL_ALLOWLIST = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
+
+function getWibTodayMeta(): { iso: string; label: string } {
+  const now = new Date();
+  const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const y = wib.getUTCFullYear();
+  const m = wib.getUTCMonth() + 1;
+  const d = wib.getUTCDate();
+  const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const months = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+  ];
+  return {
+    iso,
+    label: `${days[wib.getUTCDay()]}, ${d} ${months[m - 1]} ${y}`,
+  };
+}
+
+function addDaysServerIso(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function buildCompactServerContext(dbState: DBState): string {
+  const { iso: todayIso, label: todayLabel } = getWibTodayMeta();
+  const winStart = addDaysServerIso(todayIso, -14);
+  const winEnd = addDaysServerIso(todayIso, 45);
+  const mpById = new Map(dbState.manpower.map(m => [m.id, m]));
+  const unitById = new Map(dbState.units.map(u => [u.id, u.unit_name]));
+
+  const internalTeam = dbState.manpower
+    .filter((m: any) => {
+      const st = String(m.status || '').toLowerCase();
+      const kat = String(m.kategori_tim || '').toLowerCase();
+      return st !== 'external' && kat !== 'eksternal' && m.status_aktif !== false;
+    })
+    .map(m => `${m.name} (${m.role}${m.skp?.length ? `, SKP: ${m.skp.join('/')}` : ''})`);
+
+  const schedulesLines = dbState.schedules
+    .filter(s => {
+      if (s.status === 'Cancelled' || !s.start_date) return false;
+      const end = s.end_date || s.start_date;
+      return s.start_date <= winEnd && end >= winStart;
+    })
+    .sort((a, b) => a.start_date.localeCompare(b.start_date))
+    .slice(0, 60)
+    .map((s: any) => {
+      const team: string[] = [];
+      if (!s.hide_lead_expert && s.lead_expert_id) {
+        const lead = mpById.get(s.lead_expert_id);
+        if (lead) team.push(`${lead.name} (Lead)`);
+      }
+      for (const sid of s.support_ids || []) {
+        if (!sid) continue;
+        if (sid.startsWith('vendor:')) team.push(`${sid.slice(7)} (Vendor)`);
+        else {
+          const p = mpById.get(sid);
+          if (p) team.push(p.name);
+        }
+      }
+      const unitTxt =
+        Array.isArray(s.unit_descriptions) && s.unit_descriptions.length > 0
+          ? s.unit_descriptions.join(', ')
+          : (s.unit_ids || []).map((id: string) => unitById.get(id)).filter(Boolean).join(', ');
+      const agenda = s.agenda_type === 'Lainnya' ? s.manual_agenda || 'Lainnya' : s.agenda_type || 'Riksa Uji';
+      const span = s.end_date && s.end_date > s.start_date ? `${s.start_date}..${s.end_date}` : s.start_date;
+      return `[${span}] ${s.client_name} | ${agenda} | ${s.priority} | ${s.status} | Tim: ${team.join(', ') || '-'}${unitTxt ? ` | Unit: ${unitTxt}` : ''}`;
+    });
+
+  const absencesLines = (dbState.absences || [])
+    .filter(a => a.date >= winStart && a.date <= winEnd)
+    .map(a => `[${a.date}] ${mpById.get(a.manpower_id)?.name || a.manpower_id}: ${a.absence_type}${a.reason ? ` (${a.reason})` : ''}`);
+
+  return [
+    `Tanggal & Hari Sekarang (WIB): ${todayLabel} (${todayIso})`,
+    `Tim Internal Aktif (${internalTeam.length}): ${internalTeam.join('; ') || '-'}`,
+    `Jadwal Aktif (${schedulesLines.length} dalam rentang ${winStart} s.d. ${winEnd}):`,
+    schedulesLines.join('\n') || '(Kosong)',
+    absencesLines.length > 0 ? `Ketidakhadiran:\n${absencesLines.join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function generateGeminiFast(
+  ai: GoogleGenAI,
+  params: { contents: any; systemInstruction: string; timeoutMs?: number }
+): Promise<string> {
+  const timeoutMs = params.timeoutMs ?? 7000;
+  let lastError: any = null;
+
+  for (const model of GEMINI_FALLBACK_MODELS) {
+    try {
+      const config: Record<string, any> = {
+        systemInstruction: params.systemInstruction,
+      };
+      // Matikan thinking budget pada Gemini 2.5 agar respon cepat (<2 detik) dan tidak kena timeout serverless
+      if (/^gemini-2\.5/i.test(model)) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      const callPromise = ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config,
+      });
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini timeout (${timeoutMs}ms) pada model ${model}`)), timeoutMs)
+      );
+
+      const response = await Promise.race([callPromise, timeoutPromise]);
+      const text = response?.text?.trim();
+      if (text) return text;
+    } catch (err: any) {
+      lastError = err;
+      const msg = String(err?.message || err);
+      console.warn(`[AI Fallback] Model ${model} gagal (${msg.slice(0, 120)}), mencoba fallback berikutnya...`);
+    }
+  }
+
+  throw lastError || new Error('Semua model Gemini sedang tidak tersedia.');
+}
 
 let cachedAdminSupabase: SupabaseClient<any, any, any> | null = null;
 function getAdminSupabase(): SupabaseClient<any, any, any> | null {
@@ -641,52 +769,37 @@ function localDeterministicSummary(dbState: DBState): string {
 
 export async function getAiDashboardSummary(dbState: DBState): Promise<string> {
   if (!isGeminiConfigured()) {
-    return 'Ringkasan Operasional (Lokal): ' + localDeterministicSummary(dbState) + ' (Hubungkan GEMINI_API_KEY di panel Secrets untuk analisis bertenaga AI)';
+    return 'Ringkasan Operasional (Lokal): ' + localDeterministicSummary(dbState);
   }
 
   try {
     const ai = getAIClient();
+    const compactContext = buildCompactServerContext(dbState);
 
     const prompt = `
-Analisis data penjadwalan dan manpower berikut. Berikan ringkasan eksekutif mingguan yang singkat, profesional, dan informatif dalam Bahasa Indonesia.
+Analisis data penjadwalan dan manpower berikut. Berikan ringkasan eksekutif singkat (3–4 kalimat), jelas, dan langsung pakai dalam Bahasa Indonesia.
 
-DATA PENJADWALAN:
-Schedules: ${JSON.stringify(dbState.schedules, null, 2)}
-Manpower: ${JSON.stringify(sanitizeManpowerForAI(dbState.manpower), null, 2)}
+${compactContext}
 
-POIN YANG HARUS DIANGKAT (MAKSIMAL 3-4 KALIMAT):
-1. Jumlah total riksa uji yang dijadwalkan/aktif.
-2. Siapa ahli (Lead Expert) dengan beban kerja tertinggi minggu ini.
-3. Apakah ada potensi konflik atau masalah kapasitas tim (misal proyek P1 yang kritis).
-4. Nada bicara: Optimis, profesional, berorientasi solusi manajemen operasi.
+POIN YANG HARUS DIANGKAT:
+1. Agenda hari ini & beberapa hari ke depan.
+2. Beban kerja tim (siapa yang paling padat) dan ketidakhadiran bila ada.
+3. Prioritas P1 atau jadwal yang perlu perhatian khusus.
 
-Tulis ringkasannya langsung tanpa pengantar seperti "Berikut adalah ringkasan...".
+Tulis ringkasannya langsung tanpa basa-basi pembuka.
 `;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const text = await generateGeminiFast(ai, {
       contents: prompt,
-      config: {
-        systemInstruction: 'Anda adalah Direktur Operasional PJK3 yang merangkum status jadwal kerja tim riksa uji.',
-      }
+      systemInstruction: 'Anda adalah asisten operasional PJK3 yang merangkum jadwal kerja tim secara singkat, akurat, dan berdasarkan tanggal WIB saat ini.',
+      timeoutMs: 6500,
     });
 
-    return response.text?.trim() || 'Gagal menghasilkan ringkasan AI.';
+    return text || localDeterministicSummary(dbState);
   } catch (error: any) {
     const errMsg = error?.message || String(error);
-    const isQuota = errMsg.includes('429') || errMsg.includes('quota') || errMsg.includes('RESOURCE_EXHAUSTED');
-    const isBusy = errMsg.includes('503') || errMsg.includes('UNAVAILABLE') || errMsg.includes('demand');
-    
-    if (isQuota) {
-      console.log('[AI Info] Gemini Dashboard Summary quota limit reached. Using local deterministic fallback.');
-      return 'Ringkasan Operasional (Analisis Lokal - Quota AI Terbatas): ' + localDeterministicSummary(dbState);
-    } else if (isBusy) {
-      console.log('[AI Info] Gemini Dashboard Summary model is temporarily busy. Using local deterministic fallback.');
-      return 'Ringkasan Operasional (Analisis Lokal - Model Sangat Sibuk): ' + localDeterministicSummary(dbState);
-    } else {
-      console.log('[AI Info] Gemini Dashboard Summary is temporarily unavailable. Using local deterministic fallback.');
-      return 'Ringkasan Operasional (Analisis Lokal - Koneksi Terbatas): ' + localDeterministicSummary(dbState);
-    }
+    console.log('[AI Info] Gemini Dashboard Summary fallback to local:', errMsg.slice(0, 140));
+    return localDeterministicSummary(dbState);
   }
 }
 
@@ -1276,37 +1389,53 @@ app.get('/api/ai-summary', async (req, res) => {
   }
 });
 
-// AI Interactive Chatbot endpoint (ON-DEMAND & CHAT-BASED)
+// AI Interactive Chatbot endpoint (ON-DEMAND & CHAT-BASED — fast, WIB-aware, zero-500 fallback)
 app.post('/api/ai-chat', async (req, res) => {
+  const { message, history, userName, userRole, compactContext } = req.body || {};
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Message is required.' });
+  }
+
+  const cleanUserName = typeof userName === 'string' && userName.trim() ? userName.trim() : 'Tim ARP';
+  const cleanUserRole = typeof userRole === 'string' && userRole.trim() ? userRole.trim() : 'Staff Operasional';
+  const { iso: todayIso, label: todayLabel } = getWibTodayMeta();
+
+  let dbState: DBState | null = null;
+  let contextBlock = typeof compactContext === 'string' && compactContext.trim()
+    ? compactContext.trim().slice(0, 14000)
+    : '';
+
+  if (!contextBlock) {
+    try {
+      dbState = await dbManager.getFullState();
+      contextBlock = buildCompactServerContext(dbState);
+    } catch (dbErr: any) {
+      console.warn('[AI Chat] Gagal membaca DB langsung:', dbErr?.message || dbErr);
+      contextBlock = `Tanggal & Hari Sekarang (WIB): ${todayLabel} (${todayIso})\n(Data jadwal tidak tersedia dari server saat ini.)`;
+    }
+  }
+
+  if (!isGeminiConfigured()) {
+    const localSummary = dbState ? localDeterministicSummary(dbState) : '';
+    return res.json({
+      mode: 'local',
+      reply: `Halo ${cleanUserName}! Mode AI Gemini belum aktif di server.\n\n${localSummary || 'Anda tetap bisa langsung mengetik nama klien (mis. "Maybank"), tanggal ("jadwal besok"), atau "siapa kosong besok?" untuk pencarian cepat langsung dari data jadwal.'}`,
+    });
+  }
+
   try {
-    const { message, history, userName, userRole } = req.body;
-    if (!message || typeof message !== 'string' || !message.trim()) {
-      return res.status(400).json({ error: 'Message is required.' });
-    }
-
-    const cleanUserName = typeof userName === 'string' && userName.trim() ? userName.trim() : 'Tim ARP';
-    const cleanUserRole = typeof userRole === 'string' && userRole.trim() ? userRole.trim() : 'Staff Operasional';
-
-    const dbState = await dbManager.getFullState();
-
-    if (!isGeminiConfigured()) {
-      return res.json({
-        reply: `Halo ${cleanUserName}! (Koneksi AI Lokal): Saya menerima pertanyaan Anda: "${message}". Untuk mendapatkan analisis cerdas, hubungkan GEMINI_API_KEY di panel environment server.`
-      });
-    }
-
     const ai = getAIClient();
 
-    // Map frontend history to Gemini content structure (capped to last 20 valid turns)
+    // Map frontend history to Gemini content structure (capped to last 12 valid turns)
     const contents: any[] = [];
     if (history && Array.isArray(history)) {
       history
         .filter((h: any) => h && typeof h.text === 'string' && h.text.trim())
-        .slice(-20)
+        .slice(-12)
         .forEach((h: any) => {
           contents.push({
             role: h.role === 'model' ? 'model' : 'user',
-            parts: [{ text: h.text.trim() }]
+            parts: [{ text: h.text.trim().slice(0, 2000) }]
           });
         });
     }
@@ -1316,41 +1445,39 @@ app.post('/api/ai-chat', async (req, res) => {
     });
 
     const systemInstruction = `
-Anda adalah AksaraSync AI, asisten manajemen operasional PJK3 (Perusahaan Jasa Keselamatan dan Kesehatan Kerja) PT Aksara Riksa Perdana.
-Pengguna saat ini adalah ${cleanUserName} (${cleanUserRole}). Sapa dia dengan hangat dan sopan menggunakan namanya ("${cleanUserName}") jika relevan.
-Jam operasional kantor adalah Senin–Jumat 09:00–17:00 WIB dan Sabtu 09:00–14:00 WIB (Minggu Libur/Lembur).
+Anda adalah AksaraSync AI, asisten operasional penjadwalan PJK3 PT Aksara Riksa Perdana.
+Pengguna saat ini: ${cleanUserName} (${cleanUserRole}).
+Tanggal & Hari Hari Ini (WIB): ${todayLabel} (${todayIso}).
+Jam operasional kantor: Senin–Jumat 09:00–17:00 WIB, Sabtu 09:00–14:00 WIB (Minggu Libur/Lembur).
 
-DATA OPERASIONAL SAAT INI (REAL-TIME DARI DATABASE SUPABASE):
-1. Daftar Manpower Aktif (Karyawan Ahli & Support):
-${JSON.stringify(sanitizeManpowerForAI(dbState.manpower), null, 2)}
+DATA OPERASIONAL TERKINI (SUDAH DIRINGKAS & AKURAT):
+${contextBlock}
 
-2. Daftar Unit Alat Teknis K3:
-${JSON.stringify(dbState.units, null, 2)}
-
-3. Daftar Jadwal/Agenda Kerja Aktif:
-${JSON.stringify(dbState.schedules.filter(s => s.status !== 'Cancelled'), null, 2)}
-
-4. Daftar Ketidakhadiran (Sakit / Cuti / Izin):
-${JSON.stringify(dbState.absences || [], null, 2)}
-
-Tugas Anda:
-- Jawab pertanyaan pengguna dengan akurat, tajam, profesional, dan langsung ke intinya berdasarkan data riil di atas.
-- Jika pengguna meminta ringkasan (harian, mingguan, atau bulanan), buatlah analisis operasional yang mendalam, berbobot, terstruktur, serta tunjukkan poin-poin krusial (seperti proyek berprioritas tinggi P1, personil yang sibuk, izin/sakit, atau tumpang tindih).
-- Nada bicara: Optimis, profesional, solutif, amanah, dan berorientasi pada kelancaran operasi K3 di lapangan.
-- Gunakan bahasa Indonesia yang baik dan profesional.
+ATURAN WAJIB:
+- Jawab singkat, tajam, langsung ke intinya dalam Bahasa Indonesia yang natural (hindari bahasa kaku/bertele-tele).
+- Jangan pernah mengarang jadwal, nama klien, atau nama personel yang tidak ada di data di atas. Jika tidak ditemukan, katakan terus terang tidak ada di jadwal.
+- Selalu jadikan tanggal hari ini (${todayLabel}) sebagai patokan "hari ini", "besok", "minggu ini", dan "bulan ini".
+- Jika ada saran penjadwalan, prioritaskan tim internal aktif yang tidak bentrok dan tidak sedang izin/sakit/cuti.
 `;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: contents,
-      config: {
-        systemInstruction: systemInstruction
-      }
+    const reply = await generateGeminiFast(ai, {
+      contents,
+      systemInstruction,
+      timeoutMs: 7500,
     });
 
-    res.json({ reply: response.text || 'Maaf, saya tidak dapat merumuskan jawaban.' });
+    return res.json({ mode: 'gemini', reply });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('[AI Chat] Gemini gagal, mengembalikan fallback aman:', err?.message || err);
+    if (!dbState) {
+      try {
+        dbState = await dbManager.getFullState();
+      } catch {}
+    }
+    const fallbackText = dbState
+      ? `${localDeterministicSummary(dbState)}\n\n_Catatan: Server Gemini sedang sibuk/limit, jadi ringkasan dihitung langsung dari data jadwal. Untuk cari klien, cek tanggal, atau cek personil kosong, ketik langsung nama klien/tanggalnya._`
+      : `Maaf ${cleanUserName}, server Gemini sedang sibuk sementara. Anda tetap bisa mengetik langsung **nama klien**, **tanggal** (mis. *"jadwal besok"*), **"siapa kosong besok?"**, atau **"buat jadwal ..."** agar langsung dijawab instan dari data lokal.`;
+    return res.json({ mode: 'local', reply: fallbackText });
   }
 });
 

@@ -584,6 +584,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     () => setIsSqlEditorOpen(false),
     isSqlEditorOpen
   );
+  const aiMobileBackdrop = useBackdropDismiss(
+    () => setIsAiChatOpen(false),
+    isAiChatOpen
+  );
 
   // Global Keyboard Shortcut: Ctrl+J / Cmd+J toggle AI Chat, Escape closes topmost modal
   useEffect(() => {
@@ -2378,7 +2382,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setIsAiChatOpen(false)}
+              {...aiMobileBackdrop}
               className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 sm:hidden"
             />
 
@@ -2394,6 +2398,45 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 onClose={() => setIsAiChatOpen(false)}
                 isFloating={true}
                 summaryTrigger={summaryTrigger}
+                schedules={schedules}
+                manpowerList={manpowerList}
+                units={units}
+                absences={absences}
+                onJumpToDate={(dateStr) => {
+                  setSelectedDate(dateStr);
+                  setActiveTab('calendar');
+                  if (window.innerWidth < 768) {
+                    setIsAiChatOpen(false);
+                  }
+                }}
+                onEditScheduleById={(scheduleId) => {
+                  const found = schedules.find(s => s.id === scheduleId);
+                  if (!found) return;
+                  setEditingSchedule(found);
+                  setIsFormOpen(true);
+                  setIsAiChatOpen(false);
+                }}
+                onCreateScheduleDraft={(draft) => {
+                  setSelectedDate(draft.start_date);
+                  setEditingSchedule({
+                    id: '',
+                    client_name: draft.client_name,
+                    pic_name: '',
+                    start_date: draft.start_date,
+                    end_date: draft.end_date,
+                    start_time: draft.start_time,
+                    is_until_finished: draft.is_until_finished,
+                    agenda_type: draft.agenda_type,
+                    unit_ids: draft.unit_ids,
+                    unit_descriptions: draft.unit_descriptions,
+                    lead_expert_id: draft.lead_expert_id || null,
+                    support_ids: draft.support_ids,
+                    priority: draft.priority,
+                    status: 'Scheduled',
+                  });
+                  setIsFormOpen(true);
+                  setIsAiChatOpen(false);
+                }}
               />
             </motion.div>
           </>
