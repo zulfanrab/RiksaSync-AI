@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { QuickLink, QuickLinkPinsConfig, Manpower } from '../types';
 import { isExternalManpower, isInternalManpower } from '../lib/manpowerFilter';
+import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { supabase } from '../lib/supabase';
 import { useUser } from '../context/UserContext';
 import {
@@ -242,6 +243,19 @@ export default function DivisionLinksModule({
   const pinInput2 = useRef<HTMLInputElement>(null);
   const pinInput3 = useRef<HTMLInputElement>(null);
   const pinInputs = [pinInput0, pinInput1, pinInput2, pinInput3];
+
+  const pinModalBackdrop = useBackdropDismiss(
+    () => setPinModalLink(null),
+    Boolean(pinModalLink)
+  );
+  const pinSettingsBackdrop = useBackdropDismiss(
+    () => setIsPinSettingsOpen(false),
+    Boolean(isPinAdmin && isPinSettingsOpen)
+  );
+  const linkModalBackdrop = useBackdropDismiss(
+    () => setIsLinkModalOpen(false),
+    isLinkModalOpen
+  );
 
   // Manual refresh handler
   const handleManualRefresh = async () => {
@@ -735,9 +749,14 @@ export default function DivisionLinksModule({
       console.warn('Fallback save quick link locally:', err);
     }
 
-    const local = JSON.parse(localStorage.getItem('local_quick_links') || '[]');
-    const filtered = local.filter((l: any) => l.id !== linkPayload.id && l.url !== linkPayload.url);
-    localStorage.setItem('local_quick_links', JSON.stringify([linkPayload, ...filtered]));
+    try {
+      const rawLocal = JSON.parse(localStorage.getItem('local_quick_links') || '[]');
+      const local = Array.isArray(rawLocal) ? rawLocal : [];
+      const filtered = local.filter((l: any) => l.id !== linkPayload.id && l.url !== linkPayload.url);
+      localStorage.setItem('local_quick_links', JSON.stringify([linkPayload, ...filtered]));
+    } catch (storageErr) {
+      console.warn('Gagal menyimpan cache lokal quick_links:', storageErr);
+    }
 
     try {
       await onRefreshAll();
@@ -1382,7 +1401,7 @@ export default function DivisionLinksModule({
       {/* 4. PIN Unlock Modal (Masukkan PIN 4-Digit) */}
       <AnimatePresence>
         {pinModalLink && (
-          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" onClick={() => setPinModalLink(null)}>
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" {...pinModalBackdrop}>
             <motion.div
               initial={{ opacity: 0, scale: 0.94, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1519,7 +1538,7 @@ export default function DivisionLinksModule({
       {/* 5. Centralized PIN Settings Modal (Eksklusif Zulfan) */}
       <AnimatePresence>
         {isPinAdmin && isPinSettingsOpen && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" onClick={() => setIsPinSettingsOpen(false)}>
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" {...pinSettingsBackdrop}>
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1688,7 +1707,7 @@ export default function DivisionLinksModule({
       {/* 6. Add/Edit Link Dialog Modal */}
       <AnimatePresence>
         {isLinkModalOpen && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" onClick={() => setIsLinkModalOpen(false)}>
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" {...linkModalBackdrop}>
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}

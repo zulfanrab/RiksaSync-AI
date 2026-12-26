@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { X, Plus, Copy, Loader2, Pencil, Check } from 'lucide-react';
 import type { MonthlyMeeting, NewMeetingInput } from '../../types/meeting';
+import { useBackdropDismiss } from '../../lib/useBackdropDismiss';
 
 interface CreateMeetingModalProps {
   meetings: MonthlyMeeting[];
@@ -76,11 +77,15 @@ const CreateMeetingModal: React.FC<CreateMeetingModalProps> = ({
     }
   };
 
+  const modalBackdrop = useBackdropDismiss(() => {
+    if (!saving) onClose();
+  }, !saving);
+
   const inputCls =
     'w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/10 font-medium';
 
   return (
-    <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => !saving && onClose()}>
+    <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4" {...modalBackdrop}>
       <form
         onSubmit={submit}
         onClick={e => e.stopPropagation()}

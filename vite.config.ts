@@ -290,6 +290,29 @@ export default defineConfig(({ mode }) => {
     build: {
       target: ['es2020', 'chrome87', 'edge88', 'firefox78', 'safari14'],
       cssTarget: ['chrome87', 'edge88', 'firefox78', 'safari14'],
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('canvg')) {
+              return 'vendor-pdf';
+            }
+            if (id.includes('docxtemplater') || id.includes('pizzip') || id.includes('file-saver')) {
+              return 'vendor-docx';
+            }
+            if (id.includes('xlsx')) {
+              return 'vendor-xlsx';
+            }
+            if (id.includes('@supabase')) {
+              return 'vendor-supabase';
+            }
+            if (id.includes('motion') || id.includes('framer-motion') || id.includes('lucide-react')) {
+              return 'vendor-ui';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     define: {
       'import.meta.env.VITE_CONVERTAPI_SECRET': JSON.stringify(convertApiSecret),

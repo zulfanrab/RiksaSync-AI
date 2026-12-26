@@ -1,15 +1,17 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { TeamTask, Manpower, QuickLink, TaskCategory } from '../types';
-import { 
-  Plus, Clock, User, Users, AlertCircle, AlertTriangle, CheckCircle2, 
-  ChevronRight, X, Loader, Trash2, Calendar, FileText, Link as LinkIcon, 
-  ExternalLink, Archive, LayoutDashboard, Search, Bold, List, 
+import {
+  Plus, Clock, User, Users, AlertCircle, AlertTriangle, CheckCircle2,
+  ChevronRight, X, Loader, Trash2, Calendar, FileText, Link as LinkIcon,
+  ExternalLink, Archive, LayoutDashboard, Search, Bold, List,
   ListOrdered, CheckSquare, Sparkles, Filter, Bell, Send, MessageSquare, Tag, Eye
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import TaskCalendarView from './TaskCalendarView';
 import { toWibDate } from '../lib/dateUtils';
+import { isInternalManpower } from '../lib/manpowerFilter';
+import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 
 interface TaskBoardProps {
   tasks: TeamTask[];
@@ -361,13 +363,13 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
       return info.type === 'overdue' || info.type === 'urgent';
     });
   }, [privacyFilteredTasks]);
-  
+
   // Task Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TeamTask | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [viewingTask, setViewingTask] = useState<TeamTask | null>(null);
-  
+
   // Task Form State
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -386,6 +388,21 @@ export default function TaskBoard({ tasks, quickLinks, manpowerList, activeUser,
   const [insertLinkText, setInsertLinkText] = useState('');
   const [insertLinkUrl, setInsertLinkUrl] = useState('');
   const [descriptionViewTab, setDescriptionViewTab] = useState<'write' | 'preview'>('write');
+
+  // Daftar penerima tugas hanya personel internal aktif (eksternal/mitra tidak dimasukkan ke tugas internal)
+  const assignableManpower = useMemo(
+    () => manpowerList.filter(m => isInternalManpower(m, { requireActive: true })),
+    [manpowerList]
+  );
+
+  const viewTaskBackdrop = useBackdropDismiss(
+    () => setViewingTask(null),
+    Boolean(viewingTask)
+  );
+  const insertLinkBackdrop = useBackdropDismiss(
+    () => setIsInsertLinkModalOpen(false),
+    isInsertLinkModalOpen
+  );
 
   // Check if current user can edit the task
   const canEdit = useMemo(() => {
@@ -459,10 +476,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
     setTitle(task.title);
     setDescription(task.description);
     setDescriptionViewTab('write');
-    
+
     // Support multi-assignee fallback
-    const loadedAssignees = task.assignee_ids && task.assignee_ids.length > 0 
-      ? task.assignee_ids 
+    const loadedAssignees = task.assignee_ids && task.assignee_ids.length > 0
+      ? task.assignee_ids
       : (task.assignee_id ? [task.assignee_id] : []);
     setAssigneeIds(loadedAssignees);
 
@@ -532,7 +549,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const selectedText = description.substring(start, end);
-    
+
     if (prefix === '• ' || prefix === '1. ' || prefix === '☐ ') {
       if (selectedText.length > 0) {
         const lines = selectedText.split('\n');
@@ -637,7 +654,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
 
     setIsSaving(true);
     try {
-      const primaryAssignee = assigneeIds[0] || manpowerList[0]?.id || '';
+      const primaryAssignee = assigneeIds[0] || assignableManpower[0]?.id || '';
       const taskData: any = {
         title: title.trim(),
         description: description.trim(),
@@ -712,7 +729,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
             localStorage.setItem('local_team_tasks', JSON.stringify(parsed.filter((t: any) => t.id !== id)));
           }
         }
-      } catch {}
+      } catch { }
       await onRefreshAll();
       setIsModalOpen(false);
     } catch (err: any) {
@@ -751,8 +768,8 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
       // Fallback 2: If team_tasks_status_check constraint rejects 'Cancelled'
       if (error && error.message?.includes('team_tasks_status_check')) {
         console.warn('[TaskBoard] team_tasks_status_check constraint rejected Cancelled, falling back to Done:', error.message);
-        const fallbackStatusData: any = { 
-          status: 'Done', 
+        const fallbackStatusData: any = {
+          status: 'Done',
           updated_at: updateData.updated_at,
           description: `${task.description || ''}\n\n[DIBATALKAN: ${reason || 'Tidak ada keterangan'}]`.trim()
         };
@@ -774,7 +791,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
             localStorage.setItem('local_team_tasks', JSON.stringify(updatedLocal));
           }
         }
-      } catch {}
+      } catch { }
 
       // Also sync local_team_tasks cache if present so onRefreshAll never reverts status
       try {
@@ -788,7 +805,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
             localStorage.setItem('local_team_tasks', JSON.stringify(updatedLocal));
           }
         }
-      } catch {}
+      } catch { }
 
       // Auto-generate recurring task if marked as Done (hanya saat transisi menuju Done, aman dari rollover 31->Mar 3)
       if (newStatus === 'Done' && task.status !== 'Done' && task.recurrence && task.recurrence !== 'None') {
@@ -922,11 +939,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
           <div className="relative">
             <button
               onClick={() => setIsNotificationOpen(!isNotificationOpen)}
-              className={`p-2 rounded-xl border transition-all relative cursor-pointer ${
-                alertTasks.length > 0 
-                  ? 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100 shadow-2xs' 
+              className={`p-2 rounded-xl border transition-all relative cursor-pointer ${alertTasks.length > 0
+                  ? 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100 shadow-2xs'
                   : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
-              }`}
+                }`}
               title="Notifikasi Pengingat Tugas"
             >
               <Bell className="h-4 w-4" />
@@ -968,9 +984,8 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                         return (
                           <div
                             key={task.id}
-                            className={`p-2.5 rounded-xl border text-xs flex flex-col gap-1.5 ${
-                              countdown.type === 'overdue' ? 'bg-rose-50/80 border-rose-200' : 'bg-amber-50/80 border-amber-200'
-                            }`}
+                            className={`p-2.5 rounded-xl border text-xs flex flex-col gap-1.5 ${countdown.type === 'overdue' ? 'bg-rose-50/80 border-rose-200' : 'bg-amber-50/80 border-amber-200'
+                              }`}
                           >
                             <div className="flex justify-between items-start gap-1">
                               <span className="font-bold text-slate-800 line-clamp-1">{task.title}</span>
@@ -1027,11 +1042,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
         </span>
         <button
           onClick={() => setSelectedCategoryFilter('All')}
-          className={`px-3 py-1 rounded-full text-xs font-bold transition-all shrink-0 ${
-            selectedCategoryFilter === 'All'
+          className={`px-3 py-1 rounded-full text-xs font-bold transition-all shrink-0 ${selectedCategoryFilter === 'All'
               ? 'bg-indigo-600 text-white shadow-xs'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-          }`}
+            }`}
         >
           Semua ({privacyFilteredTasks.length})
         </button>
@@ -1042,11 +1056,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
             <button
               key={cat.id}
               onClick={() => setSelectedCategoryFilter(isSelected ? 'All' : cat.id)}
-              className={`px-3 py-1 rounded-full text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 border ${
-                isSelected
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 border ${isSelected
                   ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                   : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
-              }`}
+                }`}
             >
               <span>{cat.icon}</span>
               <span>{cat.label}</span>
@@ -1062,27 +1075,24 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
       <div className="flex px-5 border-b border-slate-200 bg-white shrink-0">
         <button
           onClick={() => setActiveTab('board')}
-          className={`px-4 py-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === 'board' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-          }`}
+          className={`px-4 py-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'board' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+            }`}
         >
           <LayoutDashboard className="h-4 w-4" />
           Board Aktif ({visibleTasks.filter(t => t.status === 'To Do' || t.status === 'In Progress').length})
         </button>
         <button
           onClick={() => setActiveTab('calendar')}
-          className={`px-4 py-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === 'calendar' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-          }`}
+          className={`px-4 py-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'calendar' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+            }`}
         >
           <Calendar className="h-4 w-4" />
           Kalender Tugas ({visibleTasks.length})
         </button>
         <button
           onClick={() => setActiveTab('archive')}
-          className={`px-4 py-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === 'archive' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
-          }`}
+          className={`px-4 py-3 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'archive' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+            }`}
         >
           <Archive className="h-4 w-4" />
           Riwayat & Arsip ({archivedTasks.length})
@@ -1147,9 +1157,9 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                   const ids = getTaskAssigneeIds(task);
                   const assignees = manpowerList.filter(m => ids.includes(m.id));
                   return (
-                    <div 
-                      key={task.id} 
-                      className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:shadow-md transition-all cursor-pointer group" 
+                    <div
+                      key={task.id}
+                      className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:shadow-md transition-all cursor-pointer group"
                       onClick={() => openViewTaskModal(task)}
                     >
                       <div className="flex items-start gap-3 flex-1 min-w-0">
@@ -1172,7 +1182,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                             {task.title}
                           </h4>
                           <p className="text-xs text-slate-500 line-clamp-1 mt-0.5 whitespace-pre-line">{task.description}</p>
-                          
+
                           {(() => {
                             const reasonStr = task.cancel_reason || (task.description?.match(/\[(?:Alasan Batal|DIBATALKAN): ([^\]]+)\]/i)?.[1]);
                             if (!reasonStr) return null;
@@ -1399,7 +1409,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-40 overflow-y-auto p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-                      {manpowerList.map(m => {
+                      {assignableManpower.map(m => {
                         const isSelected = assigneeIds.includes(m.id);
                         return (
                           <button
@@ -1416,11 +1426,10 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                               }
                             }}
                             disabled={!canEdit}
-                            className={`flex items-center gap-2 p-2 rounded-lg text-left text-xs transition-all border ${
-                              isSelected
+                            className={`flex items-center gap-2 p-2 rounded-lg text-left text-xs transition-all border ${isSelected
                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                                 : 'bg-white text-slate-700 border-slate-200'
-                            } ${canEdit && !isSelected ? 'hover:border-indigo-300' : ''} ${!canEdit ? 'cursor-not-allowed opacity-80' : ''}`}
+                              } ${canEdit && !isSelected ? 'hover:border-indigo-300' : ''} ${!canEdit ? 'cursor-not-allowed opacity-80' : ''}`}
                           >
                             <div className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-bold shrink-0 border ${isSelected ? 'bg-white text-indigo-600 border-white' : 'border-slate-300 bg-slate-50'}`}>
                               {isSelected ? '✓' : ''}
@@ -1562,7 +1571,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                     </button>
                   </div>
                 ) : <div />}
-                
+
                 <div className="flex gap-2 sm:gap-3 items-center">
                   {/* Status Actions for Assignees in View-Only Mode */}
                   {!canEdit && editingTask && editingTask.status !== 'Done' && editingTask.status !== 'Cancelled' && (
@@ -1580,7 +1589,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                       >
                         Batal
                       </button>
-                      
+
                       <button
                         type="button"
                         onClick={() => {
@@ -1629,7 +1638,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
       {/* ===== 2. VIEW DETAIL TASK MODAL ===== */}
       <AnimatePresence>
         {viewingTask && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" onClick={() => setViewingTask(null)}>
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" {...viewTaskBackdrop}>
             <motion.div
               initial={{ opacity: 0, scale: 0.96, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1664,20 +1673,18 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
                       </span>
                     );
                   })()}
-                  <span className={`px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1.5 ${
-                    viewingTask.priority === 'P1' ? 'bg-rose-100 text-rose-700 border-rose-200'
-                    : viewingTask.priority === 'P2' ? 'bg-amber-100 text-amber-700 border-amber-200'
-                    : 'bg-emerald-100 text-emerald-700 border-emerald-200'
-                  }`}>
+                  <span className={`px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1.5 ${viewingTask.priority === 'P1' ? 'bg-rose-100 text-rose-700 border-rose-200'
+                      : viewingTask.priority === 'P2' ? 'bg-amber-100 text-amber-700 border-amber-200'
+                        : 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                    }`}>
                     <AlertTriangle className="h-3.5 w-3.5" />
                     Prioritas {viewingTask.priority}
                   </span>
-                  <span className={`px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1.5 ${
-                    viewingTask.status === 'Done' ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
-                    : viewingTask.status === 'In Progress' ? 'bg-blue-100 text-blue-700 border-blue-200'
-                    : viewingTask.status === 'Cancelled' ? 'bg-slate-100 text-slate-500 border-slate-200'
-                    : 'bg-slate-100 text-slate-600 border-slate-200'
-                  }`}>
+                  <span className={`px-3 py-1.5 text-xs font-bold rounded-lg border flex items-center gap-1.5 ${viewingTask.status === 'Done' ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                      : viewingTask.status === 'In Progress' ? 'bg-blue-100 text-blue-700 border-blue-200'
+                        : viewingTask.status === 'Cancelled' ? 'bg-slate-100 text-slate-500 border-slate-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}>
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     {viewingTask.status}
                   </span>
@@ -1773,7 +1780,7 @@ Mohon segera diselesaikan atau diperbarui statusnya di AksaraSync. Terima kasih!
       {/* 6. Insert Link Dialog Modal (Word/Docs style URL inserter) */}
       <AnimatePresence>
         {isInsertLinkModalOpen && (
-          <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" onClick={() => setIsInsertLinkModalOpen(false)}>
+          <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm" {...insertLinkBackdrop}>
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1864,8 +1871,8 @@ interface TaskCardProps {
 const TaskCard: React.FC<TaskCardProps> = ({ task, manpowerList, onClick, onStatusChange, onSendWhatsapp }) => {
   // Multi-assignees resolution
   const assignees = useMemo(() => {
-    const ids = task.assignee_ids && task.assignee_ids.length > 0 
-      ? task.assignee_ids 
+    const ids = task.assignee_ids && task.assignee_ids.length > 0
+      ? task.assignee_ids
       : (task.assignee_id ? [task.assignee_id] : []);
     return manpowerList.filter(m => ids.includes(m.id));
   }, [task, manpowerList]);
@@ -1910,7 +1917,7 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, manpowerList, onClick, onStat
               <span className={`text-[9px] font-bold px-2 py-0.5 rounded-md border ${priorityColors[task.priority] || 'bg-slate-100'}`}>
                 {task.priority}
               </span>
-              
+
               {/* Category Pill */}
               <span className={`text-[9px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${categoryObj?.badgeColor || 'bg-slate-100 text-slate-600 border-slate-200'}`}>
                 <span>{categoryObj?.icon || '📌'}</span>
@@ -1943,7 +1950,7 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, manpowerList, onClick, onStat
           </h4>
         </div>
       </div>
-      
+
       {/* Description Snippet with clean preview */}
       <div className="text-[11px] text-slate-500 line-clamp-2 cursor-pointer whitespace-pre-line leading-relaxed font-normal" onClick={onClick}>
         {(task.description || '').replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g, '$1')}
@@ -1957,8 +1964,8 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, manpowerList, onClick, onStat
           <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 bg-slate-100/80 px-2 py-1 rounded-lg">
             {assignees.length > 1 ? <Users className="h-3.5 w-3.5 text-indigo-600 shrink-0" /> : <User className="h-3.5 w-3.5 text-slate-400 shrink-0" />}
             <span className="truncate">
-              {assignees.length > 0 
-                ? assignees.map(a => a.name).join(', ') 
+              {assignees.length > 0
+                ? assignees.map(a => a.name).join(', ')
                 : 'Belum ditentukan'}
             </span>
             {assignees.length > 1 && (
@@ -2008,7 +2015,7 @@ const TaskCard: React.FC<TaskCardProps> = ({ task, manpowerList, onClick, onStat
                 </button>
               </>
             )}
-            
+
             <button
               onClick={(e) => {
                 e.stopPropagation();

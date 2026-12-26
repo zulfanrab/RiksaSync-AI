@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Navbar from './components/Navbar';
@@ -13,16 +13,25 @@ import ManpowerGrid from './components/ManpowerGrid';
 import ScheduleForm from './components/ScheduleForm';
 import ManpowerManagement from './components/ManpowerManagement';
 import WhatsappDispatcher from './components/WhatsappDispatcher';
-import TaskBoard from './components/TaskBoard';
-import DivisionLinksModule from './components/DivisionLinksModule';
 import { Manpower, Unit, Schedule, ManpowerAbsence, TeamTask, QuickLink, InspectionReport } from './types';
 import { useUser } from './context/UserContext';
 import LoginScreen from './components/LoginScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import GuideModal from './components/GuideModal';
-import AttendanceModule from './components/AttendanceModule';
-import PenomoranModule from './components/PenomoranModule';
-import MonthlyMeetingModule from './components/meeting/MonthlyMeetingModule';
+
+// Lazy-load modul sekunder (tetap keep-alive lewat visitedTabs) agar initial load aplikasi jauh lebih cepat
+const TaskBoard = lazy(() => import('./components/TaskBoard'));
+const DivisionLinksModule = lazy(() => import('./components/DivisionLinksModule'));
+const AttendanceModule = lazy(() => import('./components/AttendanceModule'));
+const PenomoranModule = lazy(() => import('./components/PenomoranModule'));
+const MonthlyMeetingModule = lazy(() => import('./components/meeting/MonthlyMeetingModule'));
+
+const TabLoadingFallback = () => (
+  <div className="flex flex-col items-center justify-center py-20 text-center text-slate-400">
+    <div className="h-8 w-8 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin mb-3" />
+    <p className="text-xs font-bold text-slate-500">Memuat modul...</p>
+  </div>
+);
 import { safeIsoDate, toWibDate, getWibTimeParts, getWibDayOfWeek } from './lib/dateUtils';
 import { sendPushNotification, formatScheduleNotification } from './lib/pushNotifier';
 import { useBackdropDismiss } from './lib/useBackdropDismiss';
@@ -1051,6 +1060,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       .channel('riksasync-shared-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'schedules' }, queueSilentSync)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'quick_links' }, queueSilentSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_tasks' }, queueSilentSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'manpower_absences' }, queueSilentSync)
       .subscribe();
 
     const handleVisibilityOrFocus = () => {
@@ -1769,7 +1780,9 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       {/* MONTHLY MEETING FOCUS WORKSPACE (Full-screen event mode, keep-alive agar timer tetap berjalan) */}
       {visitedTabs.has('meeting') && (
         <div className={isMeetingFocus ? 'flex-1' : 'hidden'}>
-          <MonthlyMeetingModule isActive={isMeetingFocus} onExit={() => setActiveTab('calendar')} />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <MonthlyMeetingModule isActive={isMeetingFocus} onExit={() => setActiveTab('calendar')} />
+          </Suspense>
         </div>
       )}
 
@@ -2141,43 +2154,51 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         {/* TASKS VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
         {visitedTabs.has('tasks') && (
           <div className={activeTab === 'tasks' ? 'h-full flex-1' : 'hidden'}>
-            <TaskBoard
-              tasks={tasks}
-              manpowerList={manpowerList}
-              activeUser={activeUser}
-              onRefreshAll={loadAllData}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <TaskBoard
+                tasks={tasks}
+                manpowerList={manpowerList}
+                activeUser={activeUser}
+                onRefreshAll={loadAllData}
+              />
+            </Suspense>
           </div>
         )}
 
         {/* LINKS VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
         {visitedTabs.has('links') && (
           <div className={activeTab === 'links' ? 'h-full flex-1' : 'hidden'}>
-            <DivisionLinksModule
-              quickLinks={quickLinks}
-              manpowerList={manpowerList}
-              activeUser={activeUser}
-              onRefreshAll={loadAllData}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <DivisionLinksModule
+                quickLinks={quickLinks}
+                manpowerList={manpowerList}
+                activeUser={activeUser}
+                onRefreshAll={loadAllData}
+              />
+            </Suspense>
           </div>
         )}
 
         {/* ATTENDANCE VIEW (Lazy-mounted on first visit, camera/GPS gated via isActive) */}
         {visitedTabs.has('attendance') && (
           <div className={activeTab === 'attendance' ? 'h-full flex-1' : 'hidden'}>
-            <AttendanceModule
-              isActive={activeTab === 'attendance'}
-              absences={absences}
-              manpowerList={manpowerList}
-              onOpenManpowerMgmt={canManageAdmin ? () => setIsManpowerMgmtOpen(true) : undefined}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <AttendanceModule
+                isActive={activeTab === 'attendance'}
+                absences={absences}
+                manpowerList={manpowerList}
+                onOpenManpowerMgmt={canManageAdmin ? () => setIsManpowerMgmtOpen(true) : undefined}
+              />
+            </Suspense>
           </div>
         )}
 
         {/* PENOMORAN VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
         {visitedTabs.has('penomoran') && (
           <div className={activeTab === 'penomoran' ? 'h-full flex-1' : 'hidden'}>
-            <PenomoranModule />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <PenomoranModule />
+            </Suspense>
           </div>
         )}
       </main>
@@ -2352,7 +2373,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       {/* Footer */}
       {!isMeetingFocus && (
         <footer className="border-t border-slate-200 bg-white py-5 text-center text-[10px] text-slate-400 font-medium tracking-wide mt-auto pb-20 md:pb-5">
-          <p>© 2026 AksaraSync AI. Hak Cipta Dilindungi Undang-Undang.</p>
+          <p>© {new Date().getFullYear()} AksaraSync AI. Hak Cipta Dilindungi Undang-Undang.</p>
           <p className="mt-1 text-slate-500">Dikembangkan khusus sebagai Solusi Manajemen Sumber Daya PJK3</p>
         </footer>
       )}

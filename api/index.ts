@@ -81,6 +81,20 @@ function addDaysServerIso(iso: string, days: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+const SERVER_EXTERNAL_ROLE_RE = /\b(eksternal|external|mitra|vendor|freelance)\b/i;
+
+function isInternalManpowerServer(m: any): boolean {
+  if (!m || m.status_aktif === false) return false;
+  const st = String(m.status || '').trim().toLowerCase();
+  const kat = String(m.kategori_tim || '').trim().toLowerCase();
+  const role = String(m.role || '').trim();
+  const jabatan = String(m.jabatan_resmi || '').trim();
+  if (st === 'external' || st === 'eksternal') return false;
+  if (kat === 'eksternal' || kat === 'external') return false;
+  if (SERVER_EXTERNAL_ROLE_RE.test(role) || SERVER_EXTERNAL_ROLE_RE.test(jabatan)) return false;
+  return true;
+}
+
 function buildCompactServerContext(dbState: DBState): string {
   const { iso: todayIso, label: todayLabel } = getWibTodayMeta();
   const winStart = addDaysServerIso(todayIso, -14);
@@ -89,11 +103,7 @@ function buildCompactServerContext(dbState: DBState): string {
   const unitById = new Map(dbState.units.map(u => [u.id, u.unit_name]));
 
   const internalTeam = dbState.manpower
-    .filter((m: any) => {
-      const st = String(m.status || '').toLowerCase();
-      const kat = String(m.kategori_tim || '').toLowerCase();
-      return st !== 'external' && kat !== 'eksternal' && m.status_aktif !== false;
-    })
+    .filter(isInternalManpowerServer)
     .map(m => `${m.name} (${m.role}${m.skp?.length ? `, SKP: ${m.skp.join('/')}` : ''})`);
 
   const schedulesLines = dbState.schedules
@@ -144,7 +154,13 @@ function buildCompactServerContext(dbState: DBState): string {
 
 async function generateGeminiFast(
   ai: GoogleGenAI,
-  params: { contents: any; systemInstruction: string; timeoutMs?: number }
+  params: {
+    contents: any;
+    systemInstruction: string;
+    timeoutMs?: number;
+    responseMimeType?: string;
+    responseSchema?: any;
+  }
 ): Promise<string> {
   const timeoutMs = params.timeoutMs ?? 7000;
   let lastError: any = null;
@@ -154,6 +170,12 @@ async function generateGeminiFast(
       const config: Record<string, any> = {
         systemInstruction: params.systemInstruction,
       };
+      if (params.responseMimeType) {
+        config.responseMimeType = params.responseMimeType;
+      }
+      if (params.responseSchema) {
+        config.responseSchema = params.responseSchema;
+      }
       // Matikan thinking budget pada Gemini 2.5 agar respon cepat (<2 detik) dan tidak kena timeout serverless
       if (/^gemini-2\.5/i.test(model)) {
         config.thinkingConfig = { thinkingBudget: 0 };
@@ -519,6 +541,7 @@ function localDeterministicPlotter(
 } {
   const { manpower, units, schedules, absences = [] } = dbState;
   const activeManpower = manpower.filter((m: any) => m.status_aktif !== false);
+  const internalActiveManpower = activeManpower.filter(isInternalManpowerServer);
   const isRiksaUji = !newSchedule.agenda_type || newSchedule.agenda_type === 'Riksa Uji';
 
   const checkOverlap = (start1: string, end1: string, start2: string, end2: string) => {
@@ -528,7 +551,7 @@ function localDeterministicPlotter(
   const isAbsentDuring = (manpowerId: string) =>
     absences.some(a => a.manpower_id === manpowerId && a.date >= newSchedule.start_date && a.date <= newSchedule.end_date);
 
-  let eligibleExperts = activeManpower;
+  let eligibleExperts = internalActiveManpower;
   if (isRiksaUji) {
     const requiredSKPs = Array.from(new Set(
       (newSchedule.unit_ids || []).map(uid => {
@@ -536,10 +559,13 @@ function localDeterministicPlotter(
         return unit ? unit.required_skp : '';
       }).filter(Boolean)
     ));
-    eligibleExperts = activeManpower.filter(m => {
-      const skpList = Array.isArray(m.skp) ? m.skp : [];
-      return requiredSKPs.length === 0 ? true : skpList.some(license => requiredSKPs.includes(license));
-    });
+    eligibleExperts = activeManpower
+      .filter(m => {
+        const skpList = Array.isArray(m.skp) ? m.skp : [];
+        return requiredSKPs.length === 0 ? isInternalManpowerServer(m) : skpList.some(license => requiredSKPs.includes(license));
+      })
+      // Prioritaskan ahli internal sebelum eksternal
+      .sort((a, b) => Number(isInternalManpowerServer(b)) - Number(isInternalManpowerServer(a)));
   }
 
   if (eligibleExperts.length === 0) {
@@ -591,7 +617,8 @@ function localDeterministicPlotter(
     }
   }
 
-  const availableSupport = activeManpower.filter(m => {
+  // Support selalu diprioritaskan ketat dari tim Internal aktif
+  const availableSupport = internalActiveManpower.filter(m => {
     if (m.id === recommendedLeadId) return false;
     if (isAbsentDuring(m.id)) return false;
     const hasConflict = schedules.some(s => {
@@ -636,6 +663,40 @@ export async function getAiSchedulePlot(
 
   try {
     const ai = getAIClient();
+    const startIso = newSchedule.start_date;
+    const endIso = newSchedule.end_date || newSchedule.start_date;
+    const windowStart = /^\d{4}-\d{2}-\d{2}$/.test(startIso) ? addDaysServerIso(startIso, -3) : startIso;
+    const windowEnd = /^\d{4}-\d{2}-\d{2}$/.test(endIso) ? addDaysServerIso(endIso, 3) : endIso;
+
+    const compactManpower = sanitizeManpowerForAI(dbState.manpower).map((m: any) => ({
+      id: m.id,
+      name: m.name,
+      role: m.role,
+      is_internal: isInternalManpowerServer(m),
+      skp: Array.isArray(m.skp) ? m.skp : [],
+    }));
+
+    const relevantSchedules = dbState.schedules
+      .filter(s => {
+        if (s.status === 'Cancelled' || !s.start_date) return false;
+        const sEnd = s.end_date || s.start_date;
+        return s.start_date <= windowEnd && sEnd >= windowStart;
+      })
+      .map(s => ({
+        id: s.id,
+        client_name: s.client_name,
+        start_date: s.start_date,
+        end_date: s.end_date || s.start_date,
+        priority: s.priority,
+        status: s.status,
+        lead_expert_id: s.lead_expert_id || '',
+        support_ids: s.support_ids || [],
+        agenda_type: s.agenda_type || 'Riksa Uji',
+      }));
+
+    const relevantAbsences = (dbState.absences || []).filter(
+      a => a.date >= startIso && a.date <= endIso
+    );
 
     const prompt = `
 Anda adalah Resource Manager AI bernama AksaraSync AI.
@@ -644,74 +705,86 @@ Tugas Anda adalah merencanakan plot manpower secara cerdas untuk proyek baru.
 DATA AGENDA/PROYEK BARU:
 - Nama Klien: ${newSchedule.client_name}
 - PIC: ${newSchedule.pic_name}
-- Tanggal Mulai: ${newSchedule.start_date}
-- Tanggal Selesai: ${newSchedule.end_date}
+- Tanggal Mulai: ${startIso}
+- Tanggal Selesai: ${endIso}
 - Jenis Agenda: ${newSchedule.agenda_type || 'Riksa Uji'}
 - ID Unit yang diinspeksi (jika ada): ${JSON.stringify(newSchedule.unit_ids || [])}
 - Prioritas Proyek: ${newSchedule.priority}
 
-DATA UTAMA DATABASE:
-1. Daftar Manpower Aktif (Ahli dan Support):
-${JSON.stringify(sanitizeManpowerForAI(dbState.manpower), null, 2)}
-
-2. Daftar Unit dan SKP yang dibutuhkan:
-${JSON.stringify(dbState.units, null, 2)}
-
-3. Jadwal Eksisting Saat Ini:
-${JSON.stringify(dbState.schedules.filter(s => s.status !== 'Cancelled'), null, 2)}
-
-4. Daftar Ketidakhadiran (Sakit / Cuti / Izin):
-${JSON.stringify(dbState.absences || [], null, 2)}
+DATA RINGKAS DATABASE (RENTANG RELEVAN):
+1. Manpower Aktif: ${JSON.stringify(compactManpower)}
+2. Unit & SKP: ${JSON.stringify(dbState.units)}
+3. Jadwal Eksisting di Sekitar Tanggal (${windowStart}..${windowEnd}): ${JSON.stringify(relevantSchedules)}
+4. Ketidakhadiran (${startIso}..${endIso}): ${JSON.stringify(relevantAbsences)}
 
 ATURAN BISNIS PLOTTING:
 1. Jika Jenis Agenda adalah 'Riksa Uji':
-   Lead Expert WAJIB memiliki lisensi SKP yang cocok dengan 'required_skp' dari unit yang diinspeksi. Cocokkan unit_ids proyek baru dengan daftar unit untuk menemukan required_skp.
-2. Jika Jenis Agenda BUKAN 'Riksa Uji' (misalnya 'Meeting', 'Survey', atau 'Lainnya'):
-   TIDAK PERLU mengecek kecocokan SKP. Rekomendasikan personel (Lead Expert dan Support) murni berdasarkan siapa saja yang jadwalnya sedang KOSONG (tidak bertugas dan tidak izin/cuti/sakit) pada rentang tanggal tersebut.
-3. Cek ketersediaan (availability): Seseorang dianggap sibuk/tidak tersedia jika dia bertugas sebagai Lead Expert atau Support pada tanggal tumpang tindih (${newSchedule.start_date} s/d ${newSchedule.end_date}) ATAU tercatat Sakit/Cuti/Izin di daftar ketidakhadiran pada rentang tanggal tersebut.
-4. Tim Support / Peserta: Rekomendasikan 1 s/d 2 orang support/peserta tambahan yang tersedia pada tanggal tersebut.
-5. ATURAN PENJADWALAN ULANG (CRITICAL):
-   Jika semua personil yang memenuhi kriteria sedang sibuk pada tanggal tersebut:
-   - Evaluasi proyek eksisting yang tumpang tindih.
-   - Jika ada proyek eksisting dengan prioritas 'P3' (Medium), Anda dapat menyarankan untuk menjadwalkan ulang proyek P3 tersebut guna membebaskan ahlinya untuk agenda prioritas lebih tinggi ini. Sebutkan nama klien P3 secara detail dalam properti 'rescheduleAdvice'.
+   Lead Expert WAJIB memiliki lisensi SKP yang cocok dengan 'required_skp' dari unit yang diinspeksi (prioritaskan is_internal: true terlebih dahulu).
+2. Jika Jenis Agenda BUKAN 'Riksa Uji' (Meeting, Survey, Lainnya):
+   TIDAK PERLU cek SKP. Pilih personel Internal (is_internal: true) yang jadwalnya kosong dan tidak absen.
+3. Ketersediaan: Seseorang sibuk jika sudah menjadi lead_expert_id atau ada di support_ids pada tanggal tumpang tindih (${startIso} s/d ${endIso}) ATAU tercatat di daftar ketidakhadiran.
+4. Tim Support / Peserta: Rekomendasikan 1-2 orang yang tersedia dan WAJIB is_internal: true (jangan masukkan personel eksternal ke support).
+5. ATURAN PENJADWALAN ULANG: Jika semua ahli cocok sedang sibuk, cek proyek prioritas 'P3' yang bentrok dan sarankan penjadwalan ulang proyek P3 tersebut dalam 'rescheduleAdvice'.
 
-Berikan output dalam format JSON sesuai dengan skema yang diberikan.
+Berikan output JSON sesuai skema.
 `;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const resultText = await generateGeminiFast(ai, {
       contents: prompt,
-      config: {
-        systemInstruction: 'Anda adalah asisten perencana manpower profesional yang sangat teliti dalam memeriksa jadwal, SKP, dan jenis agenda kerja lapangan.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            recommendedLeadExpertId: {
-              type: Type.STRING,
-              description: 'ID dari Lead Expert atau peserta utama yang direkomendasikan.'
-            },
-            recommendedSupportIds: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Array ID tim support/peserta yang direkomendasikan (1-2 orang).'
-            },
-            rescheduleAdvice: {
-              type: Type.STRING,
-              description: 'Saran dalam bahasa Indonesia tentang plot ini. Jika terjadi konflik jadwal, berikan solusi konkret tentang proyek P3 mana yang harus ditunda.'
-            },
-            reasoning: {
-              type: Type.STRING,
-              description: 'Alasan teknis singkat atas pemilihan manpower ini berdasarkan kecocokan SKP (jika Riksa Uji) atau ketersediaan jadwal kosong.'
-            }
+      systemInstruction:
+        'Anda adalah asisten perencana manpower profesional yang sangat teliti dalam memeriksa jadwal, SKP, status internal/eksternal, dan jenis agenda kerja lapangan.',
+      timeoutMs: 6000,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          recommendedLeadExpertId: {
+            type: Type.STRING,
+            description: 'ID dari Lead Expert atau peserta utama yang direkomendasikan.'
           },
-          required: ['recommendedLeadExpertId', 'recommendedSupportIds', 'rescheduleAdvice', 'reasoning']
-        }
+          recommendedSupportIds: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Array ID tim support/peserta internal yang direkomendasikan (1-2 orang).'
+          },
+          rescheduleAdvice: {
+            type: Type.STRING,
+            description: 'Saran dalam bahasa Indonesia tentang plot ini. Jika terjadi konflik jadwal, berikan solusi konkret tentang proyek P3 mana yang harus ditunda.'
+          },
+          reasoning: {
+            type: Type.STRING,
+            description: 'Alasan teknis singkat atas pemilihan manpower ini berdasarkan kecocokan SKP (jika Riksa Uji) atau ketersediaan jadwal kosong.'
+          }
+        },
+        required: ['recommendedLeadExpertId', 'recommendedSupportIds', 'rescheduleAdvice', 'reasoning']
       }
     });
 
-    const resultText = response.text || '';
-    return JSON.parse(resultText);
+    const parsed = JSON.parse(resultText);
+    const activeIds = new Set(dbState.manpower.filter((m: any) => m.status_aktif !== false).map(m => m.id));
+    const internalIds = new Set(dbState.manpower.filter(isInternalManpowerServer).map(m => m.id));
+
+    const safeLeadId = activeIds.has(parsed?.recommendedLeadExpertId) ? parsed.recommendedLeadExpertId : '';
+    const safeSupportIds = Array.isArray(parsed?.recommendedSupportIds)
+      ? Array.from(
+          new Set(
+            parsed.recommendedSupportIds.filter(
+              (id: any): id is string => typeof id === 'string' && id !== safeLeadId && internalIds.has(id)
+            )
+          )
+        ).slice(0, 3)
+      : [];
+
+    if (!safeLeadId && safeSupportIds.length === 0) {
+      return localDeterministicPlotter(newSchedule, dbState);
+    }
+
+    return {
+      recommendedLeadExpertId: safeLeadId,
+      recommendedSupportIds: safeSupportIds,
+      rescheduleAdvice: String(parsed?.rescheduleAdvice || '').trim() || 'Plot berhasil disusun.',
+      reasoning: String(parsed?.reasoning || '').trim() || 'Berdasarkan ketersediaan jadwal dan kompetensi SKP.'
+    };
   } catch (error: any) {
     const errMsg = error?.message || String(error);
     const isQuota = errMsg.includes('429') || errMsg.includes('quota') || errMsg.includes('RESOURCE_EXHAUSTED');
