@@ -348,6 +348,7 @@ export default function DivisionLinksModule({
     const counts = new Map<string, number>();
     let unassigned = 0;
     quickLinks.forEach(l => {
+      if (typeof l.url === 'string' && l.url.startsWith('sys://')) return;
       const owners = getLinkOwnerIds(l);
       if (owners.length === 0) {
         unassigned += 1;
@@ -374,6 +375,9 @@ export default function DivisionLinksModule({
   // Filtered links (cegah search oracle membocorkan URL rahasia tautan terkunci)
   const filteredLinks = useMemo(() => {
     return quickLinks.filter(l => {
+      if (typeof l.url === 'string' && l.url.startsWith('sys://')) {
+        return false;
+      }
       const div = normalizeDivName(l.division);
       if (selectedDivision !== 'all' && div !== selectedDivision) {
         return false;

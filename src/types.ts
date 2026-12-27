@@ -77,6 +77,65 @@ export interface InspectionDailyLog {
   updated_at?: string;
 }
 
+export type KendalaStatus = 'Belum' | 'Proses' | 'Selesai';
+
+export type KendalaObjectCode =
+  | 'PTP'
+  | 'PAA'
+  | 'PUBT'
+  | 'E&E'
+  | 'Listrik'
+  | 'Petir'
+  | 'TKPK'
+  | 'IPK'
+  | 'Survey'
+  | 'Meeting'
+  | 'Umum';
+
+export type KendalaFollowupType =
+  | 'Perbaikan Teknis'
+  | 'Data & Laporan'
+  | 'Uji / Ukur Ulang'
+  | 'Menghadap Spesialis'
+  | 'Koordinasi & Penawaran';
+
+export interface KendalaUpdateLog {
+  date: string; // YYYY-MM-DD atau ISO
+  status: KendalaStatus;
+  note: string;
+  by?: string;
+}
+
+export interface KendalaRecord {
+  id: string;
+  client_name: string;
+  object_category: KendalaObjectCode;
+  /** Label alat/objek spesifik (opsional), mis. "Elevator", "Motor Diesel #2" */
+  unit_label?: string;
+  /** Jumlah unit yang terdampak kendala (opsional) */
+  affected_units?: number;
+  /** Total unit di lokasi/kategori terkait (opsional) */
+  total_units?: number;
+  followup_type: KendalaFollowupType;
+  issue_description: string;
+  progress_note: string;
+  status: KendalaStatus;
+  /** ID personel Manpower internal (eksternal dilarang masuk) */
+  pic_ids?: string[];
+  /** Tautan ke jadwal asal (Hasil Riksa / Hasil Kegiatan) */
+  schedule_id?: string;
+  schedule_date?: string;
+  agenda_type?: string;
+  source: 'report' | 'manual' | 'seed_2026';
+  updates_log?: KendalaUpdateLog[];
+  updated_at: string; // ISO string
+  updated_by?: string;
+  created_at?: string;
+  created_by?: string;
+  /** Tombstone soft-delete agar penghapusan sinkron lintas perangkat */
+  deleted?: boolean;
+}
+
 export interface InspectionReport {
   execution_status: ExecutionOutcome;
   units_checklist: InspectionUnitCheck[];
@@ -87,6 +146,10 @@ export interface InspectionReport {
   ajay_status: ConditionStatus;
   /** Key JSON dipertahankan agar kompatibel dengan data yang sudah tersimpan */
   ajay_notes: string;
+  /** Status sinkronisasi ke Database Kendala & Revisi */
+  kendala_status?: KendalaStatus;
+  /** Jenis tindak lanjut kendala yang dipilih saat melaporkan hasil */
+  kendala_followup_type?: KendalaFollowupType;
   reported_by?: string;
   reported_at?: string;
   conditioned_by?: string;

@@ -27,12 +27,19 @@ import type {
   ExecutionOutcome,
   InspectionReport,
   InspectionUnitCheck,
+  KendalaFollowupType,
+  KendalaStatus,
   Manpower,
   ReportLinkItem,
   Schedule,
   Unit,
   UnitCheckStatus,
 } from '../types';
+import {
+  KENDALA_FOLLOWUP_OPTIONS,
+  KENDALA_STATUS_OPTIONS,
+  inferFollowupType,
+} from '../lib/kendalaEngine';
 import {
   addDaysIso,
   buildInitialChecklist,
@@ -117,6 +124,11 @@ export default function InspectionReportModal({
   const [conditionStatus, setConditionStatus] =
     useState<ConditionStatus>('Menunggu Dicek');
   const [conditionNotes, setConditionNotes] = useState('');
+  const [kendalaStatus, setKendalaStatus] = useState<KendalaStatus>('Belum');
+  const [kendalaFollowupType, setKendalaFollowupType] =
+    useState<KendalaFollowupType>('Perbaikan Teknis');
+  const [kendalaStatusTouched, setKendalaStatusTouched] = useState(false);
+  const [followupTouched, setFollowupTouched] = useState(false);
   const [newUnitName, setNewUnitName] = useState('');
   const [newUnitQty, setNewUnitQty] = useState(1);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -141,6 +153,24 @@ export default function InspectionReportModal({
     setConstraints(existing?.constraints || '');
     setConditionStatus(existing?.ajay_status || 'Menunggu Dicek');
     setConditionNotes(existing?.ajay_notes || '');
+    const initialIssueHint = [
+      existing?.constraints || '',
+      ...initialList.filter(u => u.status === 'kendala').map(u => `${u.name} ${u.note || ''}`),
+      existing?.ajay_notes || '',
+    ].join(' ');
+    setKendalaStatus(
+      existing?.kendala_status ||
+        (existing?.ajay_status === 'Selesai'
+          ? 'Selesai'
+          : existing?.ajay_status === 'Sedang Dikondisikan'
+            ? 'Proses'
+            : 'Belum')
+    );
+    setKendalaFollowupType(
+      existing?.kendala_followup_type || inferFollowupType(initialIssueHint)
+    );
+    setKendalaStatusTouched(Boolean(existing?.kendala_status));
+    setFollowupTouched(Boolean(existing?.kendala_followup_type));
     setNewUnitName('');
     setNewUnitQty(1);
     setExpandedGroups({});
@@ -341,6 +371,34 @@ export default function InspectionReportModal({
     const effectiveLinks =
       linksOverride !== undefined ? linksOverride : sanitizeReportLinks(reportLinks);
 
+    const issueUnitsText = effectiveChecklist
+      .filter(u => u.status === 'kendala')
+      .map(u => `${u.name} ${u.note || ''}`)
+      .join(' ');
+    const hasIssueSignalNow =
+      effectiveChecklist.some(u => u.status === 'kendala') ||
+      Boolean(constraints.trim()) ||
+      finalOutcome === 'Tertunda' ||
+      Boolean(existing?.kendala_status);
+
+    let resolvedKendalaStatus: KendalaStatus | undefined;
+    let resolvedFollowupType: KendalaFollowupType | undefined;
+    if (hasIssueSignalNow) {
+      if (
+        !kendalaStatusTouched &&
+        finalOutcome === 'Terlaksana Penuh' &&
+        !effectiveChecklist.some(u => u.status === 'kendala') &&
+        !constraints.trim()
+      ) {
+        resolvedKendalaStatus = 'Selesai';
+      } else {
+        resolvedKendalaStatus = kendalaStatus;
+      }
+      resolvedFollowupType = followupTouched
+        ? kendalaFollowupType
+        : inferFollowupType(`${constraints.trim()} ${issueUnitsText} ${conditionNotes.trim()}`);
+    }
+
     const prevLogs = Array.isArray(existing?.daily_logs) ? [...existing.daily_logs] : [];
     const doneNow = effectiveChecklist.filter(u => u.status === 'selesai').length;
     const totalNow = effectiveChecklist.length;
@@ -365,6 +423,8 @@ export default function InspectionReportModal({
       constraints: constraints.trim(),
       ajay_status: conditionStatus,
       ajay_notes: conditionNotes.trim(),
+      ...(resolvedKendalaStatus ? { kendala_status: resolvedKendalaStatus } : {}),
+      ...(resolvedFollowupType ? { kendala_followup_type: resolvedFollowupType } : {}),
       reported_by: userLabel,
       reported_at: nowIso,
       conditioned_by: conditionChanged ? userLabel : existing?.conditioned_by,
@@ -930,10 +990,95 @@ export default function InspectionReportModal({
             <textarea
               rows={3}
               value={constraints}
-              onChange={e => setConstraints(e.target.value)}
+              onChange={e => {
+                const val = e.target.value;
+                setConstraints(val);
+                if (!followupTouched && val.trim()) {
+                  const issueTxt = checklist
+                    .filter(u => u.status === 'kendala')
+                    .map(u => `${u.name} ${u.note || ''}`)
+                    .join(' ');
+                  setKendalaFollowupType(inferFollowupType(`${val} ${issueTxt}`));
+                }
+              }}
               placeholder={ui.constraintsPlaceholder}
               className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium"
             />
+
+            {/* Sinkronisasi Otomatis ke Database Kendala & Revisi */}
+            {(stats.issues > 0 ||
+              Boolean(constraints.trim()) ||
+              executionStatus === 'Tertunda' ||
+              Boolean(schedule.inspection_report?.kendala_status)) && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-extrabold text-amber-900 flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                    Sinkron ke Database Kendala &amp; Revisi
+                  </span>
+                  <span className="text-[10px] font-bold bg-white/90 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                    Otomatis Tersambung
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[10px] font-bold text-amber-800/80 uppercase tracking-wider block">
+                    Jenis Tindak Lanjut
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {KENDALA_FOLLOWUP_OPTIONS.map(opt => {
+                      const active = kendalaFollowupType === opt.type;
+                      return (
+                        <button
+                          key={opt.type}
+                          type="button"
+                          onClick={() => {
+                            setKendalaFollowupType(opt.type);
+                            setFollowupTouched(true);
+                          }}
+                          className={`text-[10.5px] font-bold px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                              : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/60'
+                          }`}
+                        >
+                          {opt.icon} {opt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[10px] font-bold text-amber-800/80 uppercase tracking-wider block">
+                    Status Kendala
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {KENDALA_STATUS_OPTIONS.map(st => {
+                      const active = kendalaStatus === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => {
+                            setKendalaStatus(st.id);
+                            setKendalaStatusTouched(true);
+                          }}
+                          className={`text-[11px] font-bold py-1.5 px-2 rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                            active
+                              ? st.activeBtnCls
+                              : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/50'
+                          }`}
+                        >
+                          <span>{st.emoji}</span>
+                          <span>{st.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Tautan Lampiran (opsional, bisa lebih dari 1) */}
@@ -1024,7 +1169,13 @@ export default function InspectionReportModal({
                 <button
                   key={st}
                   type="button"
-                  onClick={() => setConditionStatus(st)}
+                  onClick={() => {
+                    setConditionStatus(st);
+                    if (!kendalaStatusTouched) {
+                      if (st === 'Selesai') setKendalaStatus('Selesai');
+                      else if (st === 'Sedang Dikondisikan') setKendalaStatus('Proses');
+                    }
+                  }}
                   className={`text-[11px] font-bold px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer ${
                     conditionStatus === st
                       ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'

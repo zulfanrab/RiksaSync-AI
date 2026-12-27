@@ -13,14 +13,14 @@ import ManpowerGrid from './components/ManpowerGrid';
 import ScheduleForm from './components/ScheduleForm';
 import ManpowerManagement from './components/ManpowerManagement';
 import WhatsappDispatcher from './components/WhatsappDispatcher';
-import { Manpower, Unit, Schedule, ManpowerAbsence, TeamTask, QuickLink, InspectionReport } from './types';
+import { Manpower, Unit, Schedule, ManpowerAbsence, QuickLink, InspectionReport, KendalaRecord } from './types';
 import { useUser } from './context/UserContext';
 import LoginScreen from './components/LoginScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import GuideModal from './components/GuideModal';
 
 // Lazy-load modul sekunder (tetap keep-alive lewat visitedTabs) agar initial load aplikasi jauh lebih cepat
-const TaskBoard = lazy(() => import('./components/TaskBoard'));
+const KendalaModule = lazy(() => import('./components/KendalaModule'));
 const DivisionLinksModule = lazy(() => import('./components/DivisionLinksModule'));
 const AttendanceModule = lazy(() => import('./components/AttendanceModule'));
 const PenomoranModule = lazy(() => import('./components/PenomoranModule'));
@@ -43,6 +43,16 @@ import {
   readLocalScheduleMetaMap,
   writeLocalScheduleMeta
 } from './lib/inspectionReport';
+import {
+  KENDALA_META_URL_PREFIX,
+  buildFollowupScheduleDraft,
+  buildKendalaFromSchedule,
+  mergeKendalaRecords,
+  readLocalKendalaMap,
+  scheduleHasKendala,
+  writeLocalKendalaMap,
+  writeLocalKendalaRecord
+} from './lib/kendalaEngine';
 
 const INITIAL_MANPOWER: Manpower[] = [
   { id: 'm1',  name: 'Angga',    role: 'Leader & Ahli Utama', status: 'internal', skp: ['PTP', 'PAA', 'Elevator', 'Eskalator'] },
@@ -181,7 +191,7 @@ export default function App() {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [clients, setClients] = useState<{ id: string; client_name: string; pic_name: string; pic_phone: string; client_address?: string }[]>([]);
   const [absences, setAbsences] = useState<ManpowerAbsence[]>([]);
-  const [tasks, setTasks] = useState<TeamTask[]>([]);
+  const [storedKendalaMap, setStoredKendalaMap] = useState<Record<string, KendalaRecord>>(() => readLocalKendalaMap());
   const [quickLinks, setQuickLinks] = useState<QuickLink[]>(() => {
     try {
       const cached = localStorage.getItem('cached_quick_links');
@@ -192,7 +202,7 @@ export default function App() {
     } catch {}
     return [];
   });
-  const [activeTab, setActiveTab] = useState<'calendar' | 'tasks' | 'links' | 'attendance' | 'penomoran' | 'meeting'>(() => {
+  const [activeTab, setActiveTab] = useState<'calendar' | 'kendala' | 'links' | 'attendance' | 'penomoran' | 'meeting'>(() => {
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'meeting') {
       return 'meeting';
     }
@@ -713,7 +723,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setGeminiConnected(true);
 
       // Call Supabase queries in parallel for ultra fast load times
-      const [manpowerRes, unitsRes, schedulesRes, clientsRes, absencesRes, tasksRes, quickLinksRes] = await Promise.all([
+      const [manpowerRes, unitsRes, schedulesRes, clientsRes, absencesRes, quickLinksRes] = await Promise.all([
         supabase.from('manpower').select('*'),
         supabase.from('units').select('*'),
         supabase.from('schedules').select('*'),
@@ -726,14 +736,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           catch (e) { return { data: [], error: e } as any; }
         })(),
         (async () => {
-          try { return await supabase.from('team_tasks').select('*'); }
-          catch (e) { return { data: [], error: e } as any; }
-        })(),
-        (async () => {
           try {
-            const ordered = await supabase.from('quick_links').select('*').order('created_at', { ascending: false });
+            const ordered = await supabase.from('quick_links').select('*').order('created_at', { ascending: false }).limit(2000);
             if (ordered.error && (ordered.error.code === '42703' || ordered.error.code === 'PGRST204' || /created_at/i.test(ordered.error.message || ''))) {
-              return await supabase.from('quick_links').select('*');
+              return await supabase.from('quick_links').select('*').limit(2000);
             }
             return ordered;
           } catch (e) {
@@ -809,6 +815,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       let quickLinksData: any[] = [];
 
       let cloudScheduleMetaMap: Record<string, ScheduleMetaFallback> = {};
+      const cloudKendalaMap: Record<string, KendalaRecord> = {};
       if (quickLinksFetchOk) {
         quickLinksData = [...quickLinksRes.data];
         const localLinksStr = localStorage.getItem('local_quick_links');
@@ -856,14 +863,24 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 if (ts) metaUpdatedAtMap[sid] = ts;
               }
             } catch (e) {}
+          } else if (typeof l.url === 'string' && l.url.startsWith(KENDALA_META_URL_PREFIX) && l.created_by) {
+            const kid = l.url.slice(KENDALA_META_URL_PREFIX.length);
+            if (!kid) return;
+            try {
+              const parsed = JSON.parse(l.created_by) as KendalaRecord;
+              if (!parsed || typeof parsed !== 'object') return;
+              const ts = String(parsed.updated_at || l.created_at || '');
+              const existing = cloudKendalaMap[kid];
+              if (!existing || (ts && ts >= String(existing.updated_at || ''))) {
+                cloudKendalaMap[kid] = { ...parsed, id: kid };
+              }
+            } catch (e) {}
           }
         });
 
-        // 2. Filter out config & system meta rows from visible links list
+        // 2. Filter out ALL sys:// internal rows (pins config, schedule meta, kendala records) from visible quick links
         quickLinksData = quickLinksData.filter(
-          (l: any) =>
-            l.url !== 'sys://quick-links/pins-config' &&
-            !(typeof l.url === 'string' && l.url.startsWith(SCHEDULE_META_URL_PREFIX))
+          (l: any) => !(typeof l.url === 'string' && l.url.startsWith('sys://'))
         );
 
         // 3. Enrich metadata from created_by JSON and local storage
@@ -936,15 +953,17 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         });
       }
 
-      let tasksData = tasksRes && !tasksRes.error && Array.isArray(tasksRes.data) ? tasksRes.data : [];
-      const localTasksStr = localStorage.getItem('local_team_tasks');
-      if (localTasksStr) {
-        try {
-          const parsed = JSON.parse(localTasksStr);
-          const ids = new Set(tasksData.map((t: any) => t.id));
-          const uniqueLocal = parsed.filter((t: any) => !ids.has(t.id));
-          tasksData = [...tasksData, ...uniqueLocal];
-        } catch (e) {}
+      // Gabungkan cache kendala lokal + cloud (revisi updated_at terbaru menang)
+      const localKendalaMap = readLocalKendalaMap();
+      const mergedKendalaMap: Record<string, KendalaRecord> = { ...localKendalaMap };
+      for (const [kid, cloudRec] of Object.entries(cloudKendalaMap)) {
+        const localRec = mergedKendalaMap[kid];
+        if (!localRec || String(cloudRec.updated_at || '') >= String(localRec.updated_at || '')) {
+          mergedKendalaMap[kid] = cloudRec;
+        }
+      }
+      if (quickLinksFetchOk) {
+        writeLocalKendalaMap(mergedKendalaMap);
       }
 
       const localMetaMap = readLocalScheduleMetaMap();
@@ -963,7 +982,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setSchedules(enrichedSchedules);
       setClients(clientsData);
       setAbsences(absencesData as ManpowerAbsence[]);
-      setTasks(tasksData);
+      setStoredKendalaMap(mergedKendalaMap);
       if (quickLinksFetchOk) {
         setQuickLinks(quickLinksData);
         try {
@@ -996,7 +1015,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setUnits(INITIAL_UNITS);
       setSchedules(getLocalSchedules());
       setClients(INITIAL_CLIENTS);
-      setTasks([]);
+      setStoredKendalaMap(readLocalKendalaMap());
       // Keep existing quickLinks or recover from persistent cache (NEVER wipe out with [])
       setQuickLinks(prev => {
         if (prev && prev.length > 0) return prev;
@@ -1040,7 +1059,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setSchedules([]);
       setClients([]);
       setAbsences([]);
-      setTasks([]);
+      setStoredKendalaMap({});
       setQuickLinks([]);
       return;
     }
@@ -1060,7 +1079,6 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       .channel('riksasync-shared-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'schedules' }, queueSilentSync)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'quick_links' }, queueSilentSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'team_tasks' }, queueSilentSync)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'manpower_absences' }, queueSilentSync)
       .subscribe();
 
@@ -1160,6 +1178,112 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     }
 
     writeLocalScheduleMeta(scheduleId, finalMerged);
+  };
+
+  // Sinkronkan entri Database Kendala & Revisi ke cloud lewat 4 kolom inti quick_links (tanpa migrasi SQL baru)
+  const syncKendalaRecordCloud = async (record: KendalaRecord) => {
+    if (!record?.id) return;
+    writeLocalKendalaRecord(record);
+    setStoredKendalaMap(prev => ({ ...prev, [record.id]: record }));
+
+    if (!isSupabaseConfigured || !supabase || record.id.startsWith('local-')) {
+      return;
+    }
+
+    const url = `${KENDALA_META_URL_PREFIX}${record.id}`;
+    const serialized = JSON.stringify(record);
+    const minimalPayload = {
+      title: `SYS_KENDALA_${record.id}`,
+      url,
+      emoji: '⚠️',
+      created_by: serialized,
+    };
+
+    const { data: existingRows, error: fetchErr } = await supabase
+      .from('quick_links')
+      .select('id')
+      .eq('url', url);
+
+    if (fetchErr) {
+      throw new Error(`Gagal sinkronisasi kendala ke cloud: ${fetchErr.message}`);
+    }
+
+    if (existingRows && existingRows.length > 0) {
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from('quick_links')
+        .update({ created_by: serialized })
+        .eq('id', existingRows[0].id)
+        .select('id');
+
+      if (updateErr || !updatedRows || updatedRows.length === 0) {
+        await supabase.from('quick_links').delete().eq('url', url);
+        const { error: reinsertErr } = await supabase
+          .from('quick_links')
+          .insert([minimalPayload])
+          .select('id');
+        if (reinsertErr) {
+          throw new Error(`Gagal memperbarui kendala di cloud: ${reinsertErr.message}`);
+        }
+      }
+    } else {
+      const { error: insertErr } = await supabase
+        .from('quick_links')
+        .insert([minimalPayload])
+        .select('id');
+      if (insertErr) {
+        throw new Error(`Gagal menyimpan kendala baru ke cloud: ${insertErr.message}`);
+      }
+    }
+  };
+
+  const handleUpsertKendala = async (record: KendalaRecord) => {
+    await syncKendalaRecordCloud(record);
+
+    // Sinkron balik ke laporan hasil jadwal bila kendala tertaut ke jadwal
+    if (record.schedule_id && !record.deleted) {
+      const targetSched = schedules.find(s => s.id === record.schedule_id);
+      if (targetSched) {
+        const prevReport = targetSched.inspection_report;
+        if (prevReport) {
+          const nextAjayStatus =
+            record.status === 'Selesai'
+              ? 'Selesai'
+              : record.status === 'Proses' && prevReport.ajay_status === 'Menunggu Dicek'
+                ? 'Sedang Dikondisikan'
+                : prevReport.ajay_status;
+          const patchedReport: InspectionReport = {
+            ...prevReport,
+            kendala_status: record.status,
+            kendala_followup_type: record.followup_type,
+            ajay_status: nextAjayStatus,
+            ajay_notes: record.progress_note || prevReport.ajay_notes,
+            conditioned_by: activeUser || prevReport.conditioned_by,
+            conditioned_at: record.updated_at || new Date().toISOString(),
+          };
+          await handleSaveInspectionReport(targetSched.id, patchedReport, false, undefined, {
+            skipKendalaSync: true,
+          });
+        }
+      }
+    }
+  };
+
+  const handleDeleteKendala = async (record: KendalaRecord) => {
+    const tombstone: KendalaRecord = {
+      ...record,
+      deleted: true,
+      updated_at: new Date().toISOString(),
+      updated_by: activeUser || record.updated_by,
+    };
+    await syncKendalaRecordCloud(tombstone);
+  };
+
+  const handleScheduleKendalaFollowup = (record: KendalaRecord) => {
+    const targetDate = addDaysIso(toWibDate(new Date()), 1);
+    const draft = buildFollowupScheduleDraft(record, units, clients, schedules, targetDate);
+    setSelectedDate(targetDate);
+    setEditingSchedule(draft);
+    setIsFormOpen(true);
   };
 
   // Handle saving a schedule directly on Supabase
@@ -1482,9 +1606,20 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     scheduleId: string,
     report: InspectionReport,
     markCompleted: boolean,
-    newEndDate?: string
+    newEndDate?: string,
+    opts?: { skipKendalaSync?: boolean }
   ) => {
     setActionError(null);
+    const existingSchedule = schedules.find(s => s.id === scheduleId);
+    const updatedScheduleForSync: Schedule | null = existingSchedule
+      ? {
+          ...existingSchedule,
+          inspection_report: report,
+          status: markCompleted ? 'Completed' : existingSchedule.status,
+          end_date: newEndDate || existingSchedule.end_date,
+          updated_by: activeUser || existingSchedule.updated_by,
+        }
+      : null;
 
     if (scheduleId.startsWith('local-') || !isSupabaseConfigured || !supabase) {
       writeLocalScheduleMeta(scheduleId, { inspection_report: report });
@@ -1514,6 +1649,14 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             : s
         )
       );
+      if (!opts?.skipKendalaSync && updatedScheduleForSync) {
+        const derivedId = `sched-${scheduleId}`;
+        const prevKendala = storedKendalaMap[derivedId];
+        if (scheduleHasKendala(updatedScheduleForSync, units) || (prevKendala && !prevKendala.deleted)) {
+          const syncedRec = buildKendalaFromSchedule(updatedScheduleForSync, units, manpowerList, prevKendala);
+          syncKendalaRecordCloud(syncedRec).catch(() => {});
+        }
+      }
       setSummaryTrigger(p => p + 1);
       return;
     }
@@ -1567,6 +1710,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           : s
       )
     );
+
+    // Sinkronkan otomatis ke Database Kendala & Revisi bila ada kendala atau sudah pernah terdaftar
+    if (!opts?.skipKendalaSync && updatedScheduleForSync) {
+      const derivedId = `sched-${scheduleId}`;
+      const prevKendala = storedKendalaMap[derivedId];
+      if (scheduleHasKendala(updatedScheduleForSync, units) || (prevKendala && !prevKendala.deleted)) {
+        const syncedRec = buildKendalaFromSchedule(updatedScheduleForSync, units, manpowerList, prevKendala);
+        await syncKendalaRecordCloud(syncedRec).catch(syncErr => {
+          console.warn('[Kendala Auto-Sync Warning]', syncErr);
+        });
+      }
+    }
+
     setSummaryTrigger(p => p + 1);
   };
 
@@ -1667,6 +1823,17 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       uniqueClients
     };
   }, [schedules]);
+
+  // Gabungan Database Kendala & Revisi (Seed 2026 + Cloud/Lokal + Auto-derive Hasil Riksa / Kegiatan)
+  const kendalaRecords = useMemo(
+    () => mergeKendalaRecords(storedKendalaMap, schedules, units, manpowerList),
+    [storedKendalaMap, schedules, units, manpowerList]
+  );
+
+  const activeKendalaCount = useMemo(
+    () => kendalaRecords.filter(k => k.status !== 'Selesai').length,
+    [kendalaRecords]
+  );
 
   // Check login and display loading/login screen
   if (loading) {
@@ -1939,14 +2106,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             🗓️ Kalender &amp; Plotting
           </button>
           <button
-            onClick={() => setActiveTab('tasks')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
-              activeTab === 'tasks'
-                ? 'border-indigo-600 bg-white text-indigo-700 shadow-xs'
+            onClick={() => setActiveTab('kendala')}
+            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === 'kendala'
+                ? 'border-amber-600 bg-white text-amber-700 shadow-xs'
                 : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
             }`}
           >
-            📝 Workspace &amp; Tugas
+            <span>⚠️ Kendala &amp; Revisi</span>
+            {activeKendalaCount > 0 && (
+              <span className="text-[10px] font-extrabold bg-rose-500 text-white px-1.5 py-0.2 rounded-full leading-tight">
+                {activeKendalaCount}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setActiveTab('links')}
@@ -2116,7 +2288,6 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 units={units}
                 manpowerList={manpowerList}
                 absences={absences}
-                tasks={tasks || []}
                 selectedDate={selectedDate}
                 activeUser={activeUser}
                 onSelectDate={setSelectedDate}
@@ -2151,15 +2322,22 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </div>
           </div>
 
-        {/* TASKS VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
-        {visitedTabs.has('tasks') && (
-          <div className={activeTab === 'tasks' ? 'h-full flex-1' : 'hidden'}>
+        {/* KENDALA & REVISI VIEW (Menggantikan Workspace & Tugas, terhubung 2 arah dengan Hasil Riksa / Kegiatan) */}
+        {visitedTabs.has('kendala') && (
+          <div className={activeTab === 'kendala' ? 'h-full flex-1' : 'hidden'}>
             <Suspense fallback={<TabLoadingFallback />}>
-              <TaskBoard
-                tasks={tasks}
+              <KendalaModule
+                records={kendalaRecords}
+                schedules={schedules}
+                units={units}
                 manpowerList={manpowerList}
+                clients={clients}
                 activeUser={activeUser}
-                onRefreshAll={loadAllData}
+                onUpsertKendala={handleUpsertKendala}
+                onDeleteKendala={handleDeleteKendala}
+                onScheduleFollowup={handleScheduleKendalaFollowup}
+                onSaveInspectionReport={handleSaveInspectionReport}
+                onCreateContinuationSchedule={handleCreateContinuationSchedule}
               />
             </Suspense>
           </div>
@@ -2478,13 +2656,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
 
         <button
-          onClick={() => setActiveTab('tasks')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
-            activeTab === 'tasks' ? 'text-indigo-600 bg-indigo-50/80' : 'text-slate-500'
+          onClick={() => setActiveTab('kendala')}
+          className={`relative flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
+            activeTab === 'kendala' ? 'text-amber-700 bg-amber-50/90' : 'text-slate-500'
           }`}
         >
-          <ClipboardList className="h-4 w-4" />
-          <span>Tugas</span>
+          <AlertTriangle className="h-4 w-4" />
+          <span>Kendala</span>
+          {activeKendalaCount > 0 && (
+            <span className="absolute -top-0.5 right-1 min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full bg-rose-500 text-white text-[9px] font-black leading-none border border-white">
+              {activeKendalaCount}
+            </span>
+          )}
         </button>
 
         {/* Highlighted Attendance Button in Center (dengan dot pengingat halus bila belum absen hari ini) */}
