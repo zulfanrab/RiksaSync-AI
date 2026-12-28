@@ -20,9 +20,17 @@ import {
   Loader2,
   FileDown,
   Info,
-  RefreshCw
+  RefreshCw,
+  FolderOpen,
+  FolderCheck,
+  CheckCircle2,
+  RotateCcw,
+  PenTool,
+  ImagePlus,
+  Trash2
 } from 'lucide-react';
 import { Schedule, Manpower, Unit } from '../types';
+import type { ScannerSavedAsset } from '../types/scanner';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { 
   getStoredNomorUrut, 
@@ -33,8 +41,24 @@ import {
   formatTanggalIndonesia,
   formatWaktuPukul,
   generateSuratTugasDocx,
-  generateSuratTugasPdf
+  generateSuratTugasPdf,
+  type SignatureImageOption
 } from '../lib/documentGenerator';
+import { generateScannerId, resolveScannerRepository } from '../lib/scanner/scannerDb';
+import OverlayStudioModal from './scanner/OverlayStudioModal';
+import {
+  ensureDirectoryWritePermission,
+  loadSavedDirectoryHandle,
+  persistDirectoryHandle,
+  pickAndSaveOutputDirectory,
+  pickSingleSaveFileHandle,
+  supportsDirectoryPicker,
+  supportsSaveFilePicker,
+  type FsDirectoryHandle,
+  type FsFileHandle,
+} from '../lib/localSaveDir';
+
+const ASK_EACH_TIME_STORAGE_KEY = 'aksarasync_st_ask_save_as_v1';
 
 interface SuratTugasModalProps {
   isOpen: boolean;
@@ -59,7 +83,29 @@ export default function SuratTugasModal({
   const [picPhone, setPicPhone] = useState<string>('');
   const [clientAddress, setClientAddress] = useState<string>('');
   const [kotaTujuan, setKotaTujuan] = useState<string>('Bandung');
-  const [includeSppd, setIncludeSppd] = useState<boolean>(true);
+  // Auto-OFF secara default: dicentang hanya ketika memang membutuhkan lampiran SPPD & Lembar Visum
+  const [includeSppd, setIncludeSppd] = useState<boolean>(false);
+
+  // Direktori tujuan simpan lokal (persisten di IndexedDB)
+  const [savedDirHandle, setSavedDirHandle] = useState<FsDirectoryHandle | null>(null);
+  const [askSaveAsEachTime, setAskSaveAsEachTime] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ASK_EACH_TIME_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+
+  // Tanda Tangan Digital / Gambar / Stempel di blok Direktur
+  const [signatureAsset, setSignatureAsset] = useState<{
+    dataUrl: string;
+    aspectRatio: number;
+    label: string;
+  } | null>(null);
+  const [signatureHeightMm, setSignatureHeightMm] = useState<number>(21);
+  const [savedSigAssets, setSavedSigAssets] = useState<ScannerSavedAsset[]>([]);
+  const [sigStudioTab, setSigStudioTab] = useState<'signature' | 'photo' | null>(null);
 
   const [isDownloadingDocx, setIsDownloadingDocx] = useState<boolean>(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
@@ -67,8 +113,11 @@ export default function SuratTugasModal({
   const [dbNextNomor, setDbNextNomor] = useState<number | null>(null);
   const [loadingDbNomor, setLoadingDbNomor] = useState<boolean>(false);
 
+  const canPickDirectory = useMemo(() => supportsDirectoryPicker(), []);
+  const canPickSaveFile = useMemo(() => supportsSaveFilePicker(), []);
+
   const isBusy = isDownloadingDocx || isDownloadingPdf;
-  const backdropProps = useBackdropDismiss(onClose, !isBusy);
+  const backdropProps = useBackdropDismiss(onClose, !isBusy && !sigStudioTab);
   const nomorUrut = Math.max(1, Math.min(9999, parseInt(nomorUrutInput, 10) || 1));
 
   // Fetch suggested next Surat Tugas number from Supabase Penomoran DB
@@ -119,17 +168,18 @@ export default function SuratTugasModal({
     }
   };
 
-  // Escape key close (disabled while generating DOCX/PDF)
+  // Escape key close (tutup studio TTD dulu bila sedang terbuka, nonaktif saat generating DOCX/PDF)
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isBusy) {
-        onClose();
+        if (sigStudioTab) setSigStudioTab(null);
+        else onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isBusy, onClose]);
+  }, [isOpen, isBusy, sigStudioTab, onClose]);
 
   // ── INITIALIZE / PREFILL FROM SCHEDULE ──────────────────────────────────────
   useEffect(() => {
@@ -172,8 +222,25 @@ export default function SuratTugasModal({
     setClientAddress(initialAddress);
     setKotaTujuan(extractKotaTujuan(initialAddress || schedule.client_name || ''));
 
-    setIncludeSppd(true);
+    // Auto-OFF lampiran SPPD & Visum setiap kali modal dibuka (dicentang manual bila diperlukan)
+    setIncludeSppd(false);
     setErrorMessage(null);
+    setSaveSuccessMessage(null);
+
+    // Muat kembali folder tujuan tersimpan & koleksi tanda tangan/stempel dari IndexedDB
+    let active = true;
+    loadSavedDirectoryHandle().then((h) => {
+      if (active) setSavedDirHandle(h);
+    });
+    resolveScannerRepository()
+      .then((repo) => repo.listSavedAssets())
+      .then((assets) => {
+        if (active) setSavedSigAssets(assets);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [isOpen, schedule, units]);
 
   // ── LIVE PREVIEW NOMOR SURAT ───────────────────────────────────────────────
@@ -198,17 +265,64 @@ export default function SuratTugasModal({
   if (!isOpen || !schedule) return null;
 
   // ── DOWNLOAD HANDLERS ──────────────────────────────────────────────────────
-  const getGeneratorOptions = () => ({
-    nomorUrut,
-    customNomorSurat: nomorSuratST,
-    jenisAgenda: jenisKegiatan.trim() || (schedule.agenda_type === 'Lainnya' ? (schedule.manual_agenda || 'Lainnya') : (schedule.agenda_type || 'Riksa Uji')),
-    detailUnit: detailUnit.trim() || '-',
-    picName: picName.trim() || '-',
-    picPhone: picPhone.trim() || '-',
-    clientAddress: clientAddress.trim() || '-',
-    kotaTujuan: kotaTujuan.trim() || 'Bandung',
-    includeSppd
-  });
+  const getGeneratorOptions = () => {
+    const signatureImage: SignatureImageOption | null = signatureAsset
+      ? {
+          dataUrl: signatureAsset.dataUrl,
+          aspectRatio: signatureAsset.aspectRatio,
+          heightMm: signatureHeightMm,
+        }
+      : null;
+
+    return {
+      nomorUrut,
+      customNomorSurat: nomorSuratST,
+      jenisAgenda: jenisKegiatan.trim() || (schedule.agenda_type === 'Lainnya' ? (schedule.manual_agenda || 'Lainnya') : (schedule.agenda_type || 'Riksa Uji')),
+      detailUnit: detailUnit.trim() || '-',
+      picName: picName.trim() || '-',
+      picPhone: picPhone.trim() || '-',
+      clientAddress: clientAddress.trim() || '-',
+      kotaTujuan: kotaTujuan.trim() || 'Bandung',
+      includeSppd,
+      signatureImage,
+    };
+  };
+
+  const handleSelectSignatureFromStudio = async (payload: {
+    kind: 'signature' | 'photo';
+    dataUrl: string;
+    aspectRatio: number;
+    saveToLibrary?: boolean;
+    label?: string;
+  }) => {
+    const label = payload.label || (payload.kind === 'signature' ? 'Tanda Tangan' : 'Gambar / Stempel');
+    setSignatureAsset({
+      dataUrl: payload.dataUrl,
+      aspectRatio: payload.aspectRatio,
+      label,
+    });
+    if (payload.saveToLibrary) {
+      const newAsset: ScannerSavedAsset = {
+        id: generateScannerId('asset'),
+        kind: payload.kind,
+        label,
+        dataUrl: payload.dataUrl,
+        aspectRatio: payload.aspectRatio,
+        createdAt: new Date().toISOString(),
+      };
+      setSavedSigAssets((prev) => [newAsset, ...prev.filter((a) => a.id !== newAsset.id)].slice(0, 16));
+      resolveScannerRepository()
+        .then((repo) => repo.saveAsset(newAsset))
+        .catch(() => {});
+    }
+  };
+
+  const handleDeleteSavedSigAsset = async (id: string) => {
+    setSavedSigAssets((prev) => prev.filter((a) => a.id !== id));
+    resolveScannerRepository()
+      .then((repo) => repo.deleteAsset(id))
+      .catch(() => {});
+  };
 
   // Sync nomor urut yang dipakai ke Supabase pn_counter (kelompok 'tugas') agar sinkron dengan Penomoran Surat
   const syncCounterToPenomoranDb = async (targetSchedule: Schedule, usedNomor: number) => {
@@ -251,12 +365,100 @@ export default function SuratTugasModal({
     }
   };
 
+  const handleChooseOutputFolder = async () => {
+    setErrorMessage(null);
+    setSaveSuccessMessage(null);
+    try {
+      const picked = await pickAndSaveOutputDirectory(savedDirHandle);
+      if (picked) {
+        setSavedDirHandle(picked);
+        setAskSaveAsEachTime(false);
+        try {
+          localStorage.setItem(ASK_EACH_TIME_STORAGE_KEY, '0');
+        } catch {
+          // ignore
+        }
+        setSaveSuccessMessage(`Folder tujuan disetel ke "${picked.name}". Semua unduhan Surat Tugas akan langsung masuk ke folder ini.`);
+      }
+    } catch (err) {
+      setErrorMessage(`Gagal memilih folder tujuan: ${(err as Error).message}`);
+    }
+  };
+
+  const handleResetOutputFolder = async () => {
+    await persistDirectoryHandle(null);
+    setSavedDirHandle(null);
+    setSaveSuccessMessage(null);
+  };
+
+  const handleToggleAskSaveAs = () => {
+    const next = !askSaveAsEachTime;
+    setAskSaveAsEachTime(next);
+    try {
+      localStorage.setItem(ASK_EACH_TIME_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
+
+  // Siapkan izin folder / file handle DI AWAL klik (user-gesture masih aktif sebelum proses async Gotenberg!)
+  const resolveTargetHandlesBeforeExport = async (
+    extension: 'docx' | 'pdf'
+  ): Promise<{
+    cancelled: boolean;
+    directoryHandle: FsDirectoryHandle | null;
+    fileHandle: FsFileHandle | null;
+  }> => {
+    const suggestedName = buildDocFileName(nomorUrut, schedule.client_name || 'Klien', schedule.start_date || '', extension);
+
+    // Opsi 1: Pengguna memilih "Tanya lokasi (Save As)" tiap simpan
+    if (askSaveAsEachTime && canPickSaveFile) {
+      const pickedFile = await pickSingleSaveFileHandle(suggestedName, extension, savedDirHandle);
+      if (pickedFile === 'cancelled') {
+        return { cancelled: true, directoryHandle: null, fileHandle: null };
+      }
+      if (pickedFile) return { cancelled: false, directoryHandle: null, fileHandle: pickedFile };
+    }
+
+    // Opsi 2: Pengguna sudah memilih Folder Tujuan tetap (langsung tulis ke dalam folder itu!)
+    if (savedDirHandle) {
+      const granted = await ensureDirectoryWritePermission(savedDirHandle);
+      if (granted) {
+        return { cancelled: false, directoryHandle: savedDirHandle, fileHandle: null };
+      }
+      // Jika izin sesi ditolak/kedaluwarsa, tawarkan pilih ulang folder
+      const repicked = await pickAndSaveOutputDirectory(savedDirHandle);
+      if (repicked) {
+        setSavedDirHandle(repicked);
+        return { cancelled: false, directoryHandle: repicked, fileHandle: null };
+      }
+      return { cancelled: true, directoryHandle: null, fileHandle: null };
+    }
+
+    // Opsi 3: Default fallback ke folder Downloads browser
+    return { cancelled: false, directoryHandle: null, fileHandle: null };
+  };
+
   const handleDownloadDocx = async () => {
     try {
-      setIsDownloadingDocx(true);
       setErrorMessage(null);
-      await generateSuratTugasDocx(schedule, manpowerList, getGeneratorOptions());
+      setSaveSuccessMessage(null);
+      const target = await resolveTargetHandlesBeforeExport('docx');
+      if (target.cancelled) return;
+
+      setIsDownloadingDocx(true);
+      const outcome = await generateSuratTugasDocx(schedule, manpowerList, {
+        ...getGeneratorOptions(),
+        targetDirectoryHandle: target.directoryHandle,
+        targetFileHandle: target.fileHandle,
+      });
       await syncCounterToPenomoranDb(schedule, nomorUrut);
+
+      if (outcome.savedTo === 'folder' && outcome.folderName) {
+        setSaveSuccessMessage(`Tersimpan langsung ke folder "${outcome.folderName}": ${outcome.fileName}`);
+      } else if (outcome.savedTo === 'picker') {
+        setSaveSuccessMessage(`File Word berhasil disimpan: ${outcome.fileName}`);
+      }
     } catch (err) {
       console.error(err);
       setErrorMessage(`Gagal generate Word (.docx): ${(err as Error).message}`);
@@ -267,10 +469,24 @@ export default function SuratTugasModal({
 
   const handleDownloadPdf = async () => {
     try {
-      setIsDownloadingPdf(true);
       setErrorMessage(null);
-      await generateSuratTugasPdf(schedule, manpowerList, getGeneratorOptions());
+      setSaveSuccessMessage(null);
+      const target = await resolveTargetHandlesBeforeExport('pdf');
+      if (target.cancelled) return;
+
+      setIsDownloadingPdf(true);
+      const outcome = await generateSuratTugasPdf(schedule, manpowerList, {
+        ...getGeneratorOptions(),
+        targetDirectoryHandle: target.directoryHandle,
+        targetFileHandle: target.fileHandle,
+      });
       await syncCounterToPenomoranDb(schedule, nomorUrut);
+
+      if (outcome.savedTo === 'folder' && outcome.folderName) {
+        setSaveSuccessMessage(`Tersimpan langsung ke folder "${outcome.folderName}": ${outcome.fileName}`);
+      } else if (outcome.savedTo === 'picker') {
+        setSaveSuccessMessage(`File PDF berhasil disimpan: ${outcome.fileName}`);
+      }
     } catch (err) {
       console.error(err);
       setErrorMessage(`Gagal generate PDF (.pdf): ${(err as Error).message}`);
@@ -280,6 +496,7 @@ export default function SuratTugasModal({
   };
 
   return (
+    <>
     <div 
       className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto animate-in fade-in duration-200"
       {...backdropProps}
@@ -321,11 +538,17 @@ export default function SuratTugasModal({
 
         {/* Modal Body */}
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 space-y-4">
-          {/* Error Banner */}
+          {/* Error & Success Banners */}
           {errorMessage && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-start gap-2">
               <Info className="h-4 w-4 shrink-0 mt-0.5 text-rose-500" />
               <div className="font-medium whitespace-pre-line">{errorMessage}</div>
+            </div>
+          )}
+          {saveSuccessMessage && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-start gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+              <div className="font-semibold leading-relaxed">{saveSuccessMessage}</div>
             </div>
           )}
 
@@ -524,42 +747,239 @@ export default function SuratTugasModal({
               />
             </div>
 
-            {/* Kota Tujuan SPPD */}
-            <div>
-              <label className="text-[11px] font-bold text-slate-600 mb-1 flex items-center justify-between">
-                <span className="flex items-center gap-1">
-                  <MapPin className="h-3 w-3 text-indigo-500" />
-                  <span>Kota Tujuan (untuk Lembar SPPD)</span>
-                </span>
-                <span className="text-[10px] text-slate-400 font-normal">Contoh: Bandung, Bekasi, Karawang</span>
-              </label>
-              <input
-                type="text"
-                value={kotaTujuan}
-                onChange={(e) => setKotaTujuan(e.target.value)}
-                className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
-                placeholder="Nama Kota Tujuan"
-              />
-            </div>
+            {/* Kota Tujuan SPPD (muncul hanya saat Lampiran SPPD & Visum dicentang) */}
+            {includeSppd && (
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 mb-1 flex items-center justify-between">
+                  <span className="flex items-center gap-1">
+                    <MapPin className="h-3 w-3 text-indigo-500" />
+                    <span>Kota Tujuan (untuk Lembar SPPD)</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-normal">Contoh: Bandung, Bekasi, Karawang</span>
+                </label>
+                <input
+                  type="text"
+                  value={kotaTujuan}
+                  onChange={(e) => setKotaTujuan(e.target.value)}
+                  className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+                  placeholder="Nama Kota Tujuan"
+                />
+              </div>
+            )}
           </div>
 
-          {/* Section 4: Checkbox Opsi SPPD (Halaman 2) */}
-          <div className="pt-2 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={() => setIncludeSppd(!includeSppd)}
-              className="flex items-center gap-2.5 text-xs text-slate-700 font-semibold hover:text-slate-900 cursor-pointer select-none"
-            >
-              {includeSppd ? (
-                <CheckSquare className="h-4 w-4 text-blue-600" />
-              ) : (
-                <Square className="h-4 w-4 text-slate-400" />
+          {/* Section 4: Opsi SPPD (Default OFF) & Direktori Simpan Lokal */}
+          <div className="pt-3 border-t border-slate-200 space-y-3">
+            <div>
+              <button
+                type="button"
+                onClick={() => setIncludeSppd(!includeSppd)}
+                className="flex items-center gap-2.5 text-xs text-slate-700 font-semibold hover:text-slate-900 cursor-pointer select-none"
+              >
+                {includeSppd ? (
+                  <CheckSquare className="h-4 w-4 text-blue-600" />
+                ) : (
+                  <Square className="h-4 w-4 text-slate-400" />
+                )}
+                <span>Sertakan Lampiran SPPD &amp; Lembar Visum (Halaman 2)</span>
+              </button>
+              <p className="text-[10px] text-slate-400 ml-7 mt-0.5">
+                {includeSppd
+                  ? 'Aktif: mencetak 2 halaman (Surat Tugas + Lampiran SPPD & Visum).'
+                  : 'Default nonaktif: hanya mencetak 1 halaman (Surat Tugas saja). Centang bila perlu SPPD.'}
+              </p>
+            </div>
+
+            {/* Section 4b: Tanda Tangan Digital / Gambar / Stempel Direktur (Opsional) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <PenTool className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-extrabold text-slate-700 block leading-tight">
+                      Tanda Tangan Digital / Gambar (Opsional)
+                    </span>
+                    <span className="text-[10.5px] font-medium text-slate-500 block">
+                      {signatureAsset
+                        ? `Terpasang: ${signatureAsset.label} (ikut tampil di Word & PDF)`
+                        : 'Kosongkan untuk tanda tangan basah, atau pasang TTD / stempel digital'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setSigStudioTab('signature')}
+                    className="text-[11px] font-extrabold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40"
+                  >
+                    <PenTool className="h-3 w-3" />
+                    <span>{signatureAsset ? 'Gambar Ulang' : 'Tanda Tangan'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setSigStudioTab('photo')}
+                    className="text-[11px] font-extrabold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40"
+                  >
+                    <ImagePlus className="h-3 w-3 text-emerald-600" />
+                    <span>Upload Gambar</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Koleksi 1-Tap bila sudah pernah menyimpan TTD / Stempel */}
+              {!signatureAsset && savedSigAssets.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-0.5">
+                  <span className="text-[10px] font-bold text-slate-400 shrink-0">Koleksi:</span>
+                  {savedSigAssets.slice(0, 6).map((asset) => (
+                    <button
+                      key={asset.id}
+                      type="button"
+                      onClick={() =>
+                        setSignatureAsset({
+                          dataUrl: asset.dataUrl,
+                          aspectRatio: asset.aspectRatio,
+                          label: asset.label,
+                        })
+                      }
+                      className="shrink-0 h-10 px-2 rounded-lg bg-white hover:border-emerald-500 border border-slate-200 flex items-center gap-1.5 cursor-pointer transition-colors"
+                      title={`Pasang ${asset.label}`}
+                    >
+                      <img
+                        src={asset.dataUrl}
+                        alt={asset.label}
+                        className="h-7 max-w-[68px] object-contain pointer-events-none"
+                      />
+                    </button>
+                  ))}
+                </div>
               )}
-              <span>Sertakan Lampiran SPPD & Lembar Visum (Halaman 2)</span>
-            </button>
-            <p className="text-[10px] text-slate-400 ml-7 mt-0.5">
-              Jika tidak dicentang, dokumen yang dicetak hanya 1 halaman (Surat Tugas saja).
-            </p>
+
+              {/* Pratinjau Mini Blok TTD + Pengatur Ukuran */}
+              {signatureAsset && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white border border-emerald-200/80 rounded-xl p-2.5">
+                  <div className="text-center px-3 py-1.5 border border-dashed border-slate-200 rounded-lg bg-white min-w-[180px]">
+                    <p className="text-[9px] font-bold text-slate-700 tracking-wide">PT AKSARA RIKSA PERDANA</p>
+                    <div className="my-1 flex items-center justify-center">
+                      <img
+                        src={signatureAsset.dataUrl}
+                        alt="Pratinjau TTD"
+                        style={{ height: `${Math.round(signatureHeightMm * 2.1)}px` }}
+                        className="max-w-[155px] object-contain"
+                      />
+                    </div>
+                    <p className="text-[9px] font-bold text-slate-800 leading-tight">HABSI GUFIRA PRADANA</p>
+                    <p className="text-[8.5px] font-bold italic text-slate-600 leading-tight">DIRECTOR</p>
+                  </div>
+
+                  <div className="flex-1 w-full sm:w-auto flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-bold text-slate-600">Ukuran di Dokumen</span>
+                      <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                        {[
+                          { label: 'Kecil', mm: 16 },
+                          { label: 'Sedang', mm: 21 },
+                          { label: 'Besar', mm: 27 },
+                        ].map((sz) => (
+                          <button
+                            key={sz.mm}
+                            type="button"
+                            onClick={() => setSignatureHeightMm(sz.mm)}
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold cursor-pointer ${
+                              signatureHeightMm === sz.mm
+                                ? 'bg-white text-emerald-700 shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            {sz.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setSignatureAsset(null)}
+                      className="self-end text-[11px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Lepas TTD / Gambar</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Pemilih Folder Tujuan Simpan (File System Access API — tersimpan permanen di browser ini) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {savedDirHandle ? (
+                    <FolderCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <FolderOpen className="h-4 w-4 text-blue-600 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-extrabold text-slate-700 block leading-tight">
+                      Folder Tujuan Simpan
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 truncate block">
+                      {savedDirHandle
+                        ? `Langsung ke folder: ${savedDirHandle.name}`
+                        : askSaveAsEachTime && canPickSaveFile
+                          ? 'Pilih folder manual setiap kali simpan (Save As)'
+                          : 'Folder Downloads bawaan browser'}
+                    </span>
+                  </div>
+                </div>
+
+                {canPickDirectory ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={handleChooseOutputFolder}
+                      className="text-[11px] font-extrabold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>{savedDirHandle ? 'Ganti Folder' : 'Pilih Folder'}</span>
+                    </button>
+                    {savedDirHandle && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={handleResetOutputFolder}
+                        className="text-[11px] font-bold bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200 p-1.5 rounded-lg cursor-pointer transition-colors disabled:opacity-40"
+                        title="Kembalikan ke folder Downloads bawaan"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    Pilih folder didukung di Chrome/Edge Desktop
+                  </span>
+                )}
+              </div>
+
+              {canPickSaveFile && !savedDirHandle && (
+                <button
+                  type="button"
+                  onClick={handleToggleAskSaveAs}
+                  className="flex items-center gap-2 text-[11px] text-slate-600 hover:text-slate-900 font-semibold cursor-pointer select-none pt-0.5"
+                >
+                  {askSaveAsEachTime ? (
+                    <CheckSquare className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  )}
+                  <span>Atau tampilkan dialog pilih folder (Save As) tiap kali download</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -587,7 +1007,7 @@ export default function SuratTugasModal({
               ) : (
                 <FileDown className="h-4 w-4 shrink-0" />
               )}
-              <span>Download Word (.docx)</span>
+              <span>{savedDirHandle ? 'Simpan Word (.docx)' : 'Download Word (.docx)'}</span>
             </button>
 
             {/* Tombol Download PDF (.pdf) */}
@@ -602,12 +1022,24 @@ export default function SuratTugasModal({
               ) : (
                 <Download className="h-4 w-4 shrink-0" />
               )}
-              <span>Download PDF (.pdf)</span>
+              <span>{savedDirHandle ? 'Simpan PDF (.pdf)' : 'Download PDF (.pdf)'}</span>
             </button>
           </div>
         </div>
       </div>
     </div>
+
+    {/* Modal Studio Tanda Tangan & Upload Gambar/Stempel (sibling di luar backdrop agar 0 event bubbling!) */}
+    {sigStudioTab && (
+      <OverlayStudioModal
+        initialTab={sigStudioTab}
+        savedAssets={savedSigAssets}
+        onInsertOverlay={handleSelectSignatureFromStudio}
+        onDeleteSavedAsset={handleDeleteSavedSigAsset}
+        onClose={() => setSigStudioTab(null)}
+      />
+    )}
+    </>
   );
 }
 

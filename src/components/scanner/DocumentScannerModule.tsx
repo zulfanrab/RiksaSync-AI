@@ -60,6 +60,13 @@ import {
   importArchiveBackupZip,
 } from '../../lib/scanner/archiveBackup';
 import { buildCleanPdfBlob, downloadBlobFile } from '../../lib/scanner/pdfAndShare';
+import {
+  FULL_PAGE_CORNERS,
+  convertPdfToEditableDocx,
+  isPdfFile,
+  isSupportedScannerInputFile,
+  rasterizePdfToPageBlobs,
+} from '../../lib/scanner/pdfTools';
 import CaptureSheet from './CaptureSheet';
 import CornerCropEditor from './CornerCropEditor';
 import FilterReviewStage from './FilterReviewStage';
@@ -148,6 +155,7 @@ export default function DocumentScannerModule({
   } | null>(null);
 
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfToWordInputRef = useRef<HTMLInputElement | null>(null);
   const workingPagesRef = useRef<WorkingScanPage[]>([]);
   workingPagesRef.current = workingPages;
 
@@ -216,45 +224,99 @@ export default function DocumentScannerModule({
     };
   }, [isActive, stage]);
 
-  // Single-pass ingest (1x decode untuk normalisasi + auto-crop)
+  // Hybrid ingest: mendukung Foto (auto-crop AI + Magic Color) DAN PDF multi-halaman (siap edit/TTD/merge/kompres!)
   const handleIngestNewBlobs = useCallback(
     async (blobs: Blob[], appendToCurrent: boolean) => {
       if (!blobs || blobs.length === 0) return;
 
       const startIndex = appendToCurrent ? workingPagesRef.current.length : 0;
       const builtPages: WorkingScanPage[] = [];
+      let firstPhotoBuiltIdx = -1;
+      let totalPdfPages = 0;
+      let pdfTruncated = false;
 
       try {
         for (let i = 0; i < blobs.length; i++) {
-          setBusyOverlayLabel(`Memproses halaman ${i + 1}/${blobs.length}...`);
-          // Yield 1 frame agar animasi UI tetap lancar di HP Android saat batch beberapa halaman
-          await new Promise<void>((r) => requestAnimationFrame(() => r()));
-          const { blob, width, height, detection } = await ingestAndDetectImageBlob(blobs[i], 3200, 0.94);
+          const item = blobs[i];
+          if (isPdfFile(item)) {
+            const pdfLabel = blobs.length > 1 ? `PDF ${i + 1}/${blobs.length}` : 'PDF';
+            setBusyOverlayLabel(`Membuka ${pdfLabel}...`);
+            const { pages: pdfPages, truncated } = await rasterizePdfToPageBlobs(item, {
+              maxLongSide: 2100,
+              jpegQuality: 0.94,
+              maxPages: 60,
+              onProgress: (cur, tot) => {
+                setBusyOverlayLabel(`Membaca ${pdfLabel} (hal ${cur}/${tot})...`);
+              },
+            });
+            if (truncated) pdfTruncated = true;
+            totalPdfPages += pdfPages.length;
 
-          builtPages.push({
-            id: generateScannerId('pg'),
-            originalBlobId: generateScannerId('blob'),
-            originalBlob: blob,
-            originalWidth: width,
-            originalHeight: height,
-            corners: detection.corners,
-            autoDetectedCorners: detection.detected ? detection.corners : DEFAULT_INSET_CORNERS,
-            autoDetected: detection.detected,
-            autoDetectedConfidence: detection.confidence,
-            rotation: 0,
-            filter: 'magic',
-            brightness: 0,
-            contrast: 0,
-            shadowRemoval: true,
-            overlays: [],
-            processedBlob: null,
-            processedWidth: 0,
-            processedHeight: 0,
-            thumbBlob: null,
-            isProcessing: false,
-            createdAt: new Date().toISOString(),
-          });
+            for (const p of pdfPages) {
+              const fullCorners: QuadCorners = [
+                { ...FULL_PAGE_CORNERS[0] },
+                { ...FULL_PAGE_CORNERS[1] },
+                { ...FULL_PAGE_CORNERS[2] },
+                { ...FULL_PAGE_CORNERS[3] },
+              ];
+              builtPages.push({
+                id: generateScannerId('pg'),
+                originalBlobId: generateScannerId('blob'),
+                originalBlob: p.blob,
+                originalWidth: p.width,
+                originalHeight: p.height,
+                corners: fullCorners,
+                autoDetectedCorners: fullCorners,
+                autoDetected: true,
+                autoDetectedConfidence: 1,
+                rotation: 0,
+                filter: 'original',
+                brightness: 0,
+                contrast: 0,
+                shadowRemoval: false,
+                overlays: [],
+                processedBlob: null,
+                processedWidth: p.width,
+                processedHeight: p.height,
+                thumbBlob: null,
+                isProcessing: false,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          } else {
+            setBusyOverlayLabel(`Memproses halaman ${i + 1}/${blobs.length}...`);
+            // Yield 1 frame agar animasi UI tetap lancar di HP Android saat batch beberapa halaman
+            await new Promise<void>((r) => requestAnimationFrame(() => r()));
+            const { blob, width, height, detection } = await ingestAndDetectImageBlob(item, 3200, 0.94);
+
+            if (firstPhotoBuiltIdx === -1) firstPhotoBuiltIdx = builtPages.length;
+            builtPages.push({
+              id: generateScannerId('pg'),
+              originalBlobId: generateScannerId('blob'),
+              originalBlob: blob,
+              originalWidth: width,
+              originalHeight: height,
+              corners: detection.corners,
+              autoDetectedCorners: detection.detected ? detection.corners : DEFAULT_INSET_CORNERS,
+              autoDetected: detection.detected,
+              autoDetectedConfidence: detection.confidence,
+              rotation: 0,
+              filter: 'magic',
+              brightness: 0,
+              contrast: 0,
+              shadowRemoval: true,
+              overlays: [],
+              processedBlob: null,
+              processedWidth: 0,
+              processedHeight: 0,
+              thumbBlob: null,
+              isProcessing: false,
+              createdAt: new Date().toISOString(),
+            });
+          }
         }
+
+        if (builtPages.length === 0) return;
 
         if (appendToCurrent) {
           setWorkingPages((prev) => [...prev, ...builtPages]);
@@ -266,17 +328,54 @@ export default function DocumentScannerModule({
           setWorkingPages(builtPages);
         }
 
-        setActivePageIndex(startIndex);
-        setCropTargetIndex(startIndex);
-        setStage('crop');
+        // Jika semua input berupa PDF (sudah rapi persegi penuh), langsung masuk Studio Edit/Review!
+        if (firstPhotoBuiltIdx === -1) {
+          setActivePageIndex(startIndex);
+          setStage('review');
+          if (pdfTruncated) {
+            showToast('ok', `Dimuat 60 halaman pertama PDF — siap diedit, TTD, atau kompres.`);
+          } else if (appendToCurrent) {
+            showToast('ok', `Berhasil menggabungkan ${totalPdfPages} halaman PDF.`);
+          } else {
+            showToast('ok', `PDF dimuat (${totalPdfPages} hal) — siap diedit, TTD, gabung, atau kompres.`);
+          }
+        } else {
+          const targetIdx = startIndex + firstPhotoBuiltIdx;
+          setActivePageIndex(targetIdx);
+          setCropTargetIndex(targetIdx);
+          setStage('crop');
+        }
       } catch (err: any) {
-        showToast('err', err?.message || 'Gagal membaca gambar.');
+        showToast('err', err?.message || 'Gagal membaca file gambar atau PDF.');
       } finally {
         setBusyOverlayLabel(null);
       }
     },
     [showToast]
   );
+
+  const handleConvertPdfToWord = async (file: File) => {
+    if (!isPdfFile(file)) {
+      showToast('err', 'Pilih file berformat PDF (.pdf) untuk diubah ke Word.');
+      return;
+    }
+    setBusyOverlayLabel('Menyiapkan konversi PDF ke Word...');
+    try {
+      const res = await convertPdfToEditableDocx(file, file.name, (pct, label) => {
+        setBusyOverlayLabel(`${label} (${pct}%)`);
+      });
+      downloadBlobFile(res.blob, res.fileName);
+      if (res.mode === 'editable-text') {
+        showToast('ok', `Word (.docx) siap diedit: ${res.fileName} (${res.pageCount} hal)`);
+      } else {
+        showToast('ok', `PDF hasil scan diubah ke Word: ${res.fileName} (${res.pageCount} hal)`);
+      }
+    } catch (err: any) {
+      showToast('err', err?.message || 'Gagal mengonversi PDF ke Word.');
+    } finally {
+      setBusyOverlayLabel(null);
+    }
+  };
 
   // Setelah selesai atur sudut, langsung pindah ke FilterReviewStage (canvas preview otomatis render instan!)
   const handleFinishCropStage = useCallback(() => {
@@ -773,7 +872,7 @@ export default function DocumentScannerModule({
         if (stage !== 'archive') return;
         e.preventDefault();
         setIsDraggingArchiveDrop(false);
-        const files = Array.from<File>(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/'));
+        const files = Array.from<File>(e.dataTransfer.files || []).filter((f) => isSupportedScannerInputFile(f));
         if (files.length > 0) handleIngestNewBlobs(files, false);
       }}
     >
@@ -785,6 +884,17 @@ export default function DocumentScannerModule({
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) handleRestoreZipFile(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={pdfToWordInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleConvertPdfToWord(f);
           e.target.value = '';
         }}
       />
@@ -852,7 +962,10 @@ export default function DocumentScannerModule({
             setStage('crop');
           }}
           onAddMorePages={() => {
-            setCaptureInitialMode('camera');
+            const isPdfSession =
+              workingPages.length > 0 &&
+              workingPages.every((p) => p.filter === 'original' && !p.shadowRemoval);
+            setCaptureInitialMode(isPdfSession ? 'import' : 'camera');
             setCaptureReturnStage('review');
             setStage('capture');
           }}
@@ -910,7 +1023,7 @@ export default function DocumentScannerModule({
                     setCaptureReturnStage('archive');
                     setStage('capture');
                   }}
-                  className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl shadow-xs cursor-pointer active:scale-95"
+                  className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl shadow-xs cursor-pointer active:scale-95"
                 >
                   <Camera className="h-4 w-4" />
                   <span>Scan Baru</span>
@@ -925,7 +1038,16 @@ export default function DocumentScannerModule({
                   className="flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold px-3.5 py-2.5 rounded-xl border border-slate-300 cursor-pointer active:scale-95"
                 >
                   <ImagePlus className="h-4 w-4 text-emerald-600" />
-                  <span>Pilih Foto</span>
+                  <span>Foto / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => pdfToWordInputRef.current?.click()}
+                  className="flex items-center justify-center gap-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-extrabold px-3.5 py-2.5 rounded-xl border border-sky-200 cursor-pointer active:scale-95"
+                  title="Ubah file PDF menjadi dokumen Word (.docx)"
+                >
+                  <FileText className="h-4 w-4 text-sky-600" />
+                  <span>PDF → Word</span>
                 </button>
                 <button
                   type="button"
@@ -1043,22 +1165,36 @@ export default function DocumentScannerModule({
               <Camera className="h-8 w-8 text-emerald-600" />
               <p className="text-xs font-bold text-slate-600">
                 {documents.length === 0
-                  ? 'Belum ada dokumen tersimpan. Tekan Scan Baru atau tarik foto ke sini.'
+                  ? 'Belum ada dokumen tersimpan. Tekan Scan Baru, pilih Foto / PDF, atau tarik file ke sini.'
                   : 'Dokumen tidak ditemukan.'}
               </p>
               {documents.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCaptureInitialMode('camera');
-                    setCaptureReturnStage('archive');
-                    setStage('capture');
-                  }}
-                  className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl cursor-pointer active:scale-95"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Scan Baru</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCaptureInitialMode('camera');
+                      setCaptureReturnStage('archive');
+                      setStage('capture');
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl cursor-pointer active:scale-95"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Scan Baru</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCaptureInitialMode('import');
+                      setCaptureReturnStage('archive');
+                      setStage('capture');
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-extrabold px-4 py-2 rounded-xl cursor-pointer active:scale-95"
+                  >
+                    <FileText className="h-4 w-4 text-emerald-600" />
+                    <span>Upload Foto / PDF</span>
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"

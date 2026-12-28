@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Camera,
   ChevronRight,
+  FileText,
   Flashlight,
   FlashlightOff,
   ImagePlus,
@@ -18,12 +19,15 @@ import {
   X,
 } from 'lucide-react';
 import { detectCornersFromVideoElement } from '../../lib/scanner/cvClient';
+import { isPdfFile, isSupportedScannerInputFile } from '../../lib/scanner/pdfTools';
 import type { QuadCorners } from '../../types/scanner';
 
 interface CapturedRawItem {
   id: string;
   blob: Blob;
   previewUrl: string;
+  isPdf: boolean;
+  fileName?: string;
 }
 
 interface CaptureSheetProps {
@@ -336,33 +340,33 @@ export default function CaptureSheet({
 
   useEffect(() => {
     return () => {
-      capturedRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+      capturedRef.current.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
     };
   }, []);
 
   const enqueueFiles = useCallback(
     (files: File[] | Blob[], autoFinishIfImport = false) => {
-      const imageBlobs = Array.from(files).filter((f) => {
-        if (!f) return false;
-        if (f.type && f.type.startsWith('image/')) return true;
-        if ('name' in f && typeof f.name === 'string') {
-          return /\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(f.name);
-        }
-        return false;
-      });
-      if (imageBlobs.length === 0) return;
+      const validBlobs = Array.from(files).filter((f) => isSupportedScannerInputFile(f));
+      if (validBlobs.length === 0) return;
 
       if (autoFinishIfImport && capturedRef.current.length === 0) {
         stopCamera();
-        onFinishFiles(imageBlobs);
+        onFinishFiles(validBlobs);
         return;
       }
 
-      const added: CapturedRawItem[] = imageBlobs.map((blob, i) => ({
-        id: `cap_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-        blob,
-        previewUrl: URL.createObjectURL(blob),
-      }));
+      const added: CapturedRawItem[] = validBlobs.map((blob, i) => {
+        const pdf = isPdfFile(blob);
+        return {
+          id: `cap_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          blob,
+          previewUrl: pdf ? '' : URL.createObjectURL(blob),
+          isPdf: pdf,
+          fileName: 'name' in blob && typeof blob.name === 'string' ? blob.name : undefined,
+        };
+      });
       setCapturedItems((prev) => [...prev, ...added]);
     },
     [onFinishFiles, stopCamera]
@@ -503,7 +507,7 @@ export default function CaptureSheet({
   const handleRemoveCaptured = (id: string) => {
     setCapturedItems((prev) => {
       const target = prev.find((p) => p.id === id);
-      if (target) URL.revokeObjectURL(target.previewUrl);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
       return prev.filter((p) => p.id !== id);
     });
   };
@@ -525,7 +529,7 @@ export default function CaptureSheet({
       <input
         ref={galleryInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,application/pdf,.pdf"
         multiple
         className="hidden"
         onChange={(e) => {
@@ -728,7 +732,14 @@ export default function CaptureSheet({
                 key={item.id}
                 className="relative shrink-0 w-12 h-16 rounded-lg overflow-hidden border border-white/30 bg-slate-900"
               >
-                <img src={item.previewUrl} alt={`Hal ${idx + 1}`} className="w-full h-full object-cover" />
+                {item.isPdf ? (
+                  <div className="w-full h-full bg-rose-950/90 flex flex-col items-center justify-center p-1 text-center">
+                    <FileText className="h-5 w-5 text-rose-400" />
+                    <span className="text-[8px] font-black text-rose-200 mt-0.5 truncate w-full">PDF</span>
+                  </div>
+                ) : (
+                  <img src={item.previewUrl} alt={`Hal ${idx + 1}`} className="w-full h-full object-cover" />
+                )}
                 <span className="absolute bottom-0.5 left-0.5 bg-black/75 text-white text-[9px] font-bold px-1 rounded">
                   {idx + 1}
                 </span>
@@ -753,7 +764,7 @@ export default function CaptureSheet({
               className="flex flex-col items-center justify-center gap-1 text-[11px] font-bold text-white/80 hover:text-white w-16 py-1.5 rounded-xl active:scale-95 cursor-pointer"
             >
               <ImagePlus className="h-6 w-6" />
-              <span>Galeri</span>
+              <span>File / PDF</span>
             </button>
 
             <button
@@ -801,7 +812,7 @@ export default function CaptureSheet({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white cursor-pointer"
             >
               <ImagePlus className="h-3.5 w-3.5" />
-              <span>Pilih Foto</span>
+              <span>Foto / PDF</span>
             </button>
             <button
               type="button"
@@ -849,9 +860,11 @@ export default function CaptureSheet({
 
             <div className="space-y-1">
               <h4 className="text-sm sm:text-base font-extrabold text-slate-800">
-                Drop Foto, Pilih Galeri, atau Paste (Ctrl+V)
+                Drop Foto atau PDF, Pilih File, atau Paste (Ctrl+V)
               </h4>
-              <p className="text-xs text-slate-500">Pilih banyak halaman sekaligus untuk langsung diproses.</p>
+              <p className="text-xs text-slate-500">
+                Bisa pilih banyak foto sekaligus atau upload PDF untuk diedit, ditandatangani, digabung, &amp; dikompres.
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1 w-full">
@@ -861,7 +874,7 @@ export default function CaptureSheet({
                 className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-5 py-3 rounded-xl shadow-xs cursor-pointer active:scale-95"
               >
                 <ImagePlus className="h-4 w-4" />
-                <span>Pilih dari Galeri / File</span>
+                <span>Pilih Foto / PDF</span>
               </button>
               <button
                 type="button"

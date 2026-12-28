@@ -14,9 +14,14 @@
 
 import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
-import { saveAs } from 'file-saver';
 import { Schedule, Manpower } from '../types';
 import { toWibDate } from './dateUtils';
+import {
+  saveBlobToPreferredTarget,
+  type FsDirectoryHandle,
+  type FsFileHandle,
+  type SaveBlobOutcome,
+} from './localSaveDir';
 
 // ── BAGIAN 1: OFFICIAL PERSONNEL DATABASE ─────────────────────────────────────
 
@@ -558,6 +563,15 @@ export function saveStoredNomorUrut(scheduleId: string, nomorUrut: number, sched
 
 // ── BAGIAN 2: AUTO-PATCH XML TEMPLATE WORD ───────────────────────────────────
 
+export interface SignatureImageOption {
+  /** Data URL PNG/JPEG hasil gambar pad tanda tangan atau upload foto/stempel */
+  dataUrl: string;
+  /** Rasio lebar/tinggi gambar agar proporsi tidak pernah gepeng */
+  aspectRatio?: number;
+  /** Tinggi target dalam milimeter (default 21mm, aman tidak menggeser halaman 1 ke halaman 2) */
+  heightMm?: number;
+}
+
 export interface GenerateDocOptions {
   nomorUrut?: number;
   customNomorSurat?: string;
@@ -568,6 +582,114 @@ export interface GenerateDocOptions {
   clientAddress?: string;
   kotaTujuan?: string;
   includeSppd?: boolean;
+  /** Opsional: sisipkan tanda tangan digital / stempel / gambar tepat di blok TTD Direktur */
+  signatureImage?: SignatureImageOption | null;
+  /** Opsional: tulis file langsung ke folder lokal pilihan pengguna (File System Access API) */
+  targetDirectoryHandle?: FsDirectoryHandle | null;
+  /** Opsional: tulis file langsung ke file handle hasil Save As dialog */
+  targetFileHandle?: FsFileHandle | null;
+}
+
+/**
+ * Mengubah dataUrl PNG/JPEG menjadi Uint8Array + ekstensi file untuk disematkan ke word/media/ di dalam .docx.
+ */
+function decodeImageDataUrl(dataUrl: string): { bytes: Uint8Array; ext: 'png' | 'jpeg'; mime: string } | null {
+  const match = /^data:(image\/(?:png|jpeg|jpg));base64,(.+)$/i.exec((dataUrl || '').trim());
+  if (!match) return null;
+  const rawMime = match[1].toLowerCase();
+  const ext: 'png' | 'jpeg' = rawMime === 'image/png' ? 'png' : 'jpeg';
+  const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
+  const binStr = atob(match[2]);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes.length > 32 ? { bytes, ext, mime } : null;
+}
+
+/**
+ * Menyematkan gambar tanda tangan / stempel tepat di baris sel TTD (antara PT AKSARA RIKSA PERDANA
+ * dan HABSI GUFIRA PRADANA / DIRECTOR) pada Halaman 1 (Surat Tugas) dan Halaman 2 (SPPD bila aktif).
+ * Menggunakan DrawingML inline resmi ECMA-376 sehingga tampil 1:1 di Microsoft Word & PDF Gotenberg!
+ */
+function injectSignatureImageIntoDocx(zip: PizZip, sig: SignatureImageOption): void {
+  const decoded = decodeImageDataUrl(sig.dataUrl);
+  if (!decoded) return;
+
+  const docFile = zip.file('word/document.xml');
+  const relsFile = zip.file('word/_rels/document.xml.rels');
+  const ctFile = zip.file('[Content_Types].xml');
+  if (!docFile || !relsFile || !ctFile) return;
+
+  const mediaFileName = `surat_tugas_ttd.${decoded.ext}`;
+  const relId = 'rIdSuratTugasSig1';
+
+  // 1. Simpan binary gambar ke word/media/
+  zip.file(`word/media/${mediaFileName}`, decoded.bytes, { binary: true });
+
+  // 2. Pastikan Content_Types mendukung ekstensi png/jpeg
+  let ctXml = ctFile.asText();
+  const extRe = new RegExp(`Extension="${decoded.ext}"`, 'i');
+  if (!extRe.test(ctXml)) {
+    ctXml = ctXml.replace(
+      '</Types>',
+      `<Default ContentType="${decoded.mime}" Extension="${decoded.ext}"/></Types>`
+    );
+    zip.file('[Content_Types].xml', ctXml);
+  }
+
+  // 3. Daftarkan relasi gambar di word/_rels/document.xml.rels
+  let relsXml = relsFile.asText();
+  if (!relsXml.includes(`Id="${relId}"`)) {
+    relsXml = relsXml.replace(
+      '</Relationships>',
+      `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${mediaFileName}"/></Relationships>`
+    );
+    zip.file('word/_rels/document.xml.rels', relsXml);
+  }
+
+  // 4. Hitung dimensi EMU (1 mm = 36000 EMU) agar pas di lebar kolom TTD (54mm) & tidak mendorong halaman 1!
+  const targetH = Math.max(12, Math.min(34, sig.heightMm ?? 21));
+  const ar = Math.max(0.25, Math.min(6, sig.aspectRatio || 2.1));
+  let hMm = targetH;
+  let wMm = hMm * ar;
+  const maxWMm = 54;
+  if (wMm > maxWMm) {
+    wMm = maxWMm;
+    hMm = wMm / ar;
+  }
+  const cx = Math.round(wMm * 36000);
+  const cy = Math.round(hMm * 36000);
+
+  const buildInlineDrawingRun = (docPrId: number) =>
+    `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${docPrId}" name="TandaTangan_${docPrId}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="${mediaFileName}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+
+  let xml = docFile.asText();
+
+  // Helper: ganti sel TTD kosong berdasarkan paraId (Page 1 = "00000034", Page 2 = "0000005B")
+  const patchSigCellByParaId = (paraId: string, docPrId: number): boolean => {
+    const marker = `w14:paraId="${paraId}"`;
+    const pMarkerIdx = xml.indexOf(marker);
+    if (pMarkerIdx === -1) return false;
+    const tcStart = xml.lastIndexOf('<w:tc>', pMarkerIdx);
+    const tcEnd = xml.indexOf('</w:tc>', pMarkerIdx);
+    if (tcStart === -1 || tcEnd === -1) return false;
+
+    const newCell =
+      `<w:tc><w:tcPr>` +
+      `<w:tcBorders><w:top w:color="000000" w:space="0" w:sz="0" w:val="nil"/><w:left w:color="000000" w:space="0" w:sz="0" w:val="nil"/><w:bottom w:color="000000" w:space="0" w:sz="0" w:val="nil"/><w:right w:color="000000" w:space="0" w:sz="0" w:val="nil"/></w:tcBorders>` +
+      `<w:tcMar><w:top w:w="40" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tcMar>` +
+      `<w:vAlign w:val="center"/></w:tcPr>` +
+      `<w:p w14:paraId="${paraId}"><w:pPr><w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>` +
+      `${buildInlineDrawingRun(docPrId)}</w:p></w:tc>`;
+
+    xml = xml.slice(0, tcStart) + newCell + xml.slice(tcEnd + 7);
+    return true;
+  };
+
+  patchSigCellByParaId('00000034', 901);
+  patchSigCellByParaId('0000005B', 902);
+  zip.file('word/document.xml', xml);
 }
 
 /**
@@ -832,7 +954,7 @@ function buildPayload(
       NAMA_PERSONEL_3: personnelsList[2]?.NAMA || '-',
     },
     nomorUrut,
-    includeSppd: options.includeSppd !== false,
+    includeSppd: options.includeSppd === true,
     isSingleDay
   };
 }
@@ -875,6 +997,11 @@ export async function renderSuratTugasDocxBlob(
 
   // Auto-patch XML (termasuk patch satu tanggal jika agenda 1 hari)
   patchTemplateXml(zip, { includeSppd, isSingleDay });
+
+  // Sisipkan gambar tanda tangan digital / stempel bila dipilih pengguna
+  if (options.signatureImage?.dataUrl) {
+    injectSignatureImageIntoDocx(zip, options.signatureImage);
+  }
 
   const doc = new Docxtemplater(zip, {
     paragraphLoop: true,
@@ -921,10 +1048,13 @@ export async function generateSuratTugasDocx(
   schedule: Schedule,
   manpowerList: Manpower[] = [],
   options: GenerateDocOptions = {}
-): Promise<void> {
+): Promise<SaveBlobOutcome> {
   const { blob, nomorUrut, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
   saveStoredNomorUrut(schedule.id, nomorUrut, schedule.start_date);
-  saveAs(blob, `${fileNameBase}.docx`);
+  return await saveBlobToPreferredTarget(blob, `${fileNameBase}.docx`, {
+    directoryHandle: options.targetDirectoryHandle,
+    fileHandle: options.targetFileHandle,
+  });
 }
 
 // ── BAGIAN 3: GENERATE PDF VIA SERVER-SIDE WORD CONVERSION API ────────────────
@@ -1130,7 +1260,7 @@ export async function generateSuratTugasPdf(
   schedule: Schedule,
   manpowerList: Manpower[] = [],
   options: GenerateDocOptions = {}
-): Promise<void> {
+): Promise<SaveBlobOutcome> {
   // 1. Render .docx di memory terlebih dahulu
   const { blob: docxBlob, nomorUrut, fileNameBase } = await renderSuratTugasDocxBlob(schedule, manpowerList, options);
   const customApiUrl = (import.meta.env.VITE_DOCX_TO_PDF_API_URL as string | undefined)?.trim();
@@ -1191,5 +1321,8 @@ export async function generateSuratTugasPdf(
 
   // Simpan nomor urut hanya setelah PDF benar-benar berhasil dihasilkan
   saveStoredNomorUrut(schedule.id, nomorUrut, schedule.start_date);
-  saveAs(pdfBlob, `${fileNameBase}.pdf`);
+  return await saveBlobToPreferredTarget(pdfBlob, `${fileNameBase}.pdf`, {
+    directoryHandle: options.targetDirectoryHandle,
+    fileHandle: options.targetFileHandle,
+  });
 }

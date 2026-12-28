@@ -26,6 +26,7 @@
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "onnxruntime-web": "^1.31.1",
+    "pdfjs-dist": "^4.10.38",
     "pizzip": "^3.3.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
