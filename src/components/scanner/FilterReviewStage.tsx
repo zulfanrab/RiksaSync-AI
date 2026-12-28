@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -14,13 +14,12 @@ import {
   Plus,
   RotateCw,
   Save,
+  Send,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   Trash2,
   ZoomIn,
   ZoomOut,
-  Send,
 } from 'lucide-react';
 import {
   SCAN_FILTER_PRESETS,
@@ -28,7 +27,7 @@ import {
   type ScanFilterPreset,
   type WorkingScanPage,
 } from '../../types/scanner';
-import { formatBytesCompact } from '../../lib/scanner/scannerDb';
+import { imageDataToThumbBlob, renderFastPreviewImageData } from '../../lib/scanner/cvClient';
 
 interface FilterReviewStageProps {
   pages: WorkingScanPage[];
@@ -40,6 +39,7 @@ interface FilterReviewStageProps {
     pageId: string,
     patch: Partial<Pick<WorkingScanPage, 'filter' | 'rotation' | 'brightness' | 'contrast' | 'shadowRemoval'>>
   ) => void;
+  onUpdatePageThumb: (pageId: string, thumbBlob: Blob, width: number, height: number) => void;
   onApplyToAllPages: (sourcePage: WorkingScanPage) => void;
   onOpenCropForPage: (index: number) => void;
   onAddMorePages: () => void;
@@ -64,8 +64,8 @@ function PageThumb({ blob, pageNum }: { blob: Blob | null; pageNum: number }) {
   return url ? (
     <img src={url} alt={`Hal ${pageNum}`} className="w-full h-full object-cover" />
   ) : (
-    <div className="w-full h-full flex items-center justify-center bg-slate-100 text-slate-400">
-      <Loader2 className="h-4 w-4 animate-spin" />
+    <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" />
     </div>
   );
 }
@@ -77,6 +77,7 @@ export default function FilterReviewStage({
   existingTitle,
   onSelectIndex,
   onUpdatePageStyle,
+  onUpdatePageThumb,
   onApplyToAllPages,
   onOpenCropForPage,
   onAddMorePages,
@@ -86,26 +87,78 @@ export default function FilterReviewStage({
   onBackToArchive,
 }: FilterReviewStageProps) {
   const activePage = pages[activeIndex] || pages[0];
-  const [previewUrl, setPreviewUrl] = useState<string>('');
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const renderSeqRef = useRef(0);
+
+  const [isRenderingPreview, setIsRenderingPreview] = useState(false);
   const [showAdjustments, setShowAdjustments] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [appliedAllFeedback, setAppliedAllFeedback] = useState(false);
   const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
 
+  const cornersKey = activePage
+    ? activePage.corners.map((p) => `${p.x.toFixed(4)},${p.y.toFixed(4)}`).join(';')
+    : '';
+
   useEffect(() => {
-    const blob = activePage?.processedBlob || activePage?.originalBlob || null;
-    if (!blob) {
-      setPreviewUrl('');
-      return;
-    }
-    const u = URL.createObjectURL(blob);
-    setPreviewUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [activePage?.processedBlob, activePage?.originalBlob]);
+    if (!activePage) return;
+    const seq = ++renderSeqRef.current;
+    let cancelled = false;
+
+    const delay = activePage.brightness !== 0 || activePage.contrast !== 0 ? 45 : 0;
+    const timer = setTimeout(async () => {
+      if (cancelled) return;
+      setIsRenderingPreview(true);
+      try {
+        const res = await renderFastPreviewImageData(activePage.id, activePage.originalBlob, {
+          corners: activePage.corners,
+          rotation: activePage.rotation,
+          filter: activePage.filter,
+          brightness: activePage.brightness,
+          contrast: activePage.contrast,
+          shadowRemoval: activePage.shadowRemoval,
+          maxDimension: 1080,
+        });
+
+        if (cancelled || seq !== renderSeqRef.current) return;
+
+        const canvas = previewCanvasRef.current;
+        if (canvas) {
+          canvas.width = res.width;
+          canvas.height = res.height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) ctx.putImageData(res.imageData, 0, 0);
+        }
+
+        setIsRenderingPreview(false);
+
+        const thumb = await imageDataToThumbBlob(res.imageData, 280).catch(() => null);
+        if (!cancelled && seq === renderSeqRef.current && thumb) {
+          onUpdatePageThumb(activePage.id, thumb, res.width, res.height);
+        }
+      } catch {
+        if (!cancelled && seq === renderSeqRef.current) {
+          setIsRenderingPreview(false);
+        }
+      }
+    }, delay);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    activePage?.id,
+    activePage?.originalBlob,
+    cornersKey,
+    activePage?.rotation,
+    activePage?.filter,
+    activePage?.brightness,
+    activePage?.contrast,
+    activePage?.shadowRemoval,
+  ]);
 
   if (!activePage) return null;
-
-  const isAnyProcessing = pages.some((p) => p.isProcessing);
 
   const handleSelectPreset = (preset: ScanFilterPreset) => {
     const meta = SCAN_FILTER_PRESETS.find((f) => f.id === preset);
@@ -123,182 +176,106 @@ export default function FilterReviewStage({
   const handleApplyAll = () => {
     onApplyToAllPages(activePage);
     setAppliedAllFeedback(true);
-    setTimeout(() => setAppliedAllFeedback(false), 1800);
+    setTimeout(() => setAppliedAllFeedback(false), 1600);
+  };
+
+  const handleConfirmDelete = () => {
+    if (pages.length <= 1) return;
+    if (window.confirm(`Hapus halaman #${activeIndex + 1}?`)) {
+      onDeletePage(activeIndex);
+    }
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col">
+    <div className="fixed inset-0 z-50 bg-slate-950 flex flex-col">
       {/* Top Studio Header */}
-      <div className="px-4 py-3 sm:px-5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="px-3 sm:px-5 pt-[calc(0.6rem+env(safe-area-inset-top))] pb-2.5 bg-slate-900 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 text-white">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onBackToArchive}
-            className="p-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 cursor-pointer shrink-0"
-            title="Kembali ke daftar arsip"
+            className="h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0 active:scale-95"
+            title="Kembali"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
           <div className="min-w-0">
-            <h3 className="text-sm sm:text-base font-extrabold text-slate-800 tracking-tight truncate">
-              {isEditingExisting && existingTitle ? `Edit Arsip: ${existingTitle}` : 'Review & Filter Dokumen'}
+            <h3 className="text-xs sm:text-sm font-extrabold text-white truncate">
+              {isEditingExisting && existingTitle ? existingTitle : `Halaman ${activeIndex + 1} / ${pages.length}`}
             </h3>
-            <p className="text-[11px] text-slate-500 font-medium truncate">
-              Halaman {activeIndex + 1} dari {pages.length} ·{' '}
-              {activePage.processedWidth > 0
-                ? `${activePage.processedWidth}×${activePage.processedHeight}px`
-                : 'Memproses...'}
-              {activePage.processedBlob ? ` · ${formatBytesCompact(activePage.processedBlob.size)}` : ''}
-            </p>
+            {isEditingExisting && pages.length > 1 && (
+              <p className="text-[10px] text-slate-400 font-semibold">
+                Hal {activeIndex + 1} dari {pages.length}
+              </p>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            disabled={isAnyProcessing}
             onClick={() => onOpenSaveExport('save')}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-extrabold px-3.5 py-2 rounded-xl cursor-pointer active:scale-95"
+            className="flex items-center gap-1.5 bg-white/12 hover:bg-white/20 text-white text-xs font-extrabold px-3 py-2 rounded-full cursor-pointer active:scale-95"
           >
             <Save className="h-3.5 w-3.5" />
-            <span>Simpan Arsip</span>
+            <span>Simpan</span>
           </button>
           <button
             type="button"
-            disabled={isAnyProcessing}
             onClick={() => onOpenSaveExport('whatsapp')}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-sm cursor-pointer active:scale-95"
+            className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold px-3.5 py-2 rounded-full shadow-sm cursor-pointer active:scale-95"
           >
             <Send className="h-3.5 w-3.5" />
-            <span>Simpan &amp; Kirim WA</span>
+            <span>Kirim WA</span>
           </button>
         </div>
       </div>
 
-      {/* Main Split Workspace (Mobile Stacked / Desktop 2-Column) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12">
-        {/* Left: Preview Canvas + Page Filmstrip */}
-        <div className="lg:col-span-8 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-200">
-          {/* Document Preview Stage */}
+      {/* Main Content Area (Mobile: Full preview + Bottom Dock | Desktop: Split Preview + Right Sidebar) */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {/* Document Preview Stage + Filmstrip */}
+        <div className="flex-1 min-h-0 flex flex-col bg-slate-950">
           <div
-            className={`relative bg-slate-900/95 flex items-center justify-center p-3 sm:p-6 min-h-[340px] h-[48vh] sm:h-[58vh] ${
+            className={`relative flex-1 min-h-0 flex items-center justify-center p-3 sm:p-6 ${
               zoomed ? 'overflow-auto' : 'overflow-hidden'
             }`}
           >
-            {previewUrl ? (
-              <img
-                src={previewUrl}
-                alt={`Pratinjau halaman ${activeIndex + 1}`}
-                onClick={() => setZoomed((z) => !z)}
-                className={`rounded shadow-2xl bg-white transition-all cursor-zoom-in ${
-                  zoomed
-                    ? 'max-w-none w-[160%] sm:w-[130%] cursor-zoom-out'
-                    : 'max-w-full max-h-full object-contain'
-                }`}
-              />
-            ) : (
-              <div className="text-slate-400 flex flex-col items-center gap-2">
-                <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
-                <span className="text-xs font-bold">Merapikan halaman...</span>
+            <canvas
+              ref={previewCanvasRef}
+              onClick={() => setZoomed((z) => !z)}
+              className={`rounded-xs shadow-2xl bg-white ${
+                zoomed
+                  ? 'max-w-none w-[155%] sm:w-[125%] cursor-zoom-out'
+                  : 'max-w-full max-h-full object-contain cursor-zoom-in'
+              }`}
+              style={!zoomed ? { width: 'auto', height: 'auto' } : undefined}
+            />
+
+            {isRenderingPreview && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-black/80 text-white text-[11px] font-bold px-3 py-1 rounded-full flex items-center gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+                <span>Memproses</span>
               </div>
             )}
 
-            {/* Processing Overlay Pill */}
-            {activePage.isProcessing && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-slate-950/85 text-emerald-300 text-xs font-bold px-3.5 py-1.5 rounded-full border border-emerald-500/40 flex items-center gap-2 shadow-lg backdrop-blur-xs">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Menerapkan filter...</span>
-              </div>
-            )}
-
-            {/* Quick Floating Preview Actions */}
-            <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setZoomed((z) => !z)}
-                className="p-2 rounded-xl bg-slate-950/75 hover:bg-slate-800 text-white border border-white/15 backdrop-blur-xs cursor-pointer"
-                title={zoomed ? 'Perkecil tampilan' : 'Perbesar pratinjau'}
-              >
-                {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenCropForPage(activeIndex)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950/75 hover:bg-slate-800 text-white text-xs font-bold border border-white/15 backdrop-blur-xs cursor-pointer"
-                title="Atur ulang 4 sudut potong halaman ini"
-              >
-                <Crop className="h-3.5 w-3.5 text-emerald-300" />
-                <span>Atur Sudut</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleRotate}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950/75 hover:bg-slate-800 text-white text-xs font-bold border border-white/15 backdrop-blur-xs cursor-pointer"
-                title="Putar 90°"
-              >
-                <RotateCw className="h-3.5 w-3.5 text-emerald-300" />
-                <span className="hidden xs:inline">Putar 90°</span>
-              </button>
-            </div>
+            {/* Zoom Toggle Floating Pill */}
+            <button
+              type="button"
+              onClick={() => setZoomed((z) => !z)}
+              className="absolute bottom-3 right-3 h-9 w-9 rounded-full bg-black/65 hover:bg-black/85 text-white border border-white/15 flex items-center justify-center cursor-pointer"
+              title={zoomed ? 'Perkecil' : 'Perbesar'}
+            >
+              {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+            </button>
           </div>
 
-          {/* Multi-Page Filmstrip Bar (Tambah, Urutkan, Hapus Halaman) */}
-          <div className="px-3.5 py-3 bg-slate-50 border-t border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                <Layers className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Daftar Halaman ({pages.length})</span>
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                {pages.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={activeIndex === 0}
-                      onClick={() => onReorderPage(activeIndex, activeIndex - 1)}
-                      className="p-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-35 border border-slate-200 text-slate-600 cursor-pointer"
-                      title="Geser halaman ini ke kiri"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={activeIndex >= pages.length - 1}
-                      onClick={() => onReorderPage(activeIndex, activeIndex + 1)}
-                      className="p-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-35 border border-slate-200 text-slate-600 cursor-pointer"
-                      title="Geser halaman ini ke kanan"
-                    >
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
-                {pages.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm(`Hapus halaman #${activeIndex + 1} dari dokumen ini?`)) {
-                        onDeletePage(activeIndex);
-                      }
-                    }}
-                    className="p-1.5 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-slate-500 hover:text-rose-600 cursor-pointer"
-                    title="Hapus halaman aktif"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onAddMorePages}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold cursor-pointer active:scale-95"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Tambah Hal</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {/* Multi-Page Filmstrip (muncul rapi di bawah preview saat >1 hal atau di Desktop) */}
+          <div
+            className={`${
+              pages.length > 1 ? 'flex' : 'hidden lg:flex'
+            } items-center justify-between gap-2 px-3 py-2 bg-slate-900/80 border-t border-white/10 shrink-0`}
+          >
+            <div className="flex items-center gap-2 overflow-x-auto scrollbar-none flex-1 py-0.5">
               {pages.map((p, idx) => {
                 const isSelected = idx === activeIndex;
                 return (
@@ -315,212 +292,339 @@ export default function FilterReviewStage({
                       setDragFromIdx(null);
                     }}
                     onClick={() => onSelectIndex(idx)}
-                    className={`relative shrink-0 w-16 h-22 rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${
+                    className={`relative shrink-0 w-11 h-14 sm:w-12 sm:h-16 rounded-lg overflow-hidden border-2 cursor-pointer ${
                       isSelected
-                        ? 'border-emerald-600 ring-2 ring-emerald-500/30 scale-[1.03]'
-                        : 'border-slate-200 hover:border-slate-400 opacity-85 hover:opacity-100'
+                        ? 'border-emerald-400 ring-2 ring-emerald-400/30'
+                        : 'border-white/20 opacity-75 hover:opacity-100'
                     }`}
                   >
                     <PageThumb blob={p.thumbBlob || p.processedBlob || p.originalBlob} pageNum={idx + 1} />
                     <span
-                      className={`absolute bottom-1 left-1 text-[9px] font-black px-1.5 py-0.5 rounded-md ${
-                        isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-900/75 text-white'
+                      className={`absolute bottom-0.5 left-0.5 text-[9px] font-black px-1 rounded ${
+                        isSelected ? 'bg-emerald-600 text-white' : 'bg-black/75 text-white'
                       }`}
                     >
                       {idx + 1}
                     </span>
-                    {p.isProcessing && (
-                      <span className="absolute inset-0 bg-slate-900/40 flex items-center justify-center">
-                        <Loader2 className="h-4 w-4 text-white animate-spin" />
-                      </span>
-                    )}
                   </button>
                 );
               })}
 
-              {/* Quick + Card at end of filmstrip */}
               <button
                 type="button"
                 onClick={onAddMorePages}
-                className="shrink-0 w-16 h-22 rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 hover:bg-emerald-50/50 text-slate-400 hover:text-emerald-600 flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
-                title="Tambah halaman lagi"
+                className="shrink-0 w-11 h-14 sm:w-12 sm:h-16 rounded-lg border border-dashed border-white/30 hover:border-emerald-400 text-white/60 hover:text-emerald-300 flex items-center justify-center cursor-pointer"
+                title="Tambah halaman"
               >
-                <Plus className="h-5 w-5" />
-                <span className="text-[9px] font-bold">Tambah</span>
+                <Plus className="h-4 w-4" />
               </button>
             </div>
+
+            {pages.length > 1 && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={activeIndex === 0}
+                  onClick={() => onReorderPage(activeIndex, activeIndex - 1)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 text-white cursor-pointer"
+                  title="Geser kiri"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={activeIndex >= pages.length - 1}
+                  onClick={() => onReorderPage(activeIndex, activeIndex + 1)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 text-white cursor-pointer"
+                  title="Geser kanan"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right: Filter & Enhancement Studio Controls */}
-        <div className="lg:col-span-4 p-4 sm:p-5 space-y-4 bg-white">
-          {/* 5 Preset Filter */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Preset Filter Scan</span>
-              </span>
-              <span className="text-[10px] font-bold text-slate-400">Tanpa Watermark</span>
+        {/* ── MOBILE BOTTOM CONTROL DOCK (< lg): 100% Thumb-Friendly ala CamScanner ── */}
+        <div className="lg:hidden bg-slate-900 border-t border-white/10 text-white shrink-0 pb-[calc(0.6rem+env(safe-area-inset-bottom))]">
+          {/* Collapsible Brightness & Contrast Drawer */}
+          {showAdjustments && (
+            <div className="px-4 py-2.5 bg-slate-950/90 border-b border-white/10 space-y-2">
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-bold text-slate-300 w-16 shrink-0">Cerahkan</span>
+                <input
+                  type="range"
+                  min={-40}
+                  max={40}
+                  step={2}
+                  value={activePage.brightness}
+                  onChange={(e) => onUpdatePageStyle(activePage.id, { brightness: Number(e.target.value) })}
+                  className="flex-1 accent-emerald-500"
+                />
+                <span className="text-[10px] font-mono text-slate-400 w-7 text-right">{activePage.brightness}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-bold text-slate-300 w-16 shrink-0">Kontras</span>
+                <input
+                  type="range"
+                  min={-40}
+                  max={40}
+                  step={2}
+                  value={activePage.contrast}
+                  onChange={(e) => onUpdatePageStyle(activePage.id, { contrast: Number(e.target.value) })}
+                  className="flex-1 accent-emerald-500"
+                />
+                <span className="text-[10px] font-mono text-slate-400 w-7 text-right">{activePage.contrast}</span>
+              </div>
             </div>
+          )}
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-2">
-              {SCAN_FILTER_PRESETS.map((preset) => {
-                const active = activePage.filter === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSelectPreset(preset.id)}
-                    className={`text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
-                      active
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                        : 'bg-slate-50/70 hover:bg-emerald-50/50 text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-extrabold">{preset.label}</span>
-                      {preset.id === 'magic' && (
-                        <span
-                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
-                            active ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          Default
-                        </span>
-                      )}
-                    </div>
-                    <p
-                      className={`text-[10px] mt-0.5 leading-snug hidden lg:block ${
-                        active ? 'text-emerald-100' : 'text-slate-500'
-                      }`}
-                    >
-                      {preset.shortDesc}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Horizontal Filter Strip */}
+          <div className="px-3 pt-2.5 pb-2 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+            {SCAN_FILTER_PRESETS.map((preset) => {
+              const active = activePage.filter === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectPreset(preset.id)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-emerald-500 text-white shadow-sm'
+                      : 'bg-white/10 text-slate-300 hover:bg-white/15'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+            {pages.length > 1 && (
+              <button
+                type="button"
+                onClick={handleApplyAll}
+                className="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 cursor-pointer flex items-center gap-1"
+              >
+                {appliedAllFeedback ? <Check className="h-3.5 w-3.5" /> : <Layers className="h-3.5 w-3.5" />}
+                <span>{appliedAllFeedback ? 'Diterapkan' : 'Semua Hal'}</span>
+              </button>
+            )}
           </div>
 
-          {/* Shadow Removal Toggle */}
-          <div className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
-            <div className="min-w-0">
-              <p className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-                <Sun className="h-3.5 w-3.5 text-amber-500" />
-                <span>Hilangkan Bayangan</span>
-              </p>
-              <p className="text-[10px] text-slate-500 font-medium">
-                Ratakan bayangan tangan &amp; lampu redup jadi kertas putih
-              </p>
-            </div>
+          {/* Compact Action Icons Row */}
+          <div className="px-2 pt-1 grid grid-cols-6 gap-1">
             <button
               type="button"
-              role="switch"
-              aria-checked={activePage.shadowRemoval}
-              onClick={() =>
-                onUpdatePageStyle(activePage.id, { shadowRemoval: !activePage.shadowRemoval })
-              }
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                activePage.shadowRemoval ? 'bg-emerald-600' : 'bg-slate-300'
+              onClick={() => onOpenCropForPage(activeIndex)}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold text-slate-300 active:bg-white/10 cursor-pointer"
+            >
+              <Crop className="h-4 w-4 text-emerald-400" />
+              <span>Sudut</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRotate}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold text-slate-300 active:bg-white/10 cursor-pointer"
+            >
+              <RotateCw className="h-4 w-4 text-slate-200" />
+              <span>Putar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdatePageStyle(activePage.id, { shadowRemoval: !activePage.shadowRemoval })}
+              className={`flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:bg-white/10 cursor-pointer ${
+                activePage.shadowRemoval ? 'text-amber-300' : 'text-slate-400'
               }`}
             >
-              <span
-                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-                  activePage.shadowRemoval ? 'translate-x-5.5' : 'translate-x-1'
-                }`}
-              />
+              <Sun className="h-4 w-4" />
+              <span>Bayangan</span>
             </button>
-          </div>
-
-          {/* Brightness & Contrast Sliders */}
-          <div className="border border-slate-200 rounded-xl overflow-hidden">
             <button
               type="button"
               onClick={() => setShowAdjustments((v) => !v)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 hover:bg-slate-100 flex items-center justify-between text-xs font-extrabold text-slate-700 cursor-pointer"
+              className={`flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:bg-white/10 cursor-pointer ${
+                showAdjustments || activePage.brightness !== 0 || activePage.contrast !== 0
+                  ? 'text-emerald-300'
+                  : 'text-slate-300'
+              }`}
             >
-              <span className="flex items-center gap-1.5">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Kecerahan &amp; Kontras</span>
-              </span>
-              <span className="text-[10px] font-mono text-slate-500">
-                {activePage.brightness === 0 && activePage.contrast === 0
-                  ? 'Normal'
-                  : `B:${activePage.brightness > 0 ? '+' : ''}${activePage.brightness} · C:${activePage.contrast > 0 ? '+' : ''}${activePage.contrast}`}
-              </span>
+              <SlidersHorizontal className="h-4 w-4" />
+              <span>Atur</span>
             </button>
+            <button
+              type="button"
+              onClick={onAddMorePages}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold text-slate-300 active:bg-white/10 cursor-pointer"
+            >
+              <Plus className="h-4 w-4 text-emerald-400" />
+              <span>Tambah</span>
+            </button>
+            <button
+              type="button"
+              disabled={pages.length <= 1}
+              onClick={handleConfirmDelete}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold text-rose-300 disabled:opacity-30 active:bg-white/10 cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>Hapus</span>
+            </button>
+          </div>
+        </div>
 
-            {showAdjustments && (
-              <div className="p-3.5 space-y-3 bg-white border-t border-slate-100">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                    <span>Kecerahan</span>
-                    <span className="font-mono">{activePage.brightness}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-40}
-                    max={40}
-                    step={2}
-                    value={activePage.brightness}
-                    onChange={(e) =>
-                      onUpdatePageStyle(activePage.id, { brightness: Number(e.target.value) })
-                    }
-                    className="w-full accent-emerald-600 cursor-pointer"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                    <span>Kontras</span>
-                    <span className="font-mono">{activePage.contrast}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-40}
-                    max={40}
-                    step={2}
-                    value={activePage.contrast}
-                    onChange={(e) =>
-                      onUpdatePageStyle(activePage.id, { contrast: Number(e.target.value) })
-                    }
-                    className="w-full accent-emerald-600 cursor-pointer"
-                  />
-                </div>
+        {/* ── DESKTOP RIGHT INSPECTOR SIDEBAR (>= lg): Lega & Rapi ── */}
+        <aside className="hidden lg:flex lg:w-[330px] shrink-0 bg-white border-l border-slate-200 flex-col justify-between overflow-y-auto p-5 gap-5">
+          <div className="space-y-4">
+            {/* Quick Geometry Buttons */}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenCropForPage(activeIndex)}
+                className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                <Crop className="h-4 w-4 text-emerald-600" />
+                <span>Sudut</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRotate}
+                className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                <RotateCw className="h-4 w-4 text-slate-600" />
+                <span>Putar 90°</span>
+              </button>
+              <button
+                type="button"
+                disabled={pages.length <= 1}
+                onClick={handleConfirmDelete}
+                className="flex flex-col items-center gap-1 py-2.5 rounded-xl bg-slate-50 hover:bg-rose-50 disabled:opacity-35 border border-slate-200 hover:border-rose-200 text-slate-700 hover:text-rose-600 text-xs font-bold cursor-pointer"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Hapus</span>
+              </button>
+            </div>
+
+            {/* 5 Preset Filters */}
+            <div className="space-y-2">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider block">
+                Filter
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {SCAN_FILTER_PRESETS.map((preset) => {
+                  const active = activePage.filter === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleSelectPreset(preset.id)}
+                      className={`px-3 py-2.5 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer text-center ${
+                        active
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                          : 'bg-slate-50 hover:bg-emerald-50/60 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Shadow Removal Toggle */}
+            <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Sun className="h-4 w-4 text-amber-500" />
+                <span>Hilangkan Bayangan</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={activePage.shadowRemoval}
+                onClick={() => onUpdatePageStyle(activePage.id, { shadowRemoval: !activePage.shadowRemoval })}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  activePage.shadowRemoval ? 'bg-emerald-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    activePage.shadowRemoval ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Brightness & Contrast Sliders */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Kecerahan &amp; Kontras</span>
+                </span>
                 {(activePage.brightness !== 0 || activePage.contrast !== 0) && (
                   <button
                     type="button"
                     onClick={() => onUpdatePageStyle(activePage.id, { brightness: 0, contrast: 0 })}
                     className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
                   >
-                    Reset ke Normal
+                    Reset
                   </button>
                 )}
               </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                  <span>Kecerahan</span>
+                  <span className="font-mono">{activePage.brightness}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-40}
+                  max={40}
+                  step={2}
+                  value={activePage.brightness}
+                  onChange={(e) => onUpdatePageStyle(activePage.id, { brightness: Number(e.target.value) })}
+                  className="w-full accent-emerald-600 cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                  <span>Kontras</span>
+                  <span className="font-mono">{activePage.contrast}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-40}
+                  max={40}
+                  step={2}
+                  value={activePage.contrast}
+                  onChange={(e) => onUpdatePageStyle(activePage.id, { contrast: Number(e.target.value) })}
+                  className="w-full accent-emerald-600 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            {pages.length > 1 && (
+              <button
+                type="button"
+                onClick={handleApplyAll}
+                className="w-full flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold cursor-pointer active:scale-95"
+              >
+                {appliedAllFeedback ? <Check className="h-4 w-4 text-emerald-600" /> : <Layers className="h-4 w-4 text-emerald-600" />}
+                <span>{appliedAllFeedback ? 'Diterapkan ke Semua' : `Terapkan ke Semua (${pages.length} Hal)`}</span>
+              </button>
             )}
           </div>
 
-          {/* Apply to All Pages */}
-          {pages.length > 1 && (
+          <div className="space-y-2 pt-3 border-t border-slate-100">
             <button
               type="button"
-              onClick={handleApplyAll}
-              className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold cursor-pointer active:scale-95 transition-all"
+              onClick={onAddMorePages}
+              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold cursor-pointer"
             >
-              {appliedAllFeedback ? (
-                <>
-                  <Check className="h-4 w-4 text-emerald-600" />
-                  <span>Diterapkan ke {pages.length} Halaman!</span>
-                </>
-              ) : (
-                <>
-                  <Layers className="h-4 w-4 text-emerald-600" />
-                  <span>Terapkan Filter ke Semua ({pages.length} Hal)</span>
-                </>
-              )}
+              <Plus className="h-4 w-4" />
+              <span>Tambah Halaman</span>
             </button>
-          )}
-        </div>
+          </div>
+        </aside>
       </div>
     </div>
   );

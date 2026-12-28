@@ -10,7 +10,6 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
-  CloudOff,
   Download,
   Edit3,
   FileText,
@@ -20,18 +19,18 @@ import {
   Plus,
   Search,
   Send,
-  ShieldCheck,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useUser } from '../../context/UserContext';
-import { safeFormatDate, toWibDate } from '../../lib/dateUtils';
+import { safeFormatDate } from '../../lib/dateUtils';
 import {
   DEFAULT_INSET_CORNERS,
   SCANNER_CATEGORIES,
   getScannerCategoryMeta,
   type PageRotation,
+  type PdfQualityPreset,
   type QuadCorners,
   type ScanDocumentRecord,
   type ScannerArchiveRepository,
@@ -46,15 +45,14 @@ import {
   resolveScannerRepository,
 } from '../../lib/scanner/scannerDb';
 import {
-  detectCornersFromBlob,
+  clearCvWorkerCache,
   disposeCvWorker,
   getBlobImageDimensions,
-  normalizeInputImageBlob,
-  processPageFromBlob,
+  ingestAndDetectImageBlob,
+  processPageHighResBlob,
 } from '../../lib/scanner/cvClient';
 import {
   exportArchiveBackupZip,
-  getLastBackupTimestamp,
   importArchiveBackupZip,
 } from '../../lib/scanner/archiveBackup';
 import { buildCleanPdfBlob, downloadBlobFile } from '../../lib/scanner/pdfAndShare';
@@ -110,49 +108,41 @@ export default function DocumentScannerModule({
   const { activeUser, currentUser } = useUser();
   const scannerAuthor = currentUser?.full_name || activeUser || 'Tim AksaraSync';
 
-  // Repository & Archive state
   const [repo, setRepo] = useState<ScannerArchiveRepository | null>(null);
   const [documents, setDocuments] = useState<ScanDocumentRecord[]>([]);
   const [loadingArchive, setLoadingArchive] = useState(true);
   const [storageInfo, setStorageInfo] = useState<ScannerStorageEstimate | null>(null);
-  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => getLastBackupTimestamp());
 
-  // Archive Search & Filters
+  // Search & Filter
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<ScannerCategory | 'ALL'>('ALL');
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
 
-  // Active Flow Stage
+  // Flow State
   const [stage, setStage] = useState<ScannerStage>('archive');
   const [captureInitialMode, setCaptureInitialMode] = useState<'camera' | 'import'>('camera');
   const [captureReturnStage, setCaptureReturnStage] = useState<'archive' | 'review'>('archive');
-  const [cropReturnStage, setCropReturnStage] = useState<'review'>('review');
   const [cropTargetIndex, setCropTargetIndex] = useState(0);
 
-  // Active Working Document Session
+  // Active Working Session
   const [editingDoc, setEditingDoc] = useState<ScanDocumentRecord | null>(null);
   const [initialSavedPageIds, setInitialSavedPageIds] = useState<string[]>([]);
   const [initialSavedBlobIds, setInitialSavedBlobIds] = useState<string[]>([]);
   const [workingPages, setWorkingPages] = useState<WorkingScanPage[]>([]);
   const [activePageIndex, setActivePageIndex] = useState(0);
 
-  // Global ingestion / action busy overlays
-  const [ingestingLabel, setIngestingLabel] = useState<string | null>(null);
+  const [busyOverlayLabel, setBusyOverlayLabel] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isDraggingArchiveDrop, setIsDraggingArchiveDrop] = useState(false);
 
-  // Save/Export Modal State
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [saveModalIntent, setSaveModalIntent] = useState<'save' | 'whatsapp'>('save');
-
-  // Quick Export Modal for an existing archived document
   const [quickExportDoc, setQuickExportDoc] = useState<{
     doc: ScanDocumentRecord;
     pageBlobs: Blob[];
   } | null>(null);
 
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
-  const reprocessTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const workingPagesRef = useRef<WorkingScanPage[]>([]);
   workingPagesRef.current = workingPages;
 
@@ -160,23 +150,25 @@ export default function DocumentScannerModule({
     setToastMsg({ type, text });
     setTimeout(() => {
       setToastMsg((cur) => (cur?.text === text ? null : cur));
-    }, 3600);
+    }, 3200);
   }, []);
 
-  // Init Repository & Load Archive List
-  const refreshArchive = useCallback(async (targetRepo?: ScannerArchiveRepository) => {
-    const r = targetRepo || repo;
-    if (!r) return;
-    try {
-      const [docs, est] = await Promise.all([r.listDocuments(), r.getStorageEstimate()]);
-      setDocuments(docs);
-      setStorageInfo(est);
-    } catch (err: any) {
-      showToast('err', err?.message || 'Gagal memuat arsip lokal.');
-    } finally {
-      setLoadingArchive(false);
-    }
-  }, [repo, showToast]);
+  const refreshArchive = useCallback(
+    async (targetRepo?: ScannerArchiveRepository) => {
+      const r = targetRepo || repo;
+      if (!r) return;
+      try {
+        const [docs, est] = await Promise.all([r.listDocuments(), r.getStorageEstimate()]);
+        setDocuments(docs);
+        setStorageInfo(est);
+      } catch (err: any) {
+        showToast('err', err?.message || 'Gagal memuat arsip.');
+      } finally {
+        setLoadingArchive(false);
+      }
+    },
+    [repo, showToast]
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -191,73 +183,25 @@ export default function DocumentScannerModule({
     };
   }, []);
 
-  // Terminate worker saat modul benar-benar di-unmount
   useEffect(() => {
     return () => {
-      reprocessTimersRef.current.forEach((t) => clearTimeout(t));
-      reprocessTimersRef.current.clear();
       disposeCvWorker();
     };
   }, []);
 
-  // ── Pemrosesan Halaman (Auto-Crop & Perspective + Filter via Web Worker) ───
+  // Kunci scroll halaman belakang saat workspace full-screen (Kamera / Atur Sudut / Studio Filter) aktif
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const lock = isActive && stage !== 'archive';
+    if (!lock) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isActive, stage]);
 
-  const renderSingleWorkingPage = useCallback(
-    async (page: WorkingScanPage, maxDimension = 1800): Promise<WorkingScanPage> => {
-      const res = await processPageFromBlob(page.originalBlob, {
-        corners: page.corners,
-        rotation: page.rotation,
-        filter: page.filter,
-        brightness: page.brightness,
-        contrast: page.contrast,
-        shadowRemoval: page.shadowRemoval,
-        maxDimension,
-        jpegQuality: 0.88,
-      });
-      return {
-        ...page,
-        processedBlob: res.processedBlob,
-        processedWidth: res.width,
-        processedHeight: res.height,
-        thumbBlob: res.thumbBlob,
-        isProcessing: false,
-      };
-    },
-    []
-  );
-
-  const scheduleReprocessPage = useCallback(
-    (pageId: string, delayMs = 80) => {
-      const prevTimer = reprocessTimersRef.current.get(pageId);
-      if (prevTimer) clearTimeout(prevTimer);
-
-      const timer = setTimeout(async () => {
-        reprocessTimersRef.current.delete(pageId);
-        const target = workingPagesRef.current.find((p) => p.id === pageId);
-        if (!target) return;
-
-        setWorkingPages((prev) =>
-          prev.map((p) => (p.id === pageId ? { ...p, isProcessing: true } : p))
-        );
-
-        try {
-          const updated = await renderSingleWorkingPage(target, 1800);
-          setWorkingPages((prev) =>
-            prev.map((p) => (p.id === pageId ? { ...p, ...updated, isProcessing: false } : p))
-          );
-        } catch {
-          setWorkingPages((prev) =>
-            prev.map((p) => (p.id === pageId ? { ...p, isProcessing: false } : p))
-          );
-        }
-      }, delayMs);
-
-      reprocessTimersRef.current.set(pageId, timer);
-    },
-    [renderSingleWorkingPage]
-  );
-
-  // Proses file/foto baru masuk -> normalize -> auto-detect corners -> buka editor sudut
+  // Single-pass ingest (1x decode untuk normalisasi + auto-crop)
   const handleIngestNewBlobs = useCallback(
     async (blobs: Blob[], appendToCurrent: boolean) => {
       if (!blobs || blobs.length === 0) return;
@@ -267,22 +211,21 @@ export default function DocumentScannerModule({
 
       try {
         for (let i = 0; i < blobs.length; i++) {
-          setIngestingLabel(`Menyiapkan & deteksi sudut halaman ${i + 1} dari ${blobs.length}...`);
-          const normalized = await normalizeInputImageBlob(blobs[i], 2480, 0.92);
-          const detect = await detectCornersFromBlob(normalized.blob);
+          setBusyOverlayLabel(`Memproses halaman ${i + 1}/${blobs.length}...`);
+          const { blob, width, height, detection } = await ingestAndDetectImageBlob(blobs[i], 2480, 0.93);
 
-          const pageDraft: WorkingScanPage = {
+          builtPages.push({
             id: generateScannerId('pg'),
             originalBlobId: generateScannerId('blob'),
-            originalBlob: normalized.blob,
-            originalWidth: normalized.width,
-            originalHeight: normalized.height,
-            corners: detect.corners,
-            autoDetectedCorners: detect.detected ? detect.corners : DEFAULT_INSET_CORNERS,
-            autoDetected: detect.detected,
-            autoDetectedConfidence: detect.confidence,
+            originalBlob: blob,
+            originalWidth: width,
+            originalHeight: height,
+            corners: detection.corners,
+            autoDetectedCorners: detection.detected ? detection.corners : DEFAULT_INSET_CORNERS,
+            autoDetected: detection.detected,
+            autoDetectedConfidence: detection.confidence,
             rotation: 0,
-            filter: 'magic', // Default: Magic Color
+            filter: 'magic',
             brightness: 0,
             contrast: 0,
             shadowRemoval: true,
@@ -292,13 +235,13 @@ export default function DocumentScannerModule({
             thumbBlob: null,
             isProcessing: false,
             createdAt: new Date().toISOString(),
-          };
-          builtPages.push(pageDraft);
+          });
         }
 
         if (appendToCurrent) {
           setWorkingPages((prev) => [...prev, ...builtPages]);
         } else {
+          clearCvWorkerCache();
           setEditingDoc(null);
           setInitialSavedPageIds([]);
           setInitialSavedBlobIds([]);
@@ -307,47 +250,20 @@ export default function DocumentScannerModule({
 
         setActivePageIndex(startIndex);
         setCropTargetIndex(startIndex);
-        setCropReturnStage('review');
         setStage('crop');
       } catch (err: any) {
-        showToast('err', err?.message || 'Gagal membaca gambar yang dipilih.');
+        showToast('err', err?.message || 'Gagal membaca gambar.');
       } finally {
-        setIngestingLabel(null);
+        setBusyOverlayLabel(null);
       }
     },
     [showToast]
   );
 
-  // Setelah selesai merapikan sudut, render halaman yang belum diproses secara sekuensial (hemat RAM HP)
-  const handleFinishCropStage = useCallback(async () => {
-    setStage(cropReturnStage);
-    const currentList = [...workingPagesRef.current];
-    const indicesToRender = currentList
-      .map((p, idx) => ({ p, idx }))
-      .filter(({ p }) => !p.processedBlob || p.isProcessing);
-
-    if (indicesToRender.length === 0) return;
-
-    setWorkingPages((prev) =>
-      prev.map((p, idx) =>
-        indicesToRender.some((x) => x.idx === idx) ? { ...p, isProcessing: true } : p
-      )
-    );
-
-    for (const { p } of indicesToRender) {
-      const latest = workingPagesRef.current.find((wp) => wp.id === p.id) || p;
-      try {
-        const rendered = await renderSingleWorkingPage(latest, 1800);
-        setWorkingPages((prev) =>
-          prev.map((wp) => (wp.id === p.id ? { ...wp, ...rendered, isProcessing: false } : wp))
-        );
-      } catch {
-        setWorkingPages((prev) =>
-          prev.map((wp) => (wp.id === p.id ? { ...wp, isProcessing: false } : wp))
-        );
-      }
-    }
-  }, [cropReturnStage, renderSingleWorkingPage]);
+  // Setelah selesai atur sudut, langsung pindah ke FilterReviewStage (canvas preview otomatis render instan!)
+  const handleFinishCropStage = useCallback(() => {
+    setStage('review');
+  }, []);
 
   const handleUpdatePageCorners = useCallback(
     (pageId: string, corners: QuadCorners, rotation?: PageRotation) => {
@@ -358,7 +274,7 @@ export default function DocumentScannerModule({
                 ...p,
                 corners,
                 rotation: rotation !== undefined ? rotation : p.rotation,
-                processedBlob: null, // tandai perlu re-warp
+                processedBlob: null, // tandai perlu render final resolusi tinggi saat simpan/ekspor
               }
             : p
         )
@@ -373,16 +289,40 @@ export default function DocumentScannerModule({
       patch: Partial<Pick<WorkingScanPage, 'filter' | 'rotation' | 'brightness' | 'contrast' | 'shadowRemoval'>>
     ) => {
       setWorkingPages((prev) =>
-        prev.map((p) => (p.id === pageId ? { ...p, ...patch } : p))
+        prev.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                ...patch,
+                processedBlob: null, // invalidasi final high-res blob agar ikut diperbarui saat simpan
+              }
+            : p
+        )
       );
-      const isSliderChange = patch.brightness !== undefined || patch.contrast !== undefined;
-      scheduleReprocessPage(pageId, isSliderChange ? 140 : 20);
     },
-    [scheduleReprocessPage]
+    []
+  );
+
+  const handleUpdatePageThumb = useCallback(
+    (pageId: string, thumbBlob: Blob, width: number, height: number) => {
+      setWorkingPages((prev) =>
+        prev.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                thumbBlob,
+                processedWidth: p.processedWidth || width,
+                processedHeight: p.processedHeight || height,
+              }
+            : p
+        )
+      );
+    },
+    []
   );
 
   const handleApplyToAllPages = useCallback(
-    async (sourcePage: WorkingScanPage) => {
+    (sourcePage: WorkingScanPage) => {
       const patch = {
         filter: sourcePage.filter,
         brightness: sourcePage.brightness,
@@ -390,28 +330,11 @@ export default function DocumentScannerModule({
         shadowRemoval: sourcePage.shadowRemoval,
       };
       setWorkingPages((prev) =>
-        prev.map((p) =>
-          p.id === sourcePage.id ? p : { ...p, ...patch, isProcessing: true }
-        )
+        prev.map((p) => (p.id === sourcePage.id ? p : { ...p, ...patch, processedBlob: null }))
       );
-
-      const others = workingPagesRef.current.filter((p) => p.id !== sourcePage.id);
-      for (const other of others) {
-        const target = { ...other, ...patch };
-        try {
-          const rendered = await renderSingleWorkingPage(target, 1800);
-          setWorkingPages((prev) =>
-            prev.map((p) => (p.id === other.id ? { ...p, ...rendered, isProcessing: false } : p))
-          );
-        } catch {
-          setWorkingPages((prev) =>
-            prev.map((p) => (p.id === other.id ? { ...p, isProcessing: false } : p))
-          );
-        }
-      }
-      showToast('ok', `Pengaturan filter diterapkan ke semua ${workingPagesRef.current.length} halaman.`);
+      showToast('ok', `Filter diterapkan ke ${workingPagesRef.current.length} halaman.`);
     },
-    [renderSingleWorkingPage, showToast]
+    [showToast]
   );
 
   const handleReorderPage = useCallback((fromIdx: number, toIdx: number) => {
@@ -434,24 +357,61 @@ export default function DocumentScannerModule({
     });
   }, []);
 
-  // Simpan dokumen & semua halaman secara non-destruktif ke IndexedDB
-  const handleSaveWorkingArchive = useCallback(
-    async (meta: SaveExportMetadataInput) => {
-      if (!repo) throw new Error('Penyimpanan lokal belum siap.');
-      const currentPages = [...workingPagesRef.current];
-      if (currentPages.length === 0) throw new Error('Belum ada halaman untuk disimpan.');
+  // Render halaman resolusi tajam (2100px) hanya saat Simpan / Ekspor
+  const materializeHighResPages = useCallback(
+    async (
+      targetMaxDim: number,
+      onProgress?: (pct: number, label: string) => void
+    ): Promise<WorkingScanPage[]> => {
+      const current = [...workingPagesRef.current];
+      const out: WorkingScanPage[] = [];
 
-      // Pastikan seluruh halaman sudah ter-render
-      const finalizedPages: WorkingScanPage[] = [];
-      for (const p of currentPages) {
-        if (!p.processedBlob || !p.thumbBlob) {
-          finalizedPages.push(await renderSingleWorkingPage(p, 2000));
-        } else {
-          finalizedPages.push(p);
+      for (let i = 0; i < current.length; i++) {
+        const p = current[i];
+        const pct = Math.round(((i + 0.5) / Math.max(1, current.length)) * 90);
+        if (p.processedBlob && p.thumbBlob) {
+          out.push(p);
+          continue;
         }
+        onProgress?.(pct, `Merender halaman ${i + 1}/${current.length}...`);
+        const res = await processPageHighResBlob(p.originalBlob, {
+          corners: p.corners,
+          rotation: p.rotation,
+          filter: p.filter,
+          brightness: p.brightness,
+          contrast: p.contrast,
+          shadowRemoval: p.shadowRemoval,
+          maxDimension: targetMaxDim,
+          jpegQuality: 0.9,
+        });
+        out.push({
+          ...p,
+          processedBlob: res.processedBlob,
+          thumbBlob: res.thumbBlob,
+          processedWidth: res.width,
+          processedHeight: res.height,
+          isProcessing: false,
+        });
       }
-      setWorkingPages(finalizedPages);
 
+      setWorkingPages(out);
+      return out;
+    },
+    []
+  );
+
+  const handleSaveWorkingArchive = useCallback(
+    async (
+      meta: SaveExportMetadataInput,
+      onProgress?: (pct: number, label: string) => void
+    ): Promise<Blob[]> => {
+      if (!repo) throw new Error('Penyimpanan lokal belum siap.');
+      if (workingPagesRef.current.length === 0) throw new Error('Belum ada halaman.');
+
+      const targetDim = meta.exportSettings.quality === 'hd' ? 2300 : 1950;
+      const finalizedPages = await materializeHighResPages(targetDim, onProgress);
+
+      onProgress?.(92, 'Menyimpan ke arsip...');
       const nowIso = new Date().toISOString();
       const docId = editingDoc?.id || generateScannerId('doc');
 
@@ -524,7 +484,10 @@ export default function DocumentScannerModule({
       setInitialSavedPageIds(pageRecords.map((p) => p.id));
       setInitialSavedBlobIds(pageRecords.map((p) => p.originalBlobId));
       await refreshArchive();
-      showToast('ok', `Arsip "${docRecord.title}" tersimpan di perangkat.`);
+      onProgress?.(100, 'Tersimpan.');
+      showToast('ok', `Tersimpan: ${docRecord.title}`);
+
+      return finalizedPages.map((p) => p.processedBlob!);
     },
     [
       repo,
@@ -532,24 +495,33 @@ export default function DocumentScannerModule({
       initialSavedPageIds,
       initialSavedBlobIds,
       scannerAuthor,
-      renderSingleWorkingPage,
+      materializeHighResPages,
       refreshArchive,
       showToast,
     ]
   );
 
-  // Buka kembali arsip tersimpan untuk Edit Ulang (non-destruktif)
+  const handleResolveWorkingExportBlobs = useCallback(
+    async (quality: PdfQualityPreset, onProgress?: (pct: number, label: string) => void): Promise<Blob[]> => {
+      const targetDim = quality === 'hd' ? 2300 : quality === 'standard' ? 1950 : 1550;
+      const pages = await materializeHighResPages(targetDim, onProgress);
+      return pages.map((p) => p.processedBlob!);
+    },
+    [materializeHighResPages]
+  );
+
   const handleReopenArchiveForEdit = useCallback(
     async (docId: string) => {
       if (!repo) return;
-      setIngestingLabel('Membuka arsip untuk diedit ulang...');
+      setBusyOverlayLabel('Membuka arsip...');
       try {
         const full = await repo.getDocumentWithPages(docId);
         if (!full || full.pages.length === 0) {
-          showToast('err', 'Data halaman arsip tidak ditemukan.');
+          showToast('err', 'Halaman arsip tidak ditemukan.');
           return;
         }
 
+        clearCvWorkerCache();
         const loaded: WorkingScanPage[] = [];
         for (const item of full.pages) {
           const rec = item.record;
@@ -590,23 +562,19 @@ export default function DocumentScannerModule({
       } catch (err: any) {
         showToast('err', err?.message || 'Gagal membuka arsip.');
       } finally {
-        setIngestingLabel(null);
+        setBusyOverlayLabel(null);
       }
     },
     [repo, showToast]
   );
 
-  // Buka modal cepat Ekspor/Kirim WA untuk arsip tersimpan
   const handleOpenQuickExport = useCallback(
     async (docId: string) => {
       if (!repo) return;
-      setIngestingLabel('Menyiapkan halaman dokumen...');
+      setBusyOverlayLabel('Menyiapkan dokumen...');
       try {
         const full = await repo.getDocumentWithPages(docId);
-        if (!full || full.pages.length === 0) {
-          showToast('err', 'Halaman dokumen tidak ditemukan.');
-          return;
-        }
+        if (!full || full.pages.length === 0) return;
         setQuickExportDoc({
           doc: full.document,
           pageBlobs: full.pages.map((p) => p.record.processedBlob),
@@ -614,17 +582,16 @@ export default function DocumentScannerModule({
       } catch (err: any) {
         showToast('err', err?.message || 'Gagal menyiapkan dokumen.');
       } finally {
-        setIngestingLabel(null);
+        setBusyOverlayLabel(null);
       }
     },
     [repo, showToast]
   );
 
-  // Unduh PDF 1-klik langsung dari kartu arsip
   const handleInstantDownloadPdf = useCallback(
     async (docId: string) => {
       if (!repo) return;
-      setIngestingLabel('Merakit PDF bersih tanpa watermark...');
+      setBusyOverlayLabel('Membuat PDF...');
       try {
         const full = await repo.getDocumentWithPages(docId);
         if (!full || full.pages.length === 0) return;
@@ -639,7 +606,7 @@ export default function DocumentScannerModule({
       } catch (err: any) {
         showToast('err', err?.message || 'Gagal membuat PDF.');
       } finally {
-        setIngestingLabel(null);
+        setBusyOverlayLabel(null);
       }
     },
     [repo, scannerAuthor, showToast]
@@ -648,63 +615,49 @@ export default function DocumentScannerModule({
   const handleDeleteArchive = useCallback(
     async (doc: ScanDocumentRecord) => {
       if (!repo) return;
-      if (!window.confirm(`Hapus permanen arsip "${doc.title}" (${doc.pageCount} halaman) dari perangkat ini?`)) {
-        return;
-      }
+      if (!window.confirm(`Hapus "${doc.title}"?`)) return;
       try {
         await repo.deleteDocument(doc.id);
         await refreshArchive();
-        showToast('ok', `Arsip "${doc.title}" telah dihapus.`);
+        showToast('ok', 'Arsip dihapus.');
       } catch (err: any) {
-        showToast('err', err?.message || 'Gagal menghapus arsip.');
+        showToast('err', err?.message || 'Gagal menghapus.');
       }
     },
     [repo, refreshArchive, showToast]
   );
 
-  // Backup & Restore Lokal (.zip)
   const handleBackupAllZip = async () => {
     if (!repo) return;
-    setIngestingLabel('Menyiapkan file backup arsip lokal (.zip)...');
+    setBusyOverlayLabel('Membuat backup ZIP...');
     try {
       const res = await exportArchiveBackupZip(repo, undefined, (_pct, label) => {
-        setIngestingLabel(label);
+        setBusyOverlayLabel(label);
       });
-      setLastBackupAt(getLastBackupTimestamp());
-      showToast(
-        'ok',
-        `Backup ${res.documentCount} dokumen selesai diunduh (${formatBytesCompact(res.sizeBytes)}).`
-      );
+      showToast('ok', `Backup ${res.documentCount} dokumen diunduh (${formatBytesCompact(res.sizeBytes)}).`);
     } catch (err: any) {
-      showToast('err', err?.message || 'Backup lokal gagal.');
+      showToast('err', err?.message || 'Backup gagal.');
     } finally {
-      setIngestingLabel(null);
+      setBusyOverlayLabel(null);
     }
   };
 
   const handleRestoreZipFile = async (file: File) => {
     if (!repo) return;
-    setIngestingLabel('Memulihkan arsip dari file backup...');
+    setBusyOverlayLabel('Memulihkan backup...');
     try {
-      const res = await importArchiveBackupZip(
-        repo,
-        file,
-        { overwriteExisting: false },
-        (_pct, label) => setIngestingLabel(label)
+      const res = await importArchiveBackupZip(repo, file, { overwriteExisting: false }, (_pct, label) =>
+        setBusyOverlayLabel(label)
       );
       await refreshArchive();
-      showToast(
-        'ok',
-        `Pemulihan selesai: ${res.imported} dokumen dipulihkan${res.skipped > 0 ? `, ${res.skipped} sudah ada dilewati` : ''}.`
-      );
+      showToast('ok', `${res.imported} dokumen dipulihkan.`);
     } catch (err: any) {
-      showToast('err', err?.message || 'Gagal memulihkan file backup.');
+      showToast('err', err?.message || 'Gagal memulihkan backup.');
     } finally {
-      setIngestingLabel(null);
+      setBusyOverlayLabel(null);
     }
   };
 
-  // Filter & Pencarian Arsip
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
     documents.forEach((d) => {
@@ -736,24 +689,9 @@ export default function DocumentScannerModule({
     });
   }, [documents, searchQuery, selectedCategory, selectedMonth]);
 
-  // Cek apakah sudah >7 hari sejak backup terakhir
-  const needsBackupReminder = useMemo(() => {
-    if (documents.length === 0) return false;
-    if (!lastBackupAt) return true;
-    const diffDays = (Date.now() - new Date(lastBackupAt).getTime()) / (1000 * 60 * 60 * 24);
-    return diffDays >= 7;
-  }, [documents.length, lastBackupAt]);
-
-  const activeWorkingBlobs = useMemo(
-    () => workingPages.map((p) => p.processedBlob || p.originalBlob),
-    [workingPages]
-  );
-
-  // ── RENDER ─────────────────────────────────────────────────────────────────
-
   return (
     <div
-      className="space-y-4 sm:space-y-5"
+      className="space-y-4"
       onDragOver={(e) => {
         if (stage === 'archive') {
           e.preventDefault();
@@ -766,12 +704,9 @@ export default function DocumentScannerModule({
         e.preventDefault();
         setIsDraggingArchiveDrop(false);
         const files = Array.from<File>(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/'));
-        if (files.length > 0) {
-          handleIngestNewBlobs(files, false);
-        }
+        if (files.length > 0) handleIngestNewBlobs(files, false);
       }}
     >
-      {/* Hidden Backup Restore File Input */}
       <input
         ref={backupFileInputRef}
         type="file"
@@ -784,13 +719,10 @@ export default function DocumentScannerModule({
         }}
       />
 
-      {/* Toast Notification */}
       {toastMsg && (
         <div
-          className={`fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-xl border text-xs font-extrabold flex items-center gap-2 max-w-[92vw] ${
-            toastMsg.type === 'ok'
-              ? 'bg-emerald-700 text-white border-emerald-500'
-              : 'bg-rose-700 text-white border-rose-500'
+          className={`fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-2xl shadow-lg text-xs font-extrabold flex items-center gap-2 max-w-[92vw] ${
+            toastMsg.type === 'ok' ? 'bg-emerald-700 text-white' : 'bg-rose-700 text-white'
           }`}
         >
           {toastMsg.type === 'ok' ? (
@@ -802,33 +734,25 @@ export default function DocumentScannerModule({
         </div>
       )}
 
-      {/* Global Processing Modal Overlay */}
-      {ingestingLabel && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl px-6 py-5 flex flex-col items-center gap-3 max-w-sm w-full text-center">
-            <Loader2 className="h-8 w-8 text-emerald-600 animate-spin" />
-            <p className="text-xs sm:text-sm font-extrabold text-slate-800">{ingestingLabel}</p>
-            <p className="text-[11px] text-slate-500 font-medium">
-              Diproses lokal di perangkat Anda (tanpa unggah ke server luar).
-            </p>
+      {busyOverlayLabel && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/55 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl px-5 py-4 flex items-center gap-3">
+            <Loader2 className="h-5 w-5 text-emerald-600 animate-spin shrink-0" />
+            <p className="text-xs font-extrabold text-slate-800">{busyOverlayLabel}</p>
           </div>
         </div>
       )}
 
-      {/* ── STAGE 1: CAPTURE SHEET ────────────────────────────────────────── */}
       {stage === 'capture' && (
         <CaptureSheet
           isActive={isActive && stage === 'capture'}
           existingPageCount={captureReturnStage === 'review' ? workingPages.length : 0}
           initialMode={captureInitialMode}
-          onFinishFiles={(blobs) =>
-            handleIngestNewBlobs(blobs, captureReturnStage === 'review')
-          }
+          onFinishFiles={(blobs) => handleIngestNewBlobs(blobs, captureReturnStage === 'review')}
           onCancel={() => setStage(captureReturnStage)}
         />
       )}
 
-      {/* ── STAGE 2: CORNER CROP EDITOR + LOUPE ───────────────────────────── */}
       {stage === 'crop' && workingPages.length > 0 && (
         <CornerCropEditor
           pages={workingPages}
@@ -839,7 +763,6 @@ export default function DocumentScannerModule({
         />
       )}
 
-      {/* ── STAGE 3: FILTER & REVIEW STUDIO ───────────────────────────────── */}
       {stage === 'review' && workingPages.length > 0 && (
         <FilterReviewStage
           pages={workingPages}
@@ -848,10 +771,10 @@ export default function DocumentScannerModule({
           existingTitle={editingDoc?.title}
           onSelectIndex={setActivePageIndex}
           onUpdatePageStyle={handleUpdatePageStyle}
+          onUpdatePageThumb={handleUpdatePageThumb}
           onApplyToAllPages={handleApplyToAllPages}
           onOpenCropForPage={(idx) => {
             setCropTargetIndex(idx);
-            setCropReturnStage('review');
             setStage('crop');
           }}
           onAddMorePages={() => {
@@ -869,10 +792,11 @@ export default function DocumentScannerModule({
             if (
               workingPages.length > 0 &&
               !editingDoc &&
-              !window.confirm('Kembali ke daftar arsip? Draft scan yang belum disimpan akan dibatalkan.')
+              !window.confirm('Batalkan scan yang belum disimpan?')
             ) {
               return;
             }
+            clearCvWorkerCache();
             setStage('archive');
             setWorkingPages([]);
             setEditingDoc(null);
@@ -880,38 +804,31 @@ export default function DocumentScannerModule({
         />
       )}
 
-      {/* ── STAGE 0: DASHBOARD ARSIP KANTOR ───────────────────────────────── */}
       {stage === 'archive' && (
         <>
-          {/* Hero Header Card */}
+          {/* Header Bersih & Ringkas */}
           <div
-            className={`bg-white border rounded-2xl p-4 sm:p-6 shadow-sm transition-all ${
-              isDraggingArchiveDrop
-                ? 'border-emerald-500 ring-4 ring-emerald-500/20 bg-emerald-50/40'
-                : 'border-slate-200'
+            className={`bg-white border rounded-2xl p-4 sm:p-5 shadow-xs transition-colors ${
+              isDraggingArchiveDrop ? 'border-emerald-500 bg-emerald-50/40' : 'border-slate-200'
             }`}
           >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                    <ShieldCheck className="h-3 w-3" />
-                    Tanpa Watermark · Offline-First
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 px-2.5 py-0.5 rounded-full">
-                    <CloudOff className="h-3 w-3 text-slate-500" />
-                    Arsip Lokal (Siap Sync Google Drive)
-                  </span>
-                </div>
-                <h2 className="text-lg sm:text-xl font-extrabold text-slate-800 tracking-tight">
-                  Document Scanner &amp; Arsip Kantor
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-800 tracking-tight">
+                  Scanner &amp; Arsip Dokumen
                 </h2>
-                <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
-                  Pindai BAP Riksa Uji, surat evaluasi, SKP, invoice, dan dokumen klien dengan auto-crop, hilangkan bayangan, Magic Color, PDF ringan untuk WhatsApp, dan penamaan arsip otomatis.
-                </p>
+                <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500 font-semibold">
+                  <span className="inline-flex items-center gap-1">
+                    <HardDrive className="h-3.5 w-3.5 text-emerald-600" />
+                    {documents.length} dokumen · {formatBytesCompact(storageInfo?.estimatedArchiveBytes || 0)}
+                  </span>
+                  {storageInfo && !storageInfo.isIndexedDbAvailable && (
+                    <span className="text-amber-700 font-bold">· Mode sementara</span>
+                  )}
+                </div>
               </div>
 
-              <div className="flex flex-col xs:flex-row items-stretch xs:items-center gap-2 shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -919,10 +836,10 @@ export default function DocumentScannerModule({
                     setCaptureReturnStage('archive');
                     setStage('capture');
                   }}
-                  className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-3 sm:py-2.5 rounded-xl shadow-md cursor-pointer active:scale-95 transition-all"
+                  className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl shadow-xs cursor-pointer active:scale-95"
                 >
                   <Camera className="h-4 w-4" />
-                  <span>Scan Dokumen Baru</span>
+                  <span>Scan Baru</span>
                 </button>
                 <button
                   type="button"
@@ -931,56 +848,26 @@ export default function DocumentScannerModule({
                     setCaptureReturnStage('archive');
                     setStage('capture');
                   }}
-                  className="flex items-center justify-center gap-2 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold px-4 py-3 sm:py-2.5 rounded-xl border border-slate-300 shadow-2xs cursor-pointer active:scale-95 transition-all"
+                  className="flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-extrabold px-3.5 py-2.5 rounded-xl border border-slate-300 cursor-pointer active:scale-95"
                 >
                   <ImagePlus className="h-4 w-4 text-emerald-600" />
-                  <span>Pilih Foto / Drop</span>
+                  <span>Pilih Foto</span>
                 </button>
-              </div>
-            </div>
-
-            {/* Storage & Local Backup Strip */}
-            <div className="mt-4 pt-3.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-600 font-semibold">
-                <span className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg">
-                  <HardDrive className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>
-                    {documents.length} Dokumen ·{' '}
-                    {formatBytesCompact(storageInfo?.estimatedArchiveBytes || 0)}
-                  </span>
-                </span>
-                {storageInfo && !storageInfo.isIndexedDbAvailable && (
-                  <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-bold">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    Mode Incognito/Memori: backup ZIP sebelum menutup tab!
-                  </span>
-                )}
-                {storageInfo?.isIndexedDbAvailable && needsBackupReminder && (
-                  <span className="inline-flex items-center gap-1 text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-bold">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    {lastBackupAt
-                      ? `Backup terakhir ${safeFormatDate(lastBackupAt)} — disarankan backup berkala`
-                      : 'Belum pernah backup lokal — unduh ZIP untuk berjaga-jaga'}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={documents.length === 0}
                   onClick={handleBackupAllZip}
-                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-[11px] font-extrabold cursor-pointer"
-                  title="Ekspor seluruh arsip lokal ke 1 file ZIP agar aman jika pindah perangkat / hapus cache"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-xs font-bold cursor-pointer"
+                  title="Backup semua arsip ke file ZIP"
                 >
                   <Archive className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Backup Lokal (.zip)</span>
+                  <span>Backup</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => backupFileInputRef.current?.click()}
-                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-extrabold cursor-pointer"
-                  title="Pulihkan arsip dari file backup .zip"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                  title="Pulihkan arsip dari file backup ZIP"
                 >
                   <Upload className="h-3.5 w-3.5 text-sky-600" />
                   <span>Pulihkan</span>
@@ -989,16 +876,16 @@ export default function DocumentScannerModule({
             </div>
           </div>
 
-          {/* Search & Filter Bar */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row gap-2.5">
+          {/* Pencarian & Filter */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
                 <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari nama perusahaan, kategori, catatan, tag, atau nama file..."
+                  placeholder="Cari dokumen, perusahaan, tag..."
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:bg-white focus:border-emerald-500"
                 />
                 {searchQuery && (
@@ -1012,31 +899,28 @@ export default function DocumentScannerModule({
                 )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="relative flex-1 sm:flex-initial">
-                  <Calendar className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <select
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(e.target.value)}
-                    className="w-full sm:w-auto bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-7 py-2 text-xs font-bold text-slate-700 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                  >
-                    <option value="ALL">Semua Bulan / Tahun</option>
-                    {availableMonths.map((ym) => (
-                      <option key={ym} value={ym}>
-                        {formatMonthKeyLabel(ym)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="relative shrink-0">
+                <Calendar className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  className="w-full sm:w-auto bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-7 py-2 text-xs font-bold text-slate-700 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {availableMonths.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {formatMonthKeyLabel(ym)}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 
-            {/* Category Filter Chips */}
-            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap scrollbar-none pb-0.5">
               <button
                 type="button"
                 onClick={() => setSelectedCategory('ALL')}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold border whitespace-nowrap cursor-pointer transition-all ${
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold border whitespace-nowrap cursor-pointer ${
                   selectedCategory === 'ALL'
                     ? 'bg-slate-800 text-white border-slate-800'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -1052,9 +936,9 @@ export default function DocumentScannerModule({
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedCategory(cat.id)}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border whitespace-nowrap cursor-pointer transition-all flex items-center gap-1.5 ${
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
                       active
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                     }`}
                   >
@@ -1075,29 +959,19 @@ export default function DocumentScannerModule({
             </div>
           </div>
 
-          {/* Archive Grid / Empty State */}
+          {/* Daftar Arsip */}
           {loadingArchive ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-12 flex flex-col items-center justify-center text-slate-400 gap-2">
-              <Loader2 className="h-7 w-7 animate-spin text-emerald-500" />
-              <span className="text-xs font-bold">Memuat arsip scanner lokal...</span>
+            <div className="bg-white border border-slate-200 rounded-2xl p-10 flex items-center justify-center">
+              <Loader2 className="h-6 w-6 animate-spin text-emerald-500" />
             </div>
           ) : filteredDocuments.length === 0 ? (
-            <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 sm:p-12 text-center flex flex-col items-center gap-3">
-              <div className="h-14 w-14 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-600 flex items-center justify-center">
-                <Camera className="h-7 w-7" />
-              </div>
-              <div className="space-y-1 max-w-md">
-                <h3 className="text-sm sm:text-base font-extrabold text-slate-800">
-                  {documents.length === 0
-                    ? 'Belum Ada Arsip Hasil Scan di Perangkat Ini'
-                    : 'Tidak Ada Dokumen yang Cocok dengan Filter'}
-                </h3>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  {documents.length === 0
-                    ? 'Mulai pindai BAP, surat evaluasi, SKP, atau invoice langsung dari kamera HP, pilih foto galeri, atau tarik & lepas gambar ke halaman ini.'
-                    : 'Coba ubah kata kunci pencarian, kategori, atau pilihan bulan/tahun.'}
-                </p>
-              </div>
+            <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center flex flex-col items-center gap-3">
+              <Camera className="h-8 w-8 text-emerald-600" />
+              <p className="text-xs font-bold text-slate-600">
+                {documents.length === 0
+                  ? 'Belum ada dokumen tersimpan. Tekan Scan Baru atau tarik foto ke sini.'
+                  : 'Dokumen tidak ditemukan.'}
+              </p>
               {documents.length === 0 ? (
                 <button
                   type="button"
@@ -1106,10 +980,10 @@ export default function DocumentScannerModule({
                     setCaptureReturnStage('archive');
                     setStage('capture');
                   }}
-                  className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-5 py-2.5 rounded-xl shadow-md cursor-pointer active:scale-95"
+                  className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl cursor-pointer active:scale-95"
                 >
                   <Plus className="h-4 w-4" />
-                  <span>Mulai Scan Pertama</span>
+                  <span>Scan Baru</span>
                 </button>
               ) : (
                 <button
@@ -1119,41 +993,36 @@ export default function DocumentScannerModule({
                     setSelectedCategory('ALL');
                     setSelectedMonth('ALL');
                   }}
-                  className="text-xs font-extrabold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-4 py-2 rounded-xl cursor-pointer"
+                  className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3.5 py-1.5 rounded-xl cursor-pointer"
                 >
                   Reset Filter
                 </button>
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {filteredDocuments.map((doc) => {
                 const catMeta = getScannerCategoryMeta(doc.category);
                 return (
                   <div
                     key={doc.id}
-                    className="bg-white border border-slate-200 hover:border-emerald-300 rounded-2xl p-3.5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3"
+                    className="bg-white border border-slate-200 hover:border-emerald-300 rounded-2xl p-3.5 shadow-2xs flex flex-col justify-between gap-3"
                   >
                     <div className="flex gap-3 min-w-0">
-                      {/* Cover Thumbnail */}
                       <button
                         type="button"
                         onClick={() => handleReopenArchiveForEdit(doc.id)}
-                        className="relative w-20 h-26 shrink-0 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-pointer group"
-                        title="Klik untuk buka & edit ulang halaman"
+                        className="relative w-[72px] h-24 shrink-0 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-pointer"
                       >
                         <CoverThumbnail blob={doc.coverThumbBlob} title={doc.title} />
-                        <span className="absolute bottom-1 right-1 bg-slate-900/80 text-white text-[9.5px] font-black px-1.5 py-0.5 rounded-md">
-                          {doc.pageCount} hal
+                        <span className="absolute bottom-1 right-1 bg-black/75 text-white text-[9.5px] font-black px-1.5 py-0.5 rounded">
+                          {doc.pageCount}
                         </span>
                       </button>
 
-                      {/* Metadata Summary */}
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${catMeta.badgeClass}`}
-                          >
+                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${catMeta.badgeClass}`}>
                             {catMeta.shortLabel}
                           </span>
                           <span className="text-[10px] font-bold text-slate-400">
@@ -1161,47 +1030,31 @@ export default function DocumentScannerModule({
                           </span>
                         </div>
 
-                        <h4
-                          className="text-xs sm:text-sm font-extrabold text-slate-800 line-clamp-2 leading-snug"
-                          title={doc.title}
-                        >
+                        <h4 className="text-xs sm:text-sm font-extrabold text-slate-800 line-clamp-2 leading-snug">
                           {doc.title}
                         </h4>
 
-                        <p
-                          className="text-[10.5px] font-mono text-slate-500 truncate"
-                          title={doc.generatedFileName}
-                        >
+                        <p className="text-[10.5px] font-mono text-slate-500 truncate" title={doc.generatedFileName}>
                           {doc.generatedFileName}
                         </p>
 
                         {doc.tags && doc.tags.length > 0 && (
-                          <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                            {doc.tags.slice(0, 4).map((t) => (
-                              <span
-                                key={t}
-                                className="text-[9.5px] font-bold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-md"
-                              >
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {doc.tags.slice(0, 3).map((t) => (
+                              <span key={t} className="text-[9.5px] font-bold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
                                 #{t}
                               </span>
                             ))}
                           </div>
                         )}
-
-                        <p className="text-[10px] text-slate-400 font-medium pt-0.5 truncate">
-                          Pemindai: <strong className="text-slate-600">{doc.createdBy}</strong> ·{' '}
-                          {doc.sync?.status === 'synced' ? 'Tersinkron Drive' : 'Lokal'}
-                        </p>
                       </div>
                     </div>
 
-                    {/* Card Action Buttons */}
-                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                    <div className="pt-2.5 border-t border-slate-100 flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleOpenQuickExport(doc.id)}
                         className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer active:scale-95"
-                        title="Kirim PDF/JPG ke WhatsApp atau ubah kualitas"
                       >
                         <Send className="h-3.5 w-3.5" />
                         <span>Kirim WA</span>
@@ -1211,27 +1064,25 @@ export default function DocumentScannerModule({
                         type="button"
                         onClick={() => handleInstantDownloadPdf(doc.id)}
                         className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95"
-                        title="Unduh langsung PDF bersih"
+                        title="Unduh PDF"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span className="hidden xs:inline">PDF</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleReopenArchiveForEdit(doc.id)}
-                        className="px-2.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-200 text-slate-700 hover:text-emerald-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95"
-                        title="Edit ulang halaman, filter, urutan, atau tambah halaman"
+                        className="px-2.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95"
+                        title="Edit"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
-                        <span>Edit</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleDeleteArchive(doc)}
-                        className="p-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-slate-400 hover:text-rose-600 cursor-pointer active:scale-95"
-                        title="Hapus arsip dari perangkat"
+                        className="p-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 text-slate-400 hover:text-rose-600 cursor-pointer active:scale-95"
+                        title="Hapus"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1244,12 +1095,12 @@ export default function DocumentScannerModule({
         </>
       )}
 
-      {/* Modal Simpan & Ekspor (dari alur Scan/Edit) */}
       <SaveExportModal
         isOpen={saveModalOpen}
         mode="save-and-export"
         initialIntent={saveModalIntent}
-        pageBlobs={activeWorkingBlobs}
+        pageCount={workingPages.length}
+        resolveExportBlobs={handleResolveWorkingExportBlobs}
         initialMetadata={
           editingDoc
             ? {
@@ -1270,12 +1121,12 @@ export default function DocumentScannerModule({
         onClose={() => setSaveModalOpen(false)}
       />
 
-      {/* Modal Cepat Ekspor & Kirim WA (dari kartu arsip tersimpan) */}
       <SaveExportModal
         isOpen={Boolean(quickExportDoc)}
         mode="quick-export"
         initialIntent="whatsapp"
-        pageBlobs={quickExportDoc?.pageBlobs || []}
+        pageCount={quickExportDoc?.pageBlobs.length || 0}
+        resolveExportBlobs={async () => quickExportDoc?.pageBlobs || []}
         initialMetadata={
           quickExportDoc
             ? {

@@ -11,7 +11,6 @@ import {
   Maximize2,
   RotateCw,
   Scan,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -57,25 +56,31 @@ export default function CornerCropEditor({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const activePageIdRef = useRef<string>(activePage?.id || '');
+  const cornersRef = useRef<QuadCorners>(corners);
+  cornersRef.current = corners;
 
-  // Sinkron saat pindah halaman
+  const pendingDragPosRef = useRef<{ idx: number; clientX: number; clientY: number } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!activePage) return;
-    activePageIdRef.current = activePage.id;
     setCorners(activePage.corners);
+    cornersRef.current = activePage.corners;
     setRotation(activePage.rotation);
   }, [activePage?.id]);
 
-  // Buat & bersihkan ObjectURL foto asli
   useEffect(() => {
     if (!activePage?.originalBlob) return;
     const url = URL.createObjectURL(activePage.originalBlob);
     setImageUrl(url);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
+    return () => URL.revokeObjectURL(url);
   }, [activePage?.originalBlob]);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+    };
+  }, []);
 
   const measureImageBounds = useCallback(() => {
     const container = containerRef.current;
@@ -99,53 +104,50 @@ export default function CornerCropEditor({
     return () => window.removeEventListener('resize', measureImageBounds);
   }, [measureImageBounds, imageUrl]);
 
-  // Render kaca pembesar (Magnifier Loupe) 2.8x secara presisi saat sudut digeser
-  useEffect(() => {
-    if (draggingIdx === null) return;
+  const drawLoupe = useCallback((idx: number, quad: QuadCorners) => {
     const canvas = loupeCanvasRef.current;
     const img = imgRef.current;
     if (!canvas || !img || !img.complete || img.naturalWidth === 0) return;
 
-    const pt = corners[draggingIdx];
+    const pt = quad[idx];
     if (!pt) return;
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const size = 124;
-    canvas.width = size * dpr;
-    canvas.height = size * dpr;
+    const size = 120;
+    const targetPx = Math.round(size * dpr);
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.save();
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, size, size);
 
     const natW = img.naturalWidth;
     const natH = img.naturalHeight;
-    const zoomSpan = Math.max(90, Math.min(natW, natH) * 0.16);
-    const srcCx = pt.x * natW;
-    const srcCy = pt.y * natH;
-    const sx = srcCx - zoomSpan * 0.5;
-    const sy = srcCy - zoomSpan * 0.5;
+    const zoomSpan = Math.max(84, Math.min(natW, natH) * 0.15);
+    const sx = pt.x * natW - zoomSpan * 0.5;
+    const sy = pt.y * natH - zoomSpan * 0.5;
 
     ctx.drawImage(img, sx, sy, zoomSpan, zoomSpan, 0, 0, size, size);
 
-    // Gambar dua garis tepi dokumen di dalam loupe agar pelurusan pinggir kertas makin akurat
-    const prevPt = corners[(draggingIdx + 3) % 4];
-    const nextPt = corners[(draggingIdx + 1) % 4];
-    const scaleX = size / zoomSpan;
-    const scaleY = size / zoomSpan;
+    const prevPt = quad[(idx + 3) % 4];
+    const nextPt = quad[(idx + 1) % 4];
+    const scale = size / zoomSpan;
     const toLoupe = (p: NormalizedPoint) => ({
-      x: (p.x * natW - sx) * scaleX,
-      y: (p.y * natH - sy) * scaleY,
+      x: (p.x * natW - sx) * scale,
+      y: (p.y * natH - sy) * scale,
     });
 
     const pCur = toLoupe(pt);
     const pPrev = toLoupe(prevPt);
     const pNext = toLoupe(nextPt);
 
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.9)';
+    ctx.strokeStyle = 'rgba(16, 185, 129, 0.95)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(pPrev.x, pPrev.y);
@@ -153,9 +155,8 @@ export default function CornerCropEditor({
     ctx.lineTo(pNext.x, pNext.y);
     ctx.stroke();
 
-    // Crosshair presisi di tengah loupe
     const mid = size * 0.5;
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(mid - 14, mid);
@@ -170,10 +171,16 @@ export default function CornerCropEditor({
 
     ctx.fillStyle = '#10b981';
     ctx.beginPath();
-    ctx.arc(mid, mid, 3.2, 0, Math.PI * 2);
+    ctx.arc(mid, mid, 3, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-  }, [draggingIdx, corners]);
+  }, []);
+
+  useEffect(() => {
+    if (draggingIdx !== null) {
+      drawLoupe(draggingIdx, corners);
+    }
+  }, [draggingIdx, corners, drawLoupe]);
 
   const commitCurrentPage = useCallback(
     (nextCorners: QuadCorners, nextRot: PageRotation) => {
@@ -183,29 +190,40 @@ export default function CornerCropEditor({
     [activePage, onUpdatePageCorners]
   );
 
-  const updateCornerFromClientPos = useCallback(
+  const flushDragPosition = useCallback(() => {
+    rafIdRef.current = null;
+    const pending = pendingDragPosRef.current;
+    if (!pending) return;
+    pendingDragPosRef.current = null;
+
+    const img = imgRef.current;
+    if (!img) return;
+    const iRect = img.getBoundingClientRect();
+    if (iRect.width <= 0 || iRect.height <= 0) return;
+
+    const nx = clamp01((pending.clientX - iRect.left) / iRect.width);
+    const ny = clamp01((pending.clientY - iRect.top) / iRect.height);
+
+    const prev = cornersRef.current;
+    const next: QuadCorners = [
+      { ...prev[0] },
+      { ...prev[1] },
+      { ...prev[2] },
+      { ...prev[3] },
+    ];
+    next[pending.idx] = { x: nx, y: ny };
+    cornersRef.current = next;
+    setCorners(next);
+  }, []);
+
+  const scheduleCornerMove = useCallback(
     (idx: number, clientX: number, clientY: number) => {
-      const container = containerRef.current;
-      const img = imgRef.current;
-      if (!container || !img) return;
-      const iRect = img.getBoundingClientRect();
-      if (iRect.width <= 0 || iRect.height <= 0) return;
-
-      const nx = clamp01((clientX - iRect.left) / iRect.width);
-      const ny = clamp01((clientY - iRect.top) / iRect.height);
-
-      setCorners((prev) => {
-        const next: QuadCorners = [
-          { ...prev[0] },
-          { ...prev[1] },
-          { ...prev[2] },
-          { ...prev[3] },
-        ];
-        next[idx] = { x: nx, y: ny };
-        return next;
-      });
+      pendingDragPosRef.current = { idx, clientX, clientY };
+      if (rafIdRef.current === null) {
+        rafIdRef.current = requestAnimationFrame(flushDragPosition);
+      }
     },
-    []
+    [flushDragPosition]
   );
 
   const handlePointerDownHandle = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
@@ -217,30 +235,36 @@ export default function CornerCropEditor({
       // ignore
     }
     setDraggingIdx(idx);
-    updateCornerFromClientPos(idx, e.clientX, e.clientY);
+    scheduleCornerMove(idx, e.clientX, e.clientY);
   };
 
   const handlePointerMoveHandle = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
     if (draggingIdx !== idx) return;
     e.preventDefault();
-    updateCornerFromClientPos(idx, e.clientX, e.clientY);
+    scheduleCornerMove(idx, e.clientX, e.clientY);
   };
 
   const handlePointerUpHandle = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
     if (draggingIdx !== idx) return;
     e.preventDefault();
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      flushDragPosition();
+    }
     setDraggingIdx(null);
-    commitCurrentPage(corners, rotation);
+    commitCurrentPage(cornersRef.current, rotation);
   };
 
   const handleResetAuto = () => {
     if (!activePage) return;
     const auto = activePage.autoDetectedCorners;
+    cornersRef.current = auto;
     setCorners(auto);
     commitCurrentPage(auto, rotation);
   };
 
   const handleFullFrame = () => {
+    cornersRef.current = FULL_FRAME_CORNERS;
     setCorners(FULL_FRAME_CORNERS);
     commitCurrentPage(FULL_FRAME_CORNERS, rotation);
   };
@@ -248,20 +272,19 @@ export default function CornerCropEditor({
   const handleRotate90 = () => {
     const nextRot = (((rotation + 90) % 360) as PageRotation);
     setRotation(nextRot);
-    commitCurrentPage(corners, nextRot);
+    commitCurrentPage(cornersRef.current, nextRot);
   };
 
   const handleSwitchPage = (nextIndex: number) => {
-    commitCurrentPage(corners, rotation);
+    commitCurrentPage(cornersRef.current, rotation);
     setActiveIdx(Math.max(0, Math.min(pages.length - 1, nextIndex)));
   };
 
   const handleFinish = () => {
-    commitCurrentPage(corners, rotation);
+    commitCurrentPage(cornersRef.current, rotation);
     onDone();
   };
 
-  // Posisi Kaca Pembesar cerdas: selalu di atas/seberang sudut yang ditarik agar tidak tertutup jari
   const loupePositionStyle = useMemo<React.CSSProperties>(() => {
     if (draggingIdx === null || !imgRect) return {};
     const pt = corners[draggingIdx];
@@ -269,9 +292,10 @@ export default function CornerCropEditor({
     const py = imgRect.top + pt.y * imgRect.height;
     const showRight = pt.x < 0.5;
     const showBelow = py < 145;
+    const maxLeft = (containerRef.current?.clientWidth || 360) - 134;
     return {
-      left: Math.max(10, Math.min(px + (showRight ? 26 : -150), (containerRef.current?.clientWidth || 360) - 138)),
-      top: showBelow ? py + 32 : py - 148,
+      left: Math.max(12, Math.min(px + (showRight ? 28 : -148), maxLeft)),
+      top: showBelow ? py + 32 : py - 146,
     };
   }, [draggingIdx, corners, imgRect]);
 
@@ -284,86 +308,74 @@ export default function CornerCropEditor({
     : '';
 
   return (
-    <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col">
-      {/* Header */}
-      <div className="px-4 py-3 sm:px-5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 flex-wrap">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-sm sm:text-base font-extrabold text-slate-800 tracking-tight">
-              Rapikan 4 Sudut Kertas
-            </h3>
-            {activePage.autoDetected ? (
-              <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                <Sparkles className="h-3 w-3" /> Auto-Crop Terdeteksi
-              </span>
-            ) : (
-              <span className="text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
-                Geser 4 titik ke ujung kertas
-              </span>
-            )}
-          </div>
-          <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-            Tarik lingkaran hijau di setiap sudut — kaca pembesar otomatis muncul di dekat jari.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {pages.length > 1 && (
-            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl px-1.5 py-1">
-              <button
-                type="button"
-                disabled={activeIdx === 0}
-                onClick={() => handleSwitchPage(activeIdx - 1)}
-                className="p-1 rounded-lg hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                title="Halaman sebelumnya"
-              >
-                <ChevronLeft className="h-4 w-4 text-slate-700" />
-              </button>
-              <span className="text-xs font-extrabold text-slate-700 px-1.5 font-mono">
-                {activeIdx + 1}/{pages.length}
-              </span>
-              <button
-                type="button"
-                disabled={activeIdx >= pages.length - 1}
-                onClick={() => handleSwitchPage(activeIdx + 1)}
-                className="p-1 rounded-lg hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                title="Halaman berikutnya"
-              >
-                <ChevronRight className="h-4 w-4 text-slate-700" />
-              </button>
-            </div>
-          )}
+    <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col select-none">
+      {/* Top Bar */}
+      <div className="px-3 sm:px-5 pt-[calc(0.65rem+env(safe-area-inset-top))] pb-2.5 bg-slate-900/95 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2">
           {onCancel && (
             <button
               type="button"
               onClick={onCancel}
-              className="p-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-500 cursor-pointer"
+              className="h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer active:scale-95"
               title="Batal"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4.5 w-4.5" />
             </button>
           )}
+          <h3 className="text-sm font-extrabold text-white">Rapikan Sudut</h3>
         </div>
+
+        {pages.length > 1 && (
+          <div className="flex items-center gap-1 bg-white/10 rounded-full px-1.5 py-0.5">
+            <button
+              type="button"
+              disabled={activeIdx === 0}
+              onClick={() => handleSwitchPage(activeIdx - 1)}
+              className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="text-xs font-extrabold font-mono px-1.5">
+              {activeIdx + 1}/{pages.length}
+            </span>
+            <button
+              type="button"
+              disabled={activeIdx >= pages.length - 1}
+              onClick={() => handleSwitchPage(activeIdx + 1)}
+              className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={handleFinish}
+          className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold px-4 py-2 rounded-full cursor-pointer active:scale-95"
+        >
+          <Check className="h-4 w-4" />
+          <span>Lanjut</span>
+        </button>
       </div>
 
-      {/* Interactive Crop Canvas Area */}
+      {/* Full-Viewport Interactive Crop Area */}
       <div
         ref={containerRef}
-        className="relative bg-slate-900 select-none flex items-center justify-center p-4 sm:p-6 min-h-[380px] h-[56vh] sm:h-[62vh] overflow-hidden"
+        className="relative flex-1 min-h-0 bg-slate-950 flex items-center justify-center p-5 sm:p-8 overflow-hidden"
         style={{ touchAction: 'none' }}
       >
         {imageUrl && (
           <img
             ref={imgRef}
             src={imageUrl}
-            alt="Foto dokumen sumber"
+            alt="Dokumen"
             onLoad={measureImageBounds}
             draggable={false}
-            className="max-w-full max-h-full object-contain rounded-sm shadow-2xl pointer-events-none select-none"
+            className="max-w-full max-h-full object-contain rounded-sm pointer-events-none select-none"
           />
         )}
 
-        {/* Darkened Outside Mask + Quad Lines SVG */}
         {imgRect && (
           <svg className="absolute inset-0 w-full h-full pointer-events-none">
             <defs>
@@ -377,12 +389,12 @@ export default function CornerCropEditor({
               y="0"
               width="100%"
               height="100%"
-              fill="rgba(2, 6, 23, 0.56)"
+              fill="rgba(2, 6, 23, 0.6)"
               mask="url(#aksara-crop-mask)"
             />
             <polygon
               points={polygonPoints}
-              fill="rgba(16, 185, 129, 0.06)"
+              fill="rgba(16, 185, 129, 0.05)"
               stroke="#10b981"
               strokeWidth="2.5"
               strokeLinejoin="round"
@@ -390,7 +402,6 @@ export default function CornerCropEditor({
           </svg>
         )}
 
-        {/* 4 Draggable Corner Handles (44px thumb target) */}
         {imgRect &&
           corners.map((pt, idx) => {
             const left = imgRect.left + pt.x * imgRect.width;
@@ -401,7 +412,7 @@ export default function CornerCropEditor({
               <button
                 key={idx}
                 type="button"
-                aria-label={`Sudut ${CORNER_LABELS[idx]}`}
+                aria-label={CORNER_LABELS[idx]}
                 onPointerDown={(e) => handlePointerDownHandle(idx, e)}
                 onPointerMove={(e) => handlePointerMoveHandle(idx, e)}
                 onPointerUp={(e) => handlePointerUpHandle(idx, e)}
@@ -411,73 +422,56 @@ export default function CornerCropEditor({
                   top: `${top}px`,
                   touchAction: 'none',
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center cursor-grab active:cursor-grabbing z-20 focus:outline-none"
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 flex items-center justify-center cursor-grab active:cursor-grabbing z-20 focus:outline-none"
               >
                 <span
-                  className={`rounded-full border-[3px] border-white shadow-lg transition-transform ${
+                  className={`rounded-full border-[3px] border-white shadow-lg ${
                     isActiveHandle
-                      ? 'w-7 h-7 bg-emerald-400 scale-110 ring-4 ring-emerald-400/40'
-                      : 'w-5 h-5 bg-emerald-500 hover:scale-110'
+                      ? 'w-7 h-7 bg-emerald-400 ring-4 ring-emerald-400/35'
+                      : 'w-5 h-5 bg-emerald-500'
                   }`}
                 />
               </button>
             );
           })}
 
-        {/* Magnifier Loupe (Kaca Pembesar) */}
         {draggingIdx !== null && imgRect && (
-          <div
-            style={loupePositionStyle}
-            className="absolute z-30 pointer-events-none flex flex-col items-center gap-1"
-          >
-            <div className="w-[124px] h-[124px] rounded-full overflow-hidden border-[3px] border-emerald-400 shadow-2xl ring-4 ring-slate-950/60 bg-slate-950">
+          <div style={loupePositionStyle} className="absolute z-30 pointer-events-none">
+            <div className="w-[120px] h-[120px] rounded-full overflow-hidden border-[3px] border-emerald-400 shadow-2xl bg-slate-950">
               <canvas ref={loupeCanvasRef} className="w-full h-full block" />
             </div>
-            <span className="bg-slate-950/85 text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-500/40">
-              {CORNER_LABELS[draggingIdx]}
-            </span>
           </div>
         )}
       </div>
 
-      {/* Bottom Controls Bar */}
-      <div className="px-4 py-3 sm:px-5 border-t border-slate-200 bg-white flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2 flex-wrap">
+      {/* Bottom Thumb Toolbar */}
+      <div className="px-4 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-slate-900/95 border-t border-white/10 shrink-0">
+        <div className="max-w-lg mx-auto grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={handleResetAuto}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer active:scale-95"
+            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-bold cursor-pointer active:scale-95"
           >
-            <Scan className="h-3.5 w-3.5 text-emerald-600" />
-            <span>Auto-Crop</span>
+            <Scan className="h-4 w-4 text-emerald-400" />
+            <span>Auto</span>
           </button>
           <button
             type="button"
             onClick={handleFullFrame}
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer active:scale-95"
+            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-bold cursor-pointer active:scale-95"
           >
-            <Maximize2 className="h-3.5 w-3.5 text-slate-600" />
+            <Maximize2 className="h-4 w-4 text-white/80" />
             <span>Penuh</span>
           </button>
           <button
             type="button"
             onClick={handleRotate90}
-            className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer active:scale-95"
-            title="Putar hasil 90° searah jarum jam"
+            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/18 text-white text-xs font-bold cursor-pointer active:scale-95"
           >
-            <RotateCw className="h-3.5 w-3.5 text-slate-600" />
-            <span>Putar{rotation ? ` (${rotation}°)` : ''}</span>
+            <RotateCw className="h-4 w-4 text-white/80" />
+            <span>{rotation ? `${rotation}°` : 'Putar'}</span>
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={handleFinish}
-          className="w-full sm:w-auto flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-5 py-2.5 rounded-xl shadow-md cursor-pointer active:scale-95"
-        >
-          <Check className="h-4 w-4" />
-          <span>Luruskan &amp; Pilih Filter</span>
-        </button>
       </div>
     </div>
   );

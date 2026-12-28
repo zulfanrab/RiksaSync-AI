@@ -5,9 +5,11 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Building2,
   Calendar,
   Check,
+  CheckCircle2,
   Download,
   ExternalLink,
   FileImage,
@@ -18,8 +20,6 @@ import {
   Send,
   Tag,
   X,
-  CheckCircle2,
-  AlertCircle,
 } from 'lucide-react';
 import {
   SCANNER_CATEGORIES,
@@ -58,11 +58,13 @@ interface SaveExportModalProps {
   isOpen: boolean;
   mode: 'save-and-export' | 'quick-export';
   initialIntent?: 'save' | 'whatsapp';
-  pageBlobs: Blob[];
+  pageCount: number;
+  /** Dipanggil tepat sebelum ekspor agar halaman dirender di resolusi tajam sesuai preset */
+  resolveExportBlobs: (quality: PdfQualityPreset, onProgress?: (pct: number, label: string) => void) => Promise<Blob[]>;
   initialMetadata?: Partial<SaveExportMetadataInput>;
   clientSuggestions?: string[];
   activeUser?: string | null;
-  onSaveArchive?: (meta: SaveExportMetadataInput) => Promise<void>;
+  onSaveArchive?: (meta: SaveExportMetadataInput, onProgress?: (pct: number, label: string) => void) => Promise<Blob[]>;
   onClose: () => void;
 }
 
@@ -70,7 +72,8 @@ export default function SaveExportModal({
   isOpen,
   mode,
   initialIntent = 'save',
-  pageBlobs,
+  pageCount,
+  resolveExportBlobs,
   initialMetadata,
   clientSuggestions = [],
   activeUser,
@@ -92,14 +95,12 @@ export default function SaveExportModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
-  // Khusus iOS Safari bila jeda generate PDF membatalkan user-gesture Web Share
   const [pendingNativeShare, setPendingNativeShare] = useState<{
     files: File[];
     title: string;
     text: string;
   } | null>(null);
 
-  // Khusus Desktop / browser tanpa Web Share Files
   const [desktopFallback, setDesktopFallback] = useState<{
     whatsappUrl: string;
     captionCopied: boolean;
@@ -161,8 +162,8 @@ export default function SaveExportModal({
   );
 
   const estimatedBytes = useMemo(
-    () => estimatePdfSizeBytes(pageBlobs.length, quality),
-    [pageBlobs.length, quality]
+    () => estimatePdfSizeBytes(pageCount, quality),
+    [pageCount, quality]
   );
 
   if (!isOpen) return null;
@@ -183,15 +184,18 @@ export default function SaveExportModal({
     setErrorMsg(null);
     setSavedNotice(null);
     setIsBusy(true);
-    setBusyLabel('Menyimpan ke arsip lokal...');
-    setBusyProgress(50);
+    setBusyProgress(10);
+    setBusyLabel('Menyimpan...');
     try {
-      await onSaveArchive(collectMeta());
+      await onSaveArchive(collectMeta(), (pct, label) => {
+        setBusyProgress(pct);
+        setBusyLabel(label);
+      });
       setBusyProgress(100);
-      setSavedNotice('Dokumen berhasil disimpan ke Arsip Lokal.');
-      setTimeout(() => onClose(), 450);
+      setSavedNotice('Tersimpan di arsip.');
+      setTimeout(() => onClose(), 380);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menyimpan arsip lokal.');
+      setErrorMsg(err?.message || 'Gagal menyimpan arsip.');
     } finally {
       setIsBusy(false);
     }
@@ -207,39 +211,44 @@ export default function SaveExportModal({
 
     try {
       const meta = collectMeta();
+      let readyBlobs: Blob[];
+
       if (mode === 'save-and-export' && onSaveArchive) {
-        setBusyLabel('Menyimpan ke arsip lokal...');
-        await onSaveArchive(meta);
-        setSavedNotice('Tersimpan di Arsip Lokal.');
+        readyBlobs = await onSaveArchive(meta, (pct, label) => {
+          setBusyProgress(Math.round(pct * 0.55));
+          setBusyLabel(label);
+        });
+      } else {
+        readyBlobs = await resolveExportBlobs(meta.exportSettings.quality, (pct, label) => {
+          setBusyProgress(Math.round(pct * 0.5));
+          setBusyLabel(label);
+        });
       }
 
       const { blob: pdfBlob, sizeBytes } = await buildCleanPdfBlob({
-        pageBlobs,
+        pageBlobs: readyBlobs,
         settings: meta.exportSettings,
         title: meta.title,
         author: activeUser || 'AksaraSync',
         onProgress: (pct, label) => {
-          setBusyProgress(pct);
+          setBusyProgress(55 + Math.round(pct * 0.45));
           setBusyLabel(label);
         },
       });
 
       if (action === 'download') {
         downloadBlobFile(pdfBlob, meta.generatedFileName);
-        setSavedNotice(
-          `PDF bersih diunduh (${formatBytesCompact(sizeBytes)} · ${pageBlobs.length} halaman).`
-        );
+        setSavedNotice(`PDF diunduh (${formatBytesCompact(sizeBytes)}).`);
         return;
       }
 
-      // Action: Kirim ke WhatsApp
       const pdfFile = new File([pdfBlob], meta.generatedFileName, { type: 'application/pdf' });
       const captionText = buildWhatsappCaption({
         category: meta.category,
         partyName: meta.partyName,
         documentDate: meta.documentDate,
         notes: meta.notes,
-        pageCount: pageBlobs.length,
+        pageCount: readyBlobs.length,
         fileName: meta.generatedFileName,
       });
 
@@ -252,7 +261,7 @@ export default function SaveExportModal({
       });
 
       if (outcome.status === 'shared') {
-        setSavedNotice('Berhasil diteruskan ke menu Share / WhatsApp.');
+        setSavedNotice('Berhasil diteruskan ke WhatsApp.');
       } else if (outcome.status === 'needs-gesture') {
         setPendingNativeShare({
           files: outcome.files,
@@ -279,22 +288,26 @@ export default function SaveExportModal({
     setIsBusy(true);
     try {
       const meta = collectMeta();
-      if (mode === 'save-and-export' && onSaveArchive) {
-        setBusyLabel('Menyimpan ke arsip lokal...');
-        await onSaveArchive(meta);
-      }
+      const readyBlobs =
+        mode === 'save-and-export' && onSaveArchive
+          ? await onSaveArchive(meta, (pct, label) => {
+              setBusyProgress(Math.round(pct * 0.55));
+              setBusyLabel(label);
+            })
+          : await resolveExportBlobs(meta.exportSettings.quality);
+
       const res = await exportPagesAsJpg({
-        pageBlobs,
+        pageBlobs: readyBlobs,
         baseFileName: meta.generatedFileName,
         quality: meta.exportSettings.quality,
         onProgress: (pct, label) => {
-          setBusyProgress(pct);
+          setBusyProgress(55 + Math.round(pct * 0.45));
           setBusyLabel(label);
         },
       });
-      setSavedNotice(`Ekspor JPG selesai: ${res.fileName}`);
+      setSavedNotice(`JPG diunduh: ${res.fileName}`);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal mengekspor JPG.');
+      setErrorMsg(err?.message || 'Gagal ekspor JPG.');
     } finally {
       setIsBusy(false);
     }
@@ -305,7 +318,7 @@ export default function SaveExportModal({
     const res = await triggerDirectNativeShare(pendingNativeShare);
     if (res === 'shared') {
       setPendingNativeShare(null);
-      setSavedNotice('File berhasil dibagikan!');
+      setSavedNotice('Berhasil dibagikan.');
     } else if (res === 'failed') {
       const f = pendingNativeShare.files[0];
       if (f) downloadBlobFile(f, f.name);
@@ -321,23 +334,17 @@ export default function SaveExportModal({
   return (
     <div
       {...backdropProps}
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs overflow-y-auto flex items-start sm:items-center justify-center p-2.5 sm:p-4"
+      className="fixed inset-0 z-[60] bg-slate-900/55 overflow-y-auto flex items-start sm:items-center justify-center p-2.5 sm:p-4"
     >
       <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Modal Header */}
-        <div className="px-4 py-3.5 sm:px-5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-2 rounded-xl bg-emerald-100 border border-emerald-200 text-emerald-700 shrink-0">
-              <FolderArchive className="h-4.5 w-4.5" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-extrabold text-slate-800 truncate">
-                {mode === 'quick-export' ? 'Ekspor PDF & Kirim WhatsApp' : 'Simpan Arsip & Kirim Dokumen'}
-              </h3>
-              <p className="text-[11px] text-slate-500 font-medium truncate">
-                {pageBlobs.length} halaman · PDF bersih 100% tanpa watermark
-              </p>
-            </div>
+        {/* Header Ringkas */}
+        <div className="px-4 py-3 sm:px-5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <FolderArchive className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-800 truncate">
+              {mode === 'quick-export' ? 'Ekspor & Kirim' : 'Simpan & Kirim'}
+            </h3>
+            <span className="text-[11px] font-bold text-slate-500">· {pageCount} hal</span>
           </div>
           <button
             type="button"
@@ -349,15 +356,14 @@ export default function SaveExportModal({
           </button>
         </div>
 
-        {/* Modal Body */}
+        {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-          {/* Metadata Form (tampil penuh di mode save-and-export, ringkas di quick-export) */}
           {mode === 'save-and-export' && (
-            <div className="space-y-3.5">
-              {/* Kategori Kantor */}
+            <div className="space-y-3">
+              {/* Kategori */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider block">
-                  1. Kategori Dokumen Kantor
+                  Kategori
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                   {SCANNER_CATEGORIES.map((cat) => {
@@ -367,17 +373,13 @@ export default function SaveExportModal({
                         key={cat.id}
                         type="button"
                         onClick={() => setCategory(cat.id)}
-                        className={`text-left px-2.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                        className={`text-left px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer flex items-center gap-1.5 ${
                           active
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
                             : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
                         }`}
                       >
-                        <span
-                          className={`h-2 w-2 rounded-full shrink-0 ${
-                            active ? 'bg-white' : cat.dotClass
-                          }`}
-                        />
+                        <span className={`h-2 w-2 rounded-full shrink-0 ${active ? 'bg-white' : cat.dotClass}`} />
                         <span className="truncate">{cat.shortLabel}</span>
                       </button>
                     );
@@ -385,12 +387,12 @@ export default function SaveExportModal({
                 </div>
               </div>
 
-              {/* Nama Perusahaan / Pihak & Tanggal */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Perusahaan & Tanggal */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2 space-y-1">
                   <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1">
                     <Building2 className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Nama Perusahaan / Pihak</span>
+                    <span>Perusahaan / Pihak</span>
                   </label>
                   <input
                     type="text"
@@ -412,7 +414,7 @@ export default function SaveExportModal({
                 <div className="space-y-1">
                   <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1">
                     <Calendar className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Tanggal Dokumen</span>
+                    <span>Tanggal</span>
                   </label>
                   <input
                     type="date"
@@ -423,17 +425,17 @@ export default function SaveExportModal({
                 </div>
               </div>
 
-              {/* Catatan Singkat & Tag */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Catatan & Tag */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider block">
-                    Catatan Singkat (Masuk ke Nama File)
+                    Catatan
                   </label>
                   <input
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Mis: Crane 10T / TTD Basah / Termin 1"
+                    placeholder="Mis: Crane 10T / Termin 1"
                     className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -441,120 +443,87 @@ export default function SaveExportModal({
                 <div className="space-y-1">
                   <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1">
                     <Tag className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>Tag Opsional (pisahkan koma)</span>
+                    <span>Tag</span>
                   </label>
                   <input
                     type="text"
                     value={tagsText}
                     onChange={(e) => setTagsText(e.target.value)}
-                    placeholder="Mis: PAA, urgent, arsip-2026"
+                    placeholder="Pisahkan koma (opsional)"
                     className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
-              {/* Pratinjau Nama File Otomatis */}
-              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-[10px] font-extrabold text-emerald-700 uppercase tracking-wider block">
-                    Nama File Otomatis
-                  </span>
-                  <p className="text-xs font-mono font-bold text-slate-800 truncate mt-0.5">
-                    {generatedFileName}
-                  </p>
-                </div>
-                <FileText className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
+              {/* Preview Nama File */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-mono font-bold text-slate-700 truncate">{generatedFileName}</p>
+                <FileText className="h-4 w-4 text-emerald-600 shrink-0" />
               </div>
             </div>
           )}
 
           {mode === 'quick-export' && (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block">
-                  File Arsip
-                </span>
-                <p className="text-xs font-mono font-bold text-slate-800 truncate mt-0.5">
-                  {generatedFileName}
-                </p>
-              </div>
-              <span className="text-[11px] font-extrabold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg shrink-0">
-                {pageBlobs.length} Hal
+            <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <p className="text-xs font-mono font-bold text-slate-800 truncate">{generatedFileName}</p>
+              <span className="text-[11px] font-extrabold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-lg shrink-0">
+                {pageCount} Hal
               </span>
             </div>
           )}
 
-          {/* Pengaturan Ukuran Halaman & Kualitas PDF */}
+          {/* Pengaturan PDF */}
           <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
-                Pengaturan PDF Tanpa Watermark
+                Format PDF
               </span>
-              <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                Estimasi ~{formatBytesCompact(estimatedBytes)}
+              <span className="text-[11px] font-mono font-bold text-emerald-700">
+                ~{formatBytesCompact(estimatedBytes)}
               </span>
             </div>
 
-            {/* Ukuran Halaman */}
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                Ukuran Halaman
-              </span>
-              <div className="grid grid-cols-3 gap-2">
-                {PDF_PAGE_SIZE_PRESETS.map((sz) => {
-                  const active = pageSize === sz.id;
-                  return (
-                    <button
-                      key={sz.id}
-                      type="button"
-                      onClick={() => setPageSize(sz.id)}
-                      className={`px-2.5 py-2 rounded-xl border text-center transition-all cursor-pointer ${
-                        active
-                          ? 'bg-slate-800 text-white border-slate-800 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="text-xs font-extrabold block">{sz.label}</span>
-                      <span className={`text-[9.5px] block mt-0.5 ${active ? 'text-slate-300' : 'text-slate-400'}`}>
-                        {sz.desc}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {PDF_PAGE_SIZE_PRESETS.map((sz) => {
+                const active = pageSize === sz.id;
+                return (
+                  <button
+                    key={sz.id}
+                    type="button"
+                    onClick={() => setPageSize(sz.id)}
+                    className={`px-2.5 py-2 rounded-xl border text-center cursor-pointer ${
+                      active
+                        ? 'bg-slate-800 text-white border-slate-800'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="text-xs font-extrabold block">{sz.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Kualitas / Kompresi */}
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                Kualitas &amp; Ukuran File
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {PDF_QUALITY_PRESETS.map((q) => {
-                  const active = quality === q.id;
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => setQuality(q.id)}
-                      className={`px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
-                        active
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50/50'
-                      }`}
-                    >
-                      <span className="text-xs font-extrabold block">{q.label}</span>
-                      <span className={`text-[10px] block mt-0.5 leading-snug ${active ? 'text-emerald-100' : 'text-slate-500'}`}>
-                        {q.shortDesc}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {PDF_QUALITY_PRESETS.map((q) => {
+                const active = quality === q.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => setQuality(q.id)}
+                    className={`px-2.5 py-2 rounded-xl border text-center cursor-pointer ${
+                      active
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50/50'
+                    }`}
+                  >
+                    <span className="text-xs font-extrabold block">{q.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Progress Bar */}
           {isBusy && (
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-1.5">
               <div className="flex items-center justify-between text-xs font-bold text-emerald-800">
@@ -565,15 +534,11 @@ export default function SaveExportModal({
                 <span className="font-mono">{busyProgress}%</span>
               </div>
               <div className="h-1.5 bg-emerald-200/70 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-emerald-600 transition-all duration-200"
-                  style={{ width: `${busyProgress}%` }}
-                />
+                <div className="h-full bg-emerald-600 transition-all duration-150" style={{ width: `${busyProgress}%` }} />
               </div>
             </div>
           )}
 
-          {/* Error Banner */}
           {errorMsg && (
             <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-3.5 py-2.5 text-xs font-bold flex items-start gap-2">
               <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
@@ -581,7 +546,6 @@ export default function SaveExportModal({
             </div>
           )}
 
-          {/* Saved / Success Notice */}
           {savedNotice && (
             <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-3.5 py-2.5 text-xs font-bold flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -589,55 +553,38 @@ export default function SaveExportModal({
             </div>
           )}
 
-          {/* iOS 1-Tap Native Share Continuation Banner */}
           {pendingNativeShare && (
-            <div className="bg-emerald-600 text-white rounded-2xl p-4 space-y-2.5 shadow-md">
-              <p className="text-xs font-bold leading-relaxed">
-                PDF bersih sudah siap! Ketuk tombol di bawah untuk langsung membuka menu Share HP dan pilih WhatsApp:
-              </p>
-              <button
-                type="button"
-                onClick={handleDirectIosShareTap}
-                className="w-full flex items-center justify-center gap-2 bg-white text-emerald-800 hover:bg-emerald-50 text-xs font-black px-4 py-2.5 rounded-xl shadow cursor-pointer active:scale-95"
-              >
-                <Send className="h-4 w-4" />
-                <span>File Siap · Ketuk untuk Kirim ke WhatsApp</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleDirectIosShareTap}
+              className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black px-4 py-3 rounded-xl shadow cursor-pointer active:scale-95"
+            >
+              <Send className="h-4 w-4" />
+              <span>Ketuk untuk Kirim ke WhatsApp</span>
+            </button>
           )}
 
-          {/* Desktop Fallback Banner (Download PDF + Pintasan WhatsApp Web) */}
           {desktopFallback && (
-            <div className="bg-sky-50 border border-sky-200 rounded-2xl p-3.5 space-y-2.5">
-              <div className="space-y-0.5">
-                <p className="text-xs font-extrabold text-sky-900 flex items-center gap-1.5">
-                  <Check className="h-4 w-4 text-emerald-600 shrink-0" />
-                  <span>PDF berhasil diunduh: {desktopFallback.fileName}</span>
-                </p>
-                <p className="text-[11px] text-sky-800 font-medium leading-relaxed">
-                  Browser desktop belum mendukung kirim lampiran otomatis ke WhatsApp.
-                  {desktopFallback.captionCopied
-                    ? ' Keterangan dokumen sudah disalin ke clipboard — tinggal buka WhatsApp Web lalu lampirkan file PDF yang baru diunduh.'
-                    : ' Buka WhatsApp Web lalu tarik file PDF yang baru diunduh ke chat tujuan.'}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={desktopFallback.whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-3.5 py-2 rounded-xl shadow-xs"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Buka WhatsApp Web</span>
-                </a>
-              </div>
+            <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p className="text-xs font-bold text-sky-900 flex items-center gap-1.5">
+                <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>PDF diunduh{desktopFallback.captionCopied ? ' · teks disalin' : ''}</span>
+              </p>
+              <a
+                href={desktopFallback.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-3.5 py-2 rounded-xl shrink-0"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Buka WhatsApp Web</span>
+              </a>
             </div>
           )}
         </div>
 
-        {/* Footer Action Buttons */}
-        <div className="px-4 py-3.5 sm:px-5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shrink-0">
+        {/* Footer */}
+        <div className="px-4 py-3 sm:px-5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -645,8 +592,8 @@ export default function SaveExportModal({
               onClick={() => handleExportPdf('download')}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-40"
             >
-              <Download className="h-3.5 w-3.5 text-slate-600" />
-              <span>Unduh PDF</span>
+              <Download className="h-3.5 w-3.5" />
+              <span>PDF</span>
             </button>
             <button
               type="button"
@@ -654,8 +601,8 @@ export default function SaveExportModal({
               onClick={handleExportJpg}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-40"
             >
-              <FileImage className="h-3.5 w-3.5 text-slate-600" />
-              <span>Ekspor JPG</span>
+              <FileImage className="h-3.5 w-3.5" />
+              <span>JPG</span>
             </button>
           </div>
 
@@ -667,22 +614,22 @@ export default function SaveExportModal({
                 onClick={handleOnlySave}
                 className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl text-xs font-extrabold cursor-pointer disabled:opacity-40 active:scale-95 ${
                   initialIntent === 'save'
-                    ? 'bg-slate-800 hover:bg-slate-900 text-white shadow-sm'
+                    ? 'bg-slate-800 hover:bg-slate-900 text-white'
                     : 'bg-white hover:bg-slate-100 text-slate-800 border border-slate-300'
                 }`}
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>Simpan Arsip</span>
+                <span>Simpan</span>
               </button>
             )}
             <button
               type="button"
               disabled={isBusy}
               onClick={() => handleExportPdf('whatsapp')}
-              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-md cursor-pointer disabled:opacity-40 active:scale-95"
+              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40 active:scale-95"
             >
               <Send className="h-3.5 w-3.5" />
-              <span>{mode === 'save-and-export' ? 'Simpan & Kirim WA' : 'Kirim ke WhatsApp'}</span>
+              <span>Kirim WA</span>
             </button>
           </div>
         </div>

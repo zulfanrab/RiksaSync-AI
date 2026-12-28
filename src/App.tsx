@@ -647,6 +647,12 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     if (didAutoRouteAttendanceRef.current) return;
     didAutoRouteAttendanceRef.current = true;
 
+    // Hormati deep-link tab eksplisit (?tab=scanner / ?tab=meeting)
+    if (typeof window !== 'undefined') {
+      const explicitTab = new URLSearchParams(window.location.search).get('tab');
+      if (explicitTab === 'scanner' || explicitTab === 'meeting') return;
+    }
+
     try {
       const wibDay = getWibDayOfWeek(new Date());
       // Minggu = libur operasional, tetap di Kalender
@@ -2054,7 +2060,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           </div>
         )}
         
-        {/* Welcome Section */}
+        {/* Welcome Section (disembunyikan khusus di tab Scanner agar layar arsip langsung lega) */}
+        {activeTab !== 'scanner' && (
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 bg-white border border-slate-200 p-4 sm:p-6 rounded-2xl shadow-sm">
           <div>
             <div className="flex items-center gap-1.5">
@@ -2119,6 +2126,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </button>
           </div>
         </div>
+        )}
 
         {/* Desktop Tab Bar (Di HP navigasi utama menggunakan Bottom Navigation Dock agar layar lebih lega) */}
         <div className="hidden md:flex items-center gap-1.5 border-b border-slate-200 pb-px overflow-x-auto scrollbar-none">
