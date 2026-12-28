@@ -155,24 +155,52 @@ export default function CaptureSheet({
     }
 
     try {
+      const hasImageCapture =
+        typeof window !== 'undefined' && typeof (window as any).ImageCapture === 'function';
+
       let stream: MediaStream;
       try {
-        // Dual-tier standar Chromium Android: Preview ringan 720p (60fps mulus tanpa bikin Android lag!)
-        // + foto jepretan tajam tetap diambil resolusi penuh via ImageCapture.takePhoto()
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { min: 640, ideal: 1280, max: 1920 },
-            height: { min: 480, ideal: 720, max: 1080 },
-            frameRate: { ideal: 30, max: 30 },
-          },
-        });
+        if (hasImageCapture) {
+          // Android Chrome / Desktop Chrome: Preview ringan 720p (bebas lag di Android!)
+          // sementara foto jepretan tajam 2480px tetap diambil via hardware ImageCapture.takePhoto()
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { min: 640, ideal: 1280, max: 1920 },
+              height: { min: 480, ideal: 720, max: 1080 },
+              frameRate: { ideal: 30, max: 30 },
+            },
+          });
+        } else {
+          // iPhone / iOS Safari (tidak punya ImageCapture): minta stream 4:3 tajam 1920x1440 (~2.76MP)
+          // agar hasil jepretan iPhone setajam CamScanner (bukan 720p buram) & tetap mulus di GPU Apple!
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920, max: 2560 },
+              height: { ideal: 1440, max: 1920 },
+              frameRate: { ideal: 30, max: 30 },
+            },
+          });
+        }
       } catch {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: { facingMode: { ideal: 'environment' } },
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: { ideal: 'environment' } },
+          });
+        }
       }
 
       if (myReq !== reqIdRef.current || !isActive) {
@@ -184,7 +212,7 @@ export default function CaptureSheet({
       const videoTrack = stream.getVideoTracks()[0];
 
       // Pre-init ImageCapture & cache photoSettings 1x di awal (bukan saat tombol jepret ditekan!)
-      if (videoTrack && typeof (window as any).ImageCapture === 'function') {
+      if (videoTrack && hasImageCapture) {
         try {
           const ic = new (window as any).ImageCapture(videoTrack);
           imageCaptureRef.current = ic;
@@ -193,8 +221,8 @@ export default function CaptureSheet({
               .then((pCaps: any) => {
                 if (myReq !== reqIdRef.current) return;
                 if (pCaps?.imageWidth?.max) {
-                  // 2400px = ketajaman ~280 DPI A4, 4x lebih cepat diproses daripada 12MP-50MP
-                  const targetW = Math.min(2400, pCaps.imageWidth.max);
+                  // 2480px = ketajaman ~300 DPI A4, tetap cepat diproses daripada 12MP-50MP
+                  const targetW = Math.min(2480, pCaps.imageWidth.max);
                   const minW = pCaps.imageWidth.min || 640;
                   cachedPhotoSettingsRef.current = { imageWidth: Math.max(minW, targetW) };
                 }
@@ -266,18 +294,18 @@ export default function CaptureSheet({
     return () => window.removeEventListener('resize', measureVideoRect);
   }, [measureVideoRect]);
 
-  // Live Auto-Crop Preview ringan (kanvas 220px di Web Worker pada stream 720p -> bebas lag!)
+  // Live Auto-Crop Preview ringan (kanvas 240px di Web Worker setiap 500ms -> bebas lag di Android & iOS!)
   useEffect(() => {
     if (!isActive || mode !== 'camera' || !cameraReady) return;
     let alive = true;
     let missStreak = 0;
 
     const timer = setInterval(async () => {
-      if (!alive || isCapturingRef.current || !videoRef.current) return;
+      if (!alive || document.hidden || isCapturingRef.current || !videoRef.current) return;
       const res = await detectCornersFromVideoElement(videoRef.current);
       if (!alive) return;
 
-      if (res && res.detected && res.confidence >= 0.42) {
+      if (res && res.detected && res.confidence >= 0.44) {
         missStreak = 0;
         setLiveCorners((prev) => (prev ? lerpCorners(prev, res.corners, 0.5) : res.corners));
       } else {
@@ -286,7 +314,7 @@ export default function CaptureSheet({
           setLiveCorners(null);
         }
       }
-    }, 450);
+    }, 500);
 
     return () => {
       alive = false;
@@ -424,21 +452,20 @@ export default function CaptureSheet({
     try {
       let capturedBlob: Blob | null = null;
 
-      // 1. Dual-tier Hardware Still-Capture (~2400px) dengan pengaman timeout 1.4 detik
+      // 1. Dual-tier Hardware Still-Capture (~2480px) dengan pengaman timeout 2.4 detik
+      //    (hanya downgrade permanen bila driver benar-benar gagal/timeout, bukan karena autofokus 1.3 detik!)
       if (
         !takePhotoSlowRef.current &&
         imageCaptureRef.current &&
         typeof imageCaptureRef.current.takePhoto === 'function'
       ) {
-        const startedAt = Date.now();
         try {
-          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1400));
+          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2400));
           const photoPromise: Promise<Blob | null> = imageCaptureRef.current
             .takePhoto(cachedPhotoSettingsRef.current)
             .catch(() => null);
           capturedBlob = await Promise.race([photoPromise, timeoutPromise]);
-          const elapsed = Date.now() - startedAt;
-          if (!capturedBlob || elapsed > 1250) {
+          if (!capturedBlob) {
             takePhotoSlowRef.current = true;
           }
         } catch {
@@ -574,11 +601,11 @@ export default function CaptureSheet({
             <button
               type="button"
               onClick={() => nativeCameraInputRef.current?.click()}
-              className="h-10 px-3 rounded-full bg-white/12 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
-              title="Buka aplikasi kamera bawaan HP (resolusi & autofokus paling tajam)"
+              className="h-10 px-2.5 sm:px-3 rounded-full bg-white/12 hover:bg-white/20 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
+              title="Buka kamera bawaan HP (resolusi penuh & autofokus HDR)"
             >
-              <Smartphone className="h-4 w-4 text-emerald-300" />
-              <span className="hidden xs:inline">Kamera HP</span>
+              <Smartphone className="h-4 w-4 text-emerald-300 shrink-0" />
+              <span>Kamera HP</span>
             </button>
           </div>
         </div>

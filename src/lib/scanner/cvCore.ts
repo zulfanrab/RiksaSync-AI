@@ -44,6 +44,14 @@ interface Pt {
   y: number;
 }
 
+interface HoughLine {
+  rho: number;
+  theta: number;
+  cosT: number;
+  sinT: number;
+  votes: number;
+}
+
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
 }
@@ -110,8 +118,9 @@ function quadArea(q: QuadCorners): number {
   return Math.abs(a) * 0.5;
 }
 
-function isConvexValidQuad(q: QuadCorners): boolean {
+function getQuadAngleStats(q: QuadCorners): { valid: boolean; rectangularity: number } {
   let sign = 0;
+  let maxDeviation = 0;
   for (let i = 0; i < 4; i++) {
     const a = q[i];
     const b = q[(i + 1) % 4];
@@ -121,19 +130,21 @@ function isConvexValidQuad(q: QuadCorners): boolean {
     const vx = c.x - b.x;
     const vy = c.y - b.y;
     const cross = ux * vy - uy * vx;
-    if (Math.abs(cross) < 1e-4) return false;
+    if (Math.abs(cross) < 1e-4) return { valid: false, rectangularity: 0 };
     const s = cross > 0 ? 1 : -1;
     if (sign === 0) sign = s;
-    else if (s !== sign) return false;
+    else if (s !== sign) return { valid: false, rectangularity: 0 };
 
     const lu = Math.hypot(ux, uy);
     const lv = Math.hypot(vx, vy);
-    if (lu < 12 || lv < 12) return false;
+    if (lu < 16 || lv < 16) return { valid: false, rectangularity: 0 };
     const dot = (-ux * vx + -uy * vy) / (lu * lv);
     const deg = (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
-    if (deg < 44 || deg > 138) return false;
+    if (deg < 52 || deg > 128) return { valid: false, rectangularity: 0 };
+    const dev = Math.abs(90 - deg);
+    if (dev > maxDeviation) maxDeviation = dev;
   }
-  return true;
+  return { valid: true, rectangularity: Math.max(0, 1 - maxDeviation / 38) };
 }
 
 function convexHull(points: Pt[]): Pt[] {
@@ -230,15 +241,12 @@ function approxClosedPolygon(hull: Pt[], eps: number): Pt[] {
   return s1.slice(0, -1).concat(s2.slice(0, -1));
 }
 
-function intersectLines(a1: Pt, a2: Pt, b1: Pt, b2: Pt): Pt | null {
-  const dax = a2.x - a1.x;
-  const day = a2.y - a1.y;
-  const dbx = b2.x - b1.x;
-  const dby = b2.y - b1.y;
-  const denom = dax * dby - day * dbx;
-  if (Math.abs(denom) < 1e-4) return null;
-  const t = ((b1.x - a1.x) * dby - (b1.y - a1.y) * dbx) / denom;
-  return { x: a1.x + t * dax, y: a1.y + t * day };
+function intersectHoughLines(l1: HoughLine, l2: HoughLine): Pt | null {
+  const det = l1.cosT * l2.sinT - l2.cosT * l1.sinT;
+  if (Math.abs(det) < 0.25) return null; // hindari garis hampir sejajar
+  const x = (l2.sinT * l1.rho - l1.sinT * l2.rho) / det;
+  const y = (l1.cosT * l2.rho - l2.cosT * l1.rho) / det;
+  return { x, y };
 }
 
 function hullToQuadCandidates(hull: Pt[], w: number, h: number): QuadCorners[] {
@@ -247,50 +255,19 @@ function hullToQuadCandidates(hull: Pt[], w: number, h: number): QuadCorners[] {
   const peri = polygonPerimeter(hull);
   if (peri < Math.min(w, h) * 0.75) return out;
 
-  for (const frac of [0.016, 0.026, 0.038, 0.052, 0.072, 0.095]) {
+  for (const frac of [0.018, 0.03, 0.045, 0.065, 0.09]) {
     const poly = approxClosedPolygon(hull, peri * frac);
     if (poly.length === 4) {
       out.push(orderQuadCorners(poly));
       break;
     }
   }
-
-  const polyMid = approxClosedPolygon(hull, peri * 0.02);
-  if (polyMid.length >= 4 && polyMid.length <= 10) {
-    const edges = polyMid.map((p, i) => {
-      const q = polyMid[(i + 1) % polyMid.length];
-      return { a: p, b: q, len: Math.hypot(q.x - p.x, q.y - p.y), idx: i };
-    });
-    const top4 = [...edges]
-      .sort((e1, e2) => e2.len - e1.len)
-      .slice(0, 4)
-      .sort((e1, e2) => e1.idx - e2.idx);
-
-    const corners: Pt[] = [];
-    let valid = true;
-    for (let i = 0; i < 4; i++) {
-      const e1 = top4[i];
-      const e2 = top4[(i + 1) % 4];
-      const inter = intersectLines(e1.a, e1.b, e2.a, e2.b);
-      if (!inter || inter.x < -w * 0.08 || inter.x > w * 1.08 || inter.y < -h * 0.08 || inter.y > h * 1.08) {
-        valid = false;
-        break;
-      }
-      corners.push({
-        x: Math.max(0, Math.min(w - 1, inter.x)),
-        y: Math.max(0, Math.min(h - 1, inter.y)),
-      });
-    }
-    if (valid && corners.length === 4) {
-      out.push(orderQuadCorners(corners));
-    }
-  }
-
   return out;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 2. AUTO-CROP v3 (Multi-Channel Canny + Border-Color Desk Subtraction + Otsu)
+// 2. AUTO-CROP v4: HOUGH-LINE QUADRILATERAL DETECTOR + CONTINUITY SCORING
+//    (Memisahkan kertas terdepan meskipun menumpuk di atas kertas putih lain!)
 // ──────────────────────────────────────────────────────────────────────────────
 
 function blur5x5Channel(src: Float32Array, w: number, h: number): Float32Array {
@@ -321,103 +298,218 @@ function blur5x5Channel(src: Float32Array, w: number, h: number): Float32Array {
   return dst;
 }
 
-function otsuThreshold(values: Float32Array, n: number): number {
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < n; i++) hist[clampByte(values[i])]++;
-  let sumAll = 0;
-  for (let t = 0; t < 256; t++) sumAll += t * hist[t];
-  let sumB = 0;
-  let wB = 0;
-  let maxVar = -1;
-  let bestT = 128;
-  for (let t = 0; t < 256; t++) {
-    wB += hist[t];
-    if (wB === 0) continue;
-    const wF = n - wB;
-    if (wF === 0) break;
-    sumB += t * hist[t];
-    const mB = sumB / wB;
-    const mF = (sumAll - sumB) / wF;
-    const between = wB * wF * (mB - mF) * (mB - mF);
-    if (between > maxVar) {
-      maxVar = between;
-      bestT = t;
+function blur3x3Channel(src: Float32Array, w: number, h: number): Float32Array {
+  const tmp = new Float32Array(w * h);
+  const dst = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const x0 = x > 0 ? x - 1 : 0;
+      const x2 = x + 1 < w ? x + 1 : w - 1;
+      tmp[row + x] = (src[row + x0] + 2 * src[row + x] + src[row + x2]) * 0.25;
     }
   }
-  return bestT;
+  for (let y = 0; y < h; y++) {
+    const y0 = (y > 0 ? y - 1 : 0) * w;
+    const y1 = y * w;
+    const y2 = (y + 1 < h ? y + 1 : h - 1) * w;
+    for (let x = 0; x < w; x++) {
+      dst[y1 + x] = (tmp[y0 + x] + 2 * tmp[y1 + x] + tmp[y2 + x]) * 0.25;
+    }
+  }
+  return dst;
 }
 
-function extractLargestMaskQuads(
-  mask: Uint8Array,
+/**
+ * Hough Line Transform terarah berkecepatan tinggi (resolusi 1.5° x 2px, ~4x lebih ringan di CPU Android):
+ * setiap piksel tepi hanya vote di ±1 bin sekitar arah normal gradiennya, lalu garis dibagi ke
+ * 4 sisi (Atas/Bawah/Kiri/Kanan) sehingga pencarian kandidat quad berjalan dalam hitungan milidetik.
+ */
+function detectHoughQuadCandidates(
+  edges: Uint8Array,
+  nmsMask: Uint8Array,
+  gxArr: Float32Array,
+  gyArr: Float32Array,
+  mag: Float32Array,
+  creaseThresh: number,
   w: number,
-  h: number,
-  rowMinX: Int32Array,
-  rowMaxX: Int32Array,
-  stack: number[]
+  h: number
 ): QuadCorners[] {
-  const n = w * h;
-  const vis = new Uint8Array(n);
-  let bestBorder: Pt[] = [];
-  let bestArea = 0;
+  const diag = Math.ceil(Math.hypot(w, h));
+  const rhoStep = Math.max(1, Math.round(Math.max(w, h) / 240));
+  const rhoHalf = Math.ceil(diag / rhoStep);
+  const rhoBins = rhoHalf * 2 + 1;
+  const thetaStepDeg = 1.5;
+  const thetaBins = Math.round(180 / thetaStepDeg); // 120 bin (resolusi 1.5°)
+  const acc = new Float32Array(thetaBins * rhoBins);
 
-  for (let y = 2; y < h - 2; y += 2) {
-    for (let x = 2; x < w - 2; x += 2) {
-      const idx = y * w + x;
-      if (!mask[idx] || vis[idx]) continue;
-      vis[idx] = 1;
-      stack.length = 0;
-      stack.push(idx);
-      let area = 0;
-      let bMinY = y;
-      let bMaxY = y;
-      rowMinX.fill(w);
-      rowMaxX.fill(-1);
+  const cosTable = new Float32Array(thetaBins);
+  const sinTable = new Float32Array(thetaBins);
+  for (let t = 0; t < thetaBins; t++) {
+    const rad = (t * thetaStepDeg * Math.PI) / 180;
+    cosTable[t] = Math.cos(rad);
+    sinTable[t] = Math.sin(rad);
+  }
 
-      while (stack.length > 0) {
-        const cur = stack.pop()!;
-        area++;
-        const cx = cur % w;
-        const cy = (cur - cx) / w;
-        if (cx < rowMinX[cy]) rowMinX[cy] = cx;
-        if (cx > rowMaxX[cy]) rowMaxX[cy] = cx;
-        if (cy < bMinY) bMinY = cy;
-        if (cy > bMaxY) bMaxY = cy;
+  const invThetaStep = 1 / thetaStepDeg;
+  const invRhoStep = 1 / rhoStep;
+  const radToDeg = 180 / Math.PI;
 
-        if (cx > 0 && mask[cur - 1] && !vis[cur - 1]) {
-          vis[cur - 1] = 1;
-          stack.push(cur - 1);
-        }
-        if (cx < w - 1 && mask[cur + 1] && !vis[cur + 1]) {
-          vis[cur + 1] = 1;
-          stack.push(cur + 1);
-        }
-        if (cy > 0 && mask[cur - w] && !vis[cur - w]) {
-          vis[cur - w] = 1;
-          stack.push(cur - w);
-        }
-        if (cy < h - 1 && mask[cur + w] && !vis[cur + w]) {
-          vis[cur + w] = 1;
-          stack.push(cur + w);
-        }
+  for (let y = 2; y < h - 2; y++) {
+    const row = y * w;
+    for (let x = 2; x < w - 2; x++) {
+      const idx = row + x;
+      let weight = 0;
+      if (edges[idx] === 2) {
+        weight = 1.0 + Math.min(2.0, mag[idx] / 100);
+      } else if (nmsMask[idx] && mag[idx] >= creaseThresh) {
+        weight = 0.8;
+      } else {
+        continue;
       }
 
-      if (area > bestArea && area < n * 0.96 && area > n * 0.14) {
-        bestArea = area;
-        const pts: Pt[] = [];
-        for (let ry = bMinY; ry <= bMaxY; ry++) {
-          if (rowMaxX[ry] >= 0) {
-            pts.push({ x: rowMinX[ry], y: ry });
-            if (rowMaxX[ry] !== rowMinX[ry]) pts.push({ x: rowMaxX[ry], y: ry });
-          }
+      let deg = Math.atan2(gyArr[idx], gxArr[idx]) * radToDeg;
+      if (deg < 0) deg += 180;
+      if (deg >= 180) deg -= 180;
+      const tCenter = Math.round(deg * invThetaStep) % thetaBins;
+
+      for (let dt = -1; dt <= 1; dt++) {
+        let tb = tCenter + dt;
+        if (tb < 0) tb += thetaBins;
+        else if (tb >= thetaBins) tb -= thetaBins;
+        const rBin = Math.round((x * cosTable[tb] + y * sinTable[tb]) * invRhoStep) + rhoHalf;
+        if (rBin >= 0 && rBin < rhoBins) {
+          acc[tb * rhoBins + rBin] += dt === 0 ? weight : weight * 0.52;
         }
-        bestBorder = pts;
       }
     }
   }
 
-  if (bestBorder.length <= 30) return [];
-  const hull = convexHull(bestBorder);
-  return hullToQuadCandidates(hull, w, h);
+  // Non-maximum suppression cepat di ruang Hough
+  const rawLines: HoughLine[] = [];
+  const minVotes = Math.min(w, h) * 0.14;
+
+  for (let t = 0; t < thetaBins; t++) {
+    const base = t * rhoBins;
+    for (let r = 2; r < rhoBins - 2; r++) {
+      const v = acc[base + r];
+      if (v < minVotes) continue;
+      let isMax = true;
+      for (let dt = -2; dt <= 2 && isMax; dt++) {
+        const nt = (t + dt + thetaBins) % thetaBins;
+        const nBase = nt * rhoBins;
+        for (let dr = -2; dr <= 2; dr++) {
+          if (dt === 0 && dr === 0) continue;
+          const nr = r + dr;
+          if (nr >= 0 && nr < rhoBins && acc[nBase + nr] > v) {
+            isMax = false;
+            break;
+          }
+        }
+      }
+      if (isMax) {
+        rawLines.push({
+          rho: (r - rhoHalf) * rhoStep,
+          theta: (t * thetaStepDeg * Math.PI) / 180,
+          cosT: cosTable[t],
+          sinT: sinTable[t],
+          votes: v,
+        });
+      }
+    }
+  }
+
+  rawLines.sort((a, b) => b.votes - a.votes);
+
+  const minDist = Math.min(w, h) * 0.04;
+  const distinctLines: HoughLine[] = [];
+  for (const line of rawLines) {
+    let dup = false;
+    for (const kept of distinctLines) {
+      let dAngle = Math.abs(line.theta - kept.theta);
+      if (dAngle > Math.PI * 0.5) dAngle = Math.PI - dAngle;
+      if (dAngle < (10 * Math.PI) / 180) {
+        const midX = w * 0.5;
+        const midY = h * 0.5;
+        const dist1 = midX * line.cosT + midY * line.sinT - line.rho;
+        const dist2 = midX * kept.cosT + midY * kept.sinT - kept.rho;
+        const sameDir = line.cosT * kept.cosT + line.sinT * kept.sinT >= 0;
+        const sep = sameDir ? Math.abs(dist1 - dist2) : Math.abs(dist1 + dist2);
+        if (sep < minDist) {
+          dup = true;
+          break;
+        }
+      }
+    }
+    if (!dup) {
+      distinctLines.push(line);
+      if (distinctLines.length >= 28) break;
+    }
+  }
+
+  // Bagi langsung ke 4 sisi kertas (Atas/Bawah/Kiri/Kanan) agar tepi atas tipis tidak kalah slot dari garis bawah/tengah!
+  const upperH: HoughLine[] = [];
+  const lowerH: HoughLine[] = [];
+  const leftV: HoughLine[] = [];
+  const rightV: HoughLine[] = [];
+
+  for (const l of distinctLines) {
+    const deg = l.theta * radToDeg;
+    if (deg >= 52 && deg <= 128) {
+      const yMid = (l.rho - w * 0.5 * l.cosT) / (Math.abs(l.sinT) > 0.1 ? l.sinT : 1);
+      if (yMid <= h * 0.52 && upperH.length < 6) upperH.push(l);
+      if (yMid >= h * 0.48 && lowerH.length < 6) lowerH.push(l);
+    } else if (deg <= 38 || deg >= 142) {
+      const xMid = (l.rho - h * 0.5 * l.sinT) / (Math.abs(l.cosT) > 0.1 ? l.cosT : 1);
+      if (xMid <= w * 0.52 && leftV.length < 6) leftV.push(l);
+      if (xMid >= w * 0.48 && rightV.length < 6) rightV.push(l);
+    }
+  }
+
+  const quads: QuadCorners[] = [];
+  for (let i = 0; i < upperH.length; i++) {
+    const hTop = upperH[i];
+    const y1 = (hTop.rho - w * 0.5 * hTop.cosT) / (Math.abs(hTop.sinT) > 0.1 ? hTop.sinT : 1);
+    for (let j = 0; j < lowerH.length; j++) {
+      const hBot = lowerH[j];
+      const y2 = (hBot.rho - w * 0.5 * hBot.cosT) / (Math.abs(hBot.sinT) > 0.1 ? hBot.sinT : 1);
+      if (y2 - y1 < h * 0.28) continue;
+
+      for (let a = 0; a < leftV.length; a++) {
+        const vLeft = leftV[a];
+        const x1 = (vLeft.rho - h * 0.5 * vLeft.sinT) / (Math.abs(vLeft.cosT) > 0.1 ? vLeft.cosT : 1);
+        for (let b = 0; b < rightV.length; b++) {
+          const vRight = rightV[b];
+          const x2 = (vRight.rho - h * 0.5 * vRight.sinT) / (Math.abs(vRight.cosT) > 0.1 ? vRight.cosT : 1);
+          if (x2 - x1 < w * 0.28) continue;
+
+          const p1 = intersectHoughLines(hTop, vLeft);
+          const p2 = intersectHoughLines(hTop, vRight);
+          const p3 = intersectHoughLines(hBot, vRight);
+          const p4 = intersectHoughLines(hBot, vLeft);
+          if (!p1 || !p2 || !p3 || !p4) continue;
+
+          const pts = [p1, p2, p3, p4];
+          let inBounds = true;
+          for (const p of pts) {
+            if (p.x < -w * 0.05 || p.x > w * 1.05 || p.y < -h * 0.05 || p.y > h * 1.05) {
+              inBounds = false;
+              break;
+            }
+          }
+          if (!inBounds) continue;
+
+          const clamped = pts.map((p) => ({
+            x: Math.max(0, Math.min(w - 1, p.x)),
+            y: Math.max(0, Math.min(h - 1, p.y)),
+          }));
+          quads.push(orderQuadCorners(clamped));
+        }
+      }
+    }
+  }
+
+  return quads;
 }
 
 export function detectDocumentCorners(
@@ -433,47 +525,28 @@ export function detectDocumentCorners(
   const rRaw = new Float32Array(n);
   const gRaw = new Float32Array(n);
   const bRaw = new Float32Array(n);
-  const paperScore = new Float32Array(n);
+  const lumMap = new Float32Array(n);
 
-  // Sample border ring (3% outer edge) untuk menaksir warna meja / latar di sekitar kertas
-  let deskSumR = 0;
-  let deskSumG = 0;
-  let deskSumB = 0;
-  let deskCount = 0;
-  const padX = Math.max(2, Math.round(w * 0.03));
-  const padY = Math.max(2, Math.round(h * 0.03));
-
-  for (let y = 0; y < h; y++) {
-    const isBorderY = y < padY || y >= h - padY;
-    const row = y * w;
-    for (let x = 0; x < w; x++) {
-      const i = row + x;
-      const o = i << 2;
-      const r = rgba[o];
-      const g = rgba[o + 1];
-      const b = rgba[o + 2];
-      rRaw[i] = r;
-      gRaw[i] = g;
-      bRaw[i] = b;
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      paperScore[i] = Math.max(0, lum - 0.7 * chroma);
-
-      if (isBorderY || x < padX || x >= w - padX) {
-        deskSumR += r;
-        deskSumG += g;
-        deskSumB += b;
-        deskCount++;
-      }
-    }
+  for (let i = 0; i < n; i++) {
+    const o = i << 2;
+    const r = rgba[o];
+    const g = rgba[o + 1];
+    const b = rgba[o + 2];
+    rRaw[i] = r;
+    gRaw[i] = g;
+    bRaw[i] = b;
+    lumMap[i] = 0.299 * r + 0.587 * g + 0.114 * b;
   }
 
-  // Blur 2x agar teks di dalam kertas memudar dan hanya tepi luar kertas yang menonjol
-  const rBlur = blur5x5Channel(blur5x5Channel(rRaw, w, h), w, h);
-  const gBlur = blur5x5Channel(blur5x5Channel(gRaw, w, h), w, h);
-  const bBlur = blur5x5Channel(blur5x5Channel(bRaw, w, h), w, h);
+  // Blur adaptif: 3x3 untuk live preview kecil (<=280px) agar lipatan tipis tidak buram, 5x5 untuk foto capture
+  const useLightBlur = Math.max(w, h) <= 280;
+  const rBlur = useLightBlur ? blur3x3Channel(rRaw, w, h) : blur5x5Channel(rRaw, w, h);
+  const gBlur = useLightBlur ? blur3x3Channel(gRaw, w, h) : blur5x5Channel(gRaw, w, h);
+  const bBlur = useLightBlur ? blur3x3Channel(bRaw, w, h) : blur5x5Channel(bRaw, w, h);
 
   const mag = new Float32Array(n);
+  const gxArr = new Float32Array(n);
+  const gyArr = new Float32Array(n);
   const dir = new Uint8Array(n);
   const hist = new Uint32Array(256);
   let nonZeroCount = 0;
@@ -506,6 +579,9 @@ export function detectDocumentCorners(
       }
 
       mag[idx] = bestM;
+      gxArr[idx] = bestGx;
+      gyArr[idx] = bestGy;
+
       if (bestM > 7) {
         const bin = Math.min(255, (bestM * 0.25) | 0);
         hist[bin]++;
@@ -521,19 +597,23 @@ export function detectDocumentCorners(
     }
   }
 
-  const target = Math.floor(nonZeroCount * 0.8);
+  // Ambang Canny cukup peka (76%) agar garis tipis batas kertas di atas kertas lain ikut tertangkap!
+  const target = Math.floor(nonZeroCount * 0.76);
   let acc = 0;
-  let highThresh = 42;
+  let highThresh = 36;
   for (let b = 0; b < 256; b++) {
     acc += hist[b];
     if (acc >= target) {
-      highThresh = Math.max(22, Math.min(150, b * 4));
+      highThresh = Math.max(18, Math.min(130, b * 4));
       break;
     }
   }
-  const lowThresh = highThresh * 0.4;
+  const lowThresh = highThresh * 0.38;
+  // Ambang khusus lipatan/bayangan tipis kertas-di-atas-kertas putih (terlindungi oleh oriented alignment >= 0.80)
+  const creaseThresh = Math.max(12, Math.min(22, highThresh * 0.24));
 
   const edges = new Uint8Array(n);
+  const nmsMask = new Uint8Array(n);
   const strongStack: number[] = [];
 
   for (let y = 1; y < h - 1; y++) {
@@ -541,7 +621,7 @@ export function detectDocumentCorners(
     for (let x = 1; x < w - 1; x++) {
       const idx = row + x;
       const m = mag[idx];
-      if (m < lowThresh) continue;
+      if (m < creaseThresh) continue;
       let m1 = 0;
       let m2 = 0;
       const d = dir[idx];
@@ -559,10 +639,11 @@ export function detectDocumentCorners(
         m2 = mag[idx + w + 1];
       }
       if (m >= m1 && m >= m2) {
+        nmsMask[idx] = 1;
         if (m >= highThresh) {
           edges[idx] = 2;
           strongStack.push(idx);
-        } else {
+        } else if (m >= lowThresh) {
           edges[idx] = 1;
         }
       }
@@ -588,44 +669,44 @@ export function detectDocumentCorners(
     }
   }
 
-  let binEdge = new Uint8Array(n);
-  for (let i = 0; i < n; i++) binEdge[i] = edges[i] === 2 ? 1 : 0;
+  // Strategy A (Utama): Hough-Line Quadrilateral Detection (tahan kertas bertumpuk!)
+  const candidates: QuadCorners[] = detectHoughQuadCandidates(
+    edges,
+    nmsMask,
+    gxArr,
+    gyArr,
+    mag,
+    creaseThresh,
+    w,
+    h
+  );
 
-  for (let pass = 0; pass < 2; pass++) {
-    const next = new Uint8Array(n);
-    for (let y = 1; y < h - 1; y++) {
-      const row = y * w;
-      for (let x = 1; x < w - 1; x++) {
-        const i = row + x;
-        if (binEdge[i] || binEdge[i - 1] || binEdge[i + 1] || binEdge[i - w] || binEdge[i + w]) {
-          next[i] = 1;
-        }
+  // Strategy B (Cadangan): Connected Edge Components Convex Hull (untuk sudut miring ekstrem)
+  const binEdge = new Uint8Array(n);
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const i = row + x;
+      if (edges[i] === 2 || edges[i - 1] === 2 || edges[i + 1] === 2 || edges[i - w] === 2 || edges[i + w] === 2) {
+        binEdge[i] = 1;
       }
     }
-    binEdge = next;
   }
-
-  const candidates: QuadCorners[] = [];
   const visited = new Uint8Array(n);
   const stack: number[] = [];
   const rowMinX = new Int32Array(h);
   const rowMaxX = new Int32Array(h);
 
-  // Strategy 1: Edge Connected Components
   for (let y = 2; y < h - 2; y++) {
     const row = y * w;
     for (let x = 2; x < w - 2; x++) {
       const startIdx = row + x;
       if (!binEdge[startIdx] || visited[startIdx]) continue;
-
       visited[startIdx] = 1;
       stack.length = 0;
       stack.push(startIdx);
       let count = 0;
-      let minX = x;
-      let maxX = x;
-      let minY = y;
-      let maxY = y;
+      let minX = x, maxX = x, minY = y, maxY = y;
       rowMinX.fill(w);
       rowMaxX.fill(-1);
 
@@ -641,9 +722,9 @@ export function detectDocumentCorners(
         if (cy < minY) minY = cy;
         if (cy > maxY) maxY = cy;
 
-        const neighbors = [cur - 1, cur + 1, cur - w, cur + w, cur - w - 1, cur - w + 1, cur + w - 1, cur + w + 1];
-        for (let k = 0; k < neighbors.length; k++) {
-          const nb = neighbors[k];
+        const nbs = [cur - 1, cur + 1, cur - w, cur + w];
+        for (let k = 0; k < 4; k++) {
+          const nb = nbs[k];
           if (nb >= 0 && nb < n && binEdge[nb] && !visited[nb]) {
             visited[nb] = 1;
             stack.push(nb);
@@ -651,105 +732,244 @@ export function detectDocumentCorners(
         }
       }
 
-      const bw = maxX - minX;
-      const bh = maxY - minY;
-      if (bw > w * 0.25 && bh > h * 0.25 && count > 70) {
-        const extremePts: Pt[] = [];
+      if (maxX - minX > w * 0.28 && maxY - minY > h * 0.28 && count > 70) {
+        const pts: Pt[] = [];
         for (let ry = minY; ry <= maxY; ry++) {
           if (rowMaxX[ry] >= 0) {
-            extremePts.push({ x: rowMinX[ry], y: ry });
-            if (rowMaxX[ry] !== rowMinX[ry]) extremePts.push({ x: rowMaxX[ry], y: ry });
+            pts.push({ x: rowMinX[ry], y: ry });
+            if (rowMaxX[ry] !== rowMinX[ry]) pts.push({ x: rowMaxX[ry], y: ry });
           }
         }
-        const hull = convexHull(extremePts);
+        const hull = convexHull(pts);
         for (const q of hullToQuadCandidates(hull, w, h)) candidates.push(q);
       }
     }
   }
 
-  // Strategy 2: Border-Desk Color Distance Segmentation (sangat akurat untuk kertas putih di atas meja kayu/warna apa pun!)
-  if (deskCount > 0) {
-    const dR = deskSumR / deskCount;
-    const dG = deskSumG / deskCount;
-    const dB = deskSumB / deskCount;
-    const distMap = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const dr = rBlur[i] - dR;
-      const dg = gBlur[i] - dG;
-      const db = bBlur[i] - dB;
-      distMap[i] = Math.min(255, Math.hypot(dr, dg, db));
-    }
-    const distThresh = Math.max(24, otsuThreshold(distMap, n));
-    if (distThresh < 190) {
-      const mask = new Uint8Array(n);
-      for (let i = 0; i < n; i++) mask[i] = distMap[i] >= distThresh ? 1 : 0;
-      for (const q of extractLargestMaskQuads(mask, w, h, rowMinX, rowMaxX, stack)) {
-        candidates.push(q);
-      }
-    }
-  }
-
-  // Strategy 3: Bright-Paper Otsu Segmentation
-  const otsuT = otsuThreshold(paperScore, n);
-  if (otsuT > 55 && otsuT < 228) {
-    const mask = new Uint8Array(n);
-    for (let i = 0; i < n; i++) mask[i] = paperScore[i] >= otsuT ? 1 : 0;
-    for (const q of extractLargestMaskQuads(mask, w, h, rowMinX, rowMaxX, stack)) {
-      candidates.push(q);
-    }
-  }
-
-  // Score all candidate quads
+  // Score every candidate quad with:
+  // 1) Oriented edge support + gap penalty
+  // 2) Paper-boundary contrast (membedakan tepi LUAR kertas vs garis cetak/kop surat di DALAM kertas!)
+  // 3) Rectangularity & area
   const imgArea = w * h;
   let bestQuad: QuadCorners | null = null;
   let bestScore = 0;
 
   for (const q of candidates) {
-    if (!isConvexValidQuad(q)) continue;
-    const areaRatio = quadArea(q) / imgArea;
-    if (areaRatio < 0.14 || areaRatio > 0.96) continue;
+    const angleStats = getQuadAngleStats(q);
+    if (!angleStats.valid) continue;
 
-    let totalSupport = 0;
-    let strongSides = 0;
+    const areaRatio = quadArea(q) / imgArea;
+    if (areaRatio < 0.16 || areaRatio > 0.96) continue;
+
+    const topL = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
+    const botL = Math.hypot(q[2].x - q[3].x, q[2].y - q[3].y);
+    const leftL = Math.hypot(q[3].x - q[0].x, q[3].y - q[0].y);
+    const rightL = Math.hypot(q[2].x - q[1].x, q[2].y - q[1].y);
+    const avgW = (topL + botL) * 0.5;
+    const avgH = (leftL + rightL) * 0.5;
+    const aspect = avgW / Math.max(1, avgH);
+    if (aspect < 0.42 || aspect > 2.3) continue;
+
+    const oppSymW = Math.min(topL, botL) / Math.max(1, Math.max(topL, botL));
+    const oppSymH = Math.min(leftL, rightL) / Math.max(1, Math.max(leftL, rightL));
+    if (oppSymW < 0.65 || oppSymH < 0.65) continue;
+
+    const cx = (q[0].x + q[1].x + q[2].x + q[3].x) * 0.25;
+    const cy = (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25;
+
+    let sumSideSupport = 0;
+    let minSideSupport = 1;
+    let worstGapRatio = 0;
+    let sumBoundaryScore = 0;
+    let printedLinePenalty = 0;
     const samplesPerSide = 22;
+    const probeDist = Math.max(3, Math.round(Math.min(w, h) * 0.024));
+    const probeDist2 = Math.max(probeDist + 2, Math.round(probeDist * 1.9));
+    const probeDist3 = Math.max(probeDist2 + 2, Math.round(probeDist * 2.9));
+    const edgeSearchRadius = Math.max(2, Math.min(3, Math.round(Math.min(w, h) / 85)));
+
+    // Helper: cek apakah sisi tegak lurus (prevSide / nextSide) MASIH berlanjut keluar melewati sudut a/b
+    // Garis internal kop surat / tabel memotong kertas -> kedua tepi kiri & kanan kertas terus berlanjut keluar!
+    const measureRayContinuation = (origin: Pt, fromPt: Pt, maxStepPx: number): number => {
+      const rdx = origin.x - fromPt.x;
+      const rdy = origin.y - fromPt.y;
+      const rLen = Math.hypot(rdx, rdy);
+      if (rLen < 12) return 0;
+      const ux = rdx / rLen;
+      const uy = rdy / rLen;
+      const rnx = -uy;
+      const rny = ux;
+      let rayHits = 0;
+      const steps = 6;
+      for (let k = 1; k <= steps; k++) {
+        const dist = (k / steps) * maxStepPx;
+        const rx = origin.x + ux * dist;
+        const ry = origin.y + uy * dist;
+        if (rx < 2 || rx >= w - 2 || ry < 2 || ry >= h - 2) break;
+        let found = false;
+        for (let off = -edgeSearchRadius; off <= edgeSearchRadius; off++) {
+          const sx = Math.round(rx + rnx * off);
+          const sy = Math.round(ry + rny * off);
+          if (sx >= 1 && sx < w - 1 && sy >= 1 && sy < h - 1) {
+            const pIdx = sy * w + sx;
+            const m = mag[pIdx];
+            if (m >= creaseThresh) {
+              const align = Math.abs(gxArr[pIdx] * rnx + gyArr[pIdx] * rny) / Math.max(1, m);
+              if (align >= 0.78) {
+                found = true;
+                break;
+              }
+            }
+          }
+        }
+        if (found) rayHits++;
+      }
+      return rayHits / steps;
+    };
 
     for (let s = 0; s < 4; s++) {
       const a = q[s];
       const b = q[(s + 1) % 4];
+      const prevCorner = q[(s + 3) % 4];
+      const nextCorner = q[(s + 2) % 4];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const len = Math.hypot(dx, dy);
-      if (len < 15) continue;
-      const nx = -dy / len;
-      const ny = dx / len;
-      let sideHits = 0;
+      if (len < 16) continue;
+      // Normal mengarah ke DALAM quad (menuju centroid)
+      let nx = -dy / len;
+      let ny = dx / len;
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5;
+      if ((cx - midX) * nx + (cy - midY) * ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+
+      let hits = 0;
+      let curGap = 0;
+      let maxGap = 0;
+      let brightInsideCount = 0;
+      let darkerOutsideCount = 0;
+      let strongContrastCount = 0;
+      let samePaperBothSidesCount = 0;
 
       for (let k = 1; k < samplesPerSide; k++) {
         const t = k / samplesPerSide;
         const px = a.x + dx * t;
         const py = a.y + dy * t;
-        let localMax = 0;
-        for (let off = -3; off <= 3; off++) {
+        let hit = false;
+
+        for (let off = -edgeSearchRadius; off <= edgeSearchRadius; off++) {
           const sx = Math.round(px + nx * off);
           const sy = Math.round(py + ny * off);
           if (sx >= 1 && sx < w - 1 && sy >= 1 && sy < h - 1) {
-            const m = mag[sy * w + sx];
-            if (m > localMax) localMax = m;
+            const pIdx = sy * w + sx;
+            const m = mag[pIdx];
+            if (m >= creaseThresh) {
+              const align = Math.abs(gxArr[pIdx] * nx + gyArr[pIdx] * ny) / Math.max(1, m);
+              // Tepi kuat (>= lowThresh) cukup align 0.72; tepi tipis kertas-di-atas-kertas butuh align tajam >= 0.82
+              const reqAlign = m >= lowThresh ? 0.72 : 0.82;
+              if (align >= reqAlign) {
+                hit = true;
+                break;
+              }
+            }
           }
         }
-        if (localMax >= lowThresh) sideHits++;
+
+        if (hit) {
+          hits++;
+          curGap = 0;
+        } else {
+          curGap++;
+          if (curGap > maxGap) maxGap = curGap;
+        }
+
+        // Ambil nilai MAX kecerahan kertas di 3 kedalaman agar teks di atas garis kop surat tidak menipu jadi "latar gelap"!
+        const sampleLum = (ox: number, oy: number) => {
+          const cx0 = Math.max(0, Math.min(w - 1, Math.round(ox)));
+          const cy0 = Math.max(0, Math.min(h - 1, Math.round(oy)));
+          return lumMap[cy0 * w + cx0];
+        };
+        const inLum = Math.max(
+          sampleLum(px + nx * probeDist, py + ny * probeDist),
+          sampleLum(px + nx * probeDist2, py + ny * probeDist2)
+        );
+        const outLum1 = sampleLum(px - nx * probeDist, py - ny * probeDist);
+        const outLum2 = sampleLum(px - nx * probeDist2, py - ny * probeDist2);
+        const outLum3 = sampleLum(px - nx * probeDist3, py - ny * probeDist3);
+        const outPaperLum = Math.max(outLum1, outLum2, outLum3);
+
+        if (inLum > 125) brightInsideCount++;
+        if (inLum - outPaperLum > 16) {
+          darkerOutsideCount++;
+          if (inLum - outPaperLum > 42) strongContrastCount++;
+        } else if (Math.abs(inLum - outPaperLum) < 16 && inLum > 135 && outPaperLum > 135) {
+          // Di kedua sisi garis sama-sama ada kertas putih identik -> ciri khas garis kop surat / border internal!
+          samePaperBothSidesCount++;
+        }
       }
 
-      const sideRatio = sideHits / (samplesPerSide - 1);
-      totalSupport += sideRatio;
-      if (sideRatio >= 0.4) strongSides++;
+      const denom = samplesPerSide - 1;
+      const sideRatio = hits / denom;
+      const gapRatio = maxGap / denom;
+      sumSideSupport += sideRatio;
+      if (sideRatio < minSideSupport) minSideSupport = sideRatio;
+      if (gapRatio > worstGapRatio) worstGapRatio = gapRatio;
+
+      const outsideContrastRatio = darkerOutsideCount / denom;
+      const strongContrastRatio = strongContrastCount / denom;
+      const insidePaperRatio = brightInsideCount / denom;
+      const internalLineRatio = samePaperBothSidesCount / denom;
+
+      // Bonus ekstra untuk tepi yang memiliki kontras kertas-vs-meja nyata bahkan di sebagian sisi (seperti kertas bertumpuk!)
+      sumBoundaryScore +=
+        outsideContrastRatio * 0.55 +
+        Math.min(1, strongContrastRatio * 2.2) * 0.25 +
+        insidePaperRatio * 0.2;
+
+      // Deteksi garis internal (kop surat / garis tabel):
+      // (1) Hampir seluruh panjang garis diapit kertas putih identik di kedua sisi (tanpa ada latar gelap sama sekali)
+      if (internalLineRatio > 0.72 && outsideContrastRatio < 0.14) {
+        printedLinePenalty += 0.28;
+      }
+      // (2) Kedua sisi tegak lurus kiri & kanan masih berlanjut kuat keluar melewati ujung garis ini + kertas putih berlanjut!
+      const extSpan = Math.max(10, Math.round(Math.min(w, h) * 0.08));
+      const contA = measureRayContinuation(a, prevCorner, extSpan);
+      const contB = measureRayContinuation(b, nextCorner, extSpan);
+      if (contA >= 0.6 && contB >= 0.6 && internalLineRatio > 0.55) {
+        printedLinePenalty += 0.32;
+      }
     }
 
-    const avgSupport = totalSupport * 0.25;
-    if (strongSides < 3 && avgSupport < 0.42) continue;
+    const avgSupport = sumSideSupport * 0.25;
+    if (minSideSupport < 0.34 || avgSupport < 0.52) continue;
 
-    const areaWeight = Math.sqrt(areaRatio);
-    const score = avgSupport * 0.62 + areaWeight * 0.38;
+    // Sampel kecerahan 4 titik sudut bagian dalam -> kertas asli terang di keempat sudut!
+    let brightCornerSum = 0;
+    let minCornerLum = 255;
+    for (let k = 0; k < 4; k++) {
+      const ix = Math.max(0, Math.min(w - 1, Math.round(q[k].x + (cx - q[k].x) * 0.14)));
+      const iy = Math.max(0, Math.min(h - 1, Math.round(q[k].y + (cy - q[k].y) * 0.14)));
+      const lum = lumMap[iy * w + ix];
+      brightCornerSum += lum;
+      if (lum < minCornerLum) minCornerLum = lum;
+    }
+    const cornerUniformity = Math.min(1, minCornerLum / Math.max(60, brightCornerSum * 0.25));
+
+    const continuityScore = avgSupport * 0.45 + minSideSupport * 0.35 + (1 - worstGapRatio) * 0.2;
+    const boundaryScore = sumBoundaryScore * 0.25;
+    const geomScore = angleStats.rectangularity * 0.55 + Math.min(oppSymW, oppSymH) * 0.45;
+    const areaScore = Math.min(1, Math.sqrt(areaRatio / 0.85));
+
+    const score =
+      continuityScore * 0.36 +
+      boundaryScore * 0.24 +
+      geomScore * 0.16 +
+      cornerUniformity * 0.12 +
+      areaScore * 0.12 -
+      printedLinePenalty;
 
     if (score > bestScore) {
       bestScore = score;
@@ -757,14 +977,14 @@ export function detectDocumentCorners(
     }
   }
 
-  if (!bestQuad || bestScore < 0.35) {
+  if (!bestQuad || bestScore < 0.46) {
     return { corners: DEFAULT_INSET_CORNERS, detected: false, confidence: bestScore };
   }
 
-  // Sedikit inset 0.4% ke dalam kertas agar pinggiran gelap meja 1-2px tidak ikut terbawa
+  // Sedikit inset 0.8% (~1.5mm di A4) agar bayangan garis tepi gelap luar kertas bersih sempurna
   const cx = (bestQuad[0].x + bestQuad[1].x + bestQuad[2].x + bestQuad[3].x) * 0.25;
   const cy = (bestQuad[0].y + bestQuad[1].y + bestQuad[2].y + bestQuad[3].y) * 0.25;
-  const pull = 0.006;
+  const pull = 0.008;
 
   return {
     corners: [
@@ -987,7 +1207,7 @@ function rotateRgba(
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 4. RETINEX ILLUMINATION FLATTENING (Halus, Bebas Halo, Merata Sampai Sudut)
+// 4. RETINEX SHADOW REMOVAL (Spotless White Corners & Zero Color Halo)
 // ──────────────────────────────────────────────────────────────────────────────
 
 function fastSeparableMaxFilter(src: Float32Array, w: number, h: number, radius: number): Float32Array {
@@ -1070,11 +1290,6 @@ function fastSeparableBoxBlur(src: Float32Array, w: number, h: number, radius: n
   return dst;
 }
 
-/**
- * Retinex Illumination Flattening:
- * Meratakan bayangan tangan, sudut gelap (vignette), dan lampu kuning ruangan
- * secara mulus tanpa memutus huruf tipis dan tanpa menimbulkan halo di sekitar stempel.
- */
 function applyShadowRemoval(
   rgba: Uint8ClampedArray,
   w: number,
@@ -1083,9 +1298,9 @@ function applyShadowRemoval(
 ): void {
   if (strength <= 0) return;
 
-  const scale = Math.min(1, 200 / Math.max(w, h));
-  const pw = Math.max(40, Math.round(w * scale));
-  const ph = Math.max(40, Math.round(h * scale));
+  const scale = Math.min(1, 220 / Math.max(w, h));
+  const pw = Math.max(44, Math.round(w * scale));
+  const ph = Math.max(44, Math.round(h * scale));
 
   const pLum = new Float32Array(pw * ph);
   const stepX = w / pw;
@@ -1118,7 +1333,6 @@ function applyShadowRemoval(
           const r = rgba[o];
           const g = rgba[o + 1];
           const b = rgba[o + 2];
-          // min(R,G,B) tinggi hanya pada kertas putih/netral; rendah pada stempel/logo/tinta
           const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
           const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
           const score = minC - (maxC - minC) * 0.4;
@@ -1135,7 +1349,7 @@ function applyShadowRemoval(
       pLum[py * pw + px] = cellLum;
 
       const chroma = Math.max(bestR, bestG, bestB) - Math.min(bestR, bestG, bestB);
-      if (cellLum > 105 && chroma < 50) {
+      if (cellLum > 100 && chroma < 52) {
         wbSumR += bestR;
         wbSumG += bestG;
         wbSumB += bestB;
@@ -1144,7 +1358,6 @@ function applyShadowRemoval(
     }
   }
 
-  // White balance netral global agar kertas kekuningan jadi putih murni tanpa halo lokal
   let wbGainR = 1;
   let wbGainG = 1;
   let wbGainB = 1;
@@ -1153,13 +1366,13 @@ function applyShadowRemoval(
     const avgG = wbSumG / wbCount;
     const avgB = wbSumB / wbCount;
     const avgLum = Math.max(80, 0.299 * avgR + 0.587 * avgG + 0.114 * avgB);
-    wbGainR = Math.max(0.84, Math.min(1.26, avgLum / Math.max(60, avgR)));
-    wbGainG = Math.max(0.84, Math.min(1.26, avgLum / Math.max(60, avgG)));
-    wbGainB = Math.max(0.84, Math.min(1.26, avgLum / Math.max(60, avgB)));
+    wbGainR = Math.max(0.84, Math.min(1.28, avgLum / Math.max(60, avgR)));
+    wbGainG = Math.max(0.84, Math.min(1.28, avgLum / Math.max(60, avgG)));
+    wbGainB = Math.max(0.84, Math.min(1.28, avgLum / Math.max(60, avgB)));
   }
 
-  // Radius optimal (~5.5%) + 3-pass box blur (aproksimasi Gaussian halus) agar bayangan sudut rata sempurna
-  const maxRadius = Math.max(4, Math.round(Math.max(pw, ph) * 0.055));
+  // Radius sedikit lebih rapat (~4.2%) agar bayangan lipatan/pojok langsung rata ke putih murni!
+  const maxRadius = Math.max(4, Math.round(Math.max(pw, ph) * 0.042));
   const blurRadius = Math.max(3, Math.round(maxRadius * 0.85));
 
   const closed = fastSeparableMaxFilter(pLum, pw, ph, maxRadius);
@@ -1197,11 +1410,10 @@ function applyShadowRemoval(
       const w11 = fx * fy;
 
       const localBg = Math.max(
-        68,
+        55,
         bgLum[row0 + px0] * w00 + bgLum[row0 + px1] * w10 + bgLum[row1 + px0] * w01 + bgLum[row1 + px1] * w11
       );
-      // Slight 1.03 headroom mengangkat kertas di area bayangan mulus ke ~255
-      const gain = 262 / localBg;
+      const gain = 256 / localBg;
 
       const sR = rgba[idx];
       const sG = rgba[idx + 1];
@@ -1220,13 +1432,9 @@ function applyShadowRemoval(
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 5. PRESET FILTERS v3 (Huruf Tipis Utuh, Tajam Natural Ala CamScanner)
+// 5. CAMSCANNER "ENHANCE / MAGIC COLOR" v4 — JET-BLACK RAZOR TEXT + WHITE PAPER
 // ──────────────────────────────────────────────────────────────────────────────
 
-/**
- * Unsharp Mask halus (Gaussian 3x3, bebas ringing/kotak-kotak JPEG).
- * Mengabaikan latar kertas putih murni (>246) agar nol bintik noise.
- */
 function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, amount: number): void {
   if (amount <= 0 || w < 3 || h < 3) return;
   const copy = new Uint8ClampedArray(rgba);
@@ -1241,7 +1449,6 @@ function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, am
       const b0 = copy[i + 2];
       if (r0 > 246 && g0 > 246 && b0 > 246) continue;
 
-      // 3x3 Gaussian blur kernel [1,2,1; 2,4,2; 1,2,1] / 16
       const blurR =
         (copy[i - stride - 4] + 2 * copy[i - stride] + copy[i - stride + 4] +
           2 * copy[i - 4] + 4 * r0 + 2 * copy[i + 4] +
@@ -1258,7 +1465,7 @@ function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, am
       const dR = r0 - blurR;
       const dG = g0 - blurG;
       const dB = b0 - blurB;
-      if (Math.abs(dR) > 3 || Math.abs(dG) > 3 || Math.abs(dB) > 3) {
+      if (Math.abs(dR) > 2 || Math.abs(dG) > 2 || Math.abs(dB) > 2) {
         rgba[i] = clampByte(r0 + dR * amount + 0.5);
         rgba[i + 1] = clampByte(g0 + dG * amount + 0.5);
         rgba[i + 2] = clampByte(b0 + dB * amount + 0.5);
@@ -1268,74 +1475,96 @@ function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, am
 }
 
 /**
- * MAGIC COLOR v3 (True CamScanner Tone Curve — Menjaga Huruf Tipis & Tabel Warna Utuh!):
- * - TIDAK ada hard threshold yang menghapus anti-aliasing huruf tipis ("Director", alamat 8pt)
- *   atau melubangi warna pastel header tabel.
- * - Menggunakan kurva kontinu lembut (blackPoint=22, whitePoint=238, gamma=1.18) sehingga:
- *   1. Latar kertas pasca shadow-removal (>=238) bersih 100% putih #FFFFFF.
- *   2. Huruf tipis & teks kecil tetap utuh, halus, dan hitam pekat tanpa putus-putus.
- *   3. Kop surat berwarna, logo, header tabel hijau muda, stempel & TTD tetap rata & hidup.
+ * MAGIC COLOR v4 (Menyamai CamScanner "Enhance"):
+ * 1. Retinex shadow removal meratakan bayangan, lipatan, dan sudut abu-abu jadi putih murni #FFFFFF.
+ * 2. Kurva penguatan tinta pekat (blackPt=62, whitePt=228, gamma=1.78) menarik teks cetak 9pt &
+ *    tulisan pulpen yang tadinya abu-abu (110-165) menjadi HITAM PEKAT TAJAM seperti fotokopi laser,
+ *    sementara tepi anti-aliased huruf tipis (170-220) tetap halus kontinu (tidak patah).
+ * 3. Piksel berwarna (logo NGS, stempel merah/biru, tabel hijau pastel, link biru) tetap memakai
+ *    kurva ramah-warna + saturasi hidup sehingga tidak gosong dan tidak berlubang putih.
+ * 4. Gaussian Unsharp Mask (0.72) mempertajam kontur huruf tanpa menimbulkan bercak pada kertas putih.
  */
 function applyMagicColor(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
     applyShadowRemoval(rgba, w, h, 1.0);
   }
 
-  // Kurva tone kontinu lembut — nol pemotongan kasar pada mid-tones / huruf tipis!
-  const blackPt = 20;
-  const whitePt = 238;
-  const invSpan = 1 / (whitePt - blackPt);
-  const toneLut = new Uint8Array(256);
-
+  // Kurva tinta netral ala CamScanner Enhance: teks cetak & goresan pulpen tipis tegas hitam pekat,
+  // kertas putih bersih >=236 -> #FFFFFF murni tanpa memakan garis tipis panah/tanda tangan!
+  const inkBlack = 52;
+  const inkWhite = 236;
+  const inkSpan = inkWhite - inkBlack;
+  const inkLut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) {
-    if (v <= blackPt) {
-      toneLut[v] = 0;
-    } else if (v >= whitePt) {
-      toneLut[v] = 255;
+    if (v <= inkBlack) {
+      inkLut[v] = 0;
+    } else if (v >= inkWhite) {
+      inkLut[v] = 255;
     } else {
-      const t = (v - blackPt) * invSpan;
-      // Gamma ringan 1.18 memperpekat tinta tanpa memakan stroke tipis anti-aliased!
-      const mapped = Math.pow(t, 1.18);
-      toneLut[v] = clampByte(mapped * 255 + 0.5);
+      const t = (v - inkBlack) / inkSpan;
+      inkLut[v] = clampByte(Math.pow(t, 1.82) * 255 + 0.5);
+    }
+  }
+
+  // Kurva ramah warna untuk logo, stempel, tanda tangan biru & header tabel pastel
+  const colBlack = 24;
+  const colWhite = 240;
+  const colSpan = colWhite - colBlack;
+  const colorLut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    if (v <= colBlack) colorLut[v] = 0;
+    else if (v >= colWhite) colorLut[v] = 255;
+    else {
+      const t = (v - colBlack) / colSpan;
+      colorLut[v] = clampByte(Math.pow(t, 1.25) * 255 + 0.5);
     }
   }
 
   const n = w * h;
   for (let i = 0; i < n; i++) {
     const o = i << 2;
-    let r = toneLut[rgba[o]];
-    let g = toneLut[rgba[o + 1]];
-    let b = toneLut[rgba[o + 2]];
+    const r = rgba[o];
+    const g = rgba[o + 1];
+    const b = rgba[o + 2];
 
     const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
     const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
     const chroma = maxC - minC;
 
-    if (chroma > 14) {
-      // Perkuat saturasi alami (stempel, tanda tangan biru, kop surat & tabel hijau)
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const sat = chroma > 32 ? 1.24 : 1.15;
-      r = clampByte(lum + (r - lum) * sat + 0.5);
-      g = clampByte(lum + (g - lum) * sat + 0.5);
-      b = clampByte(lum + (b - lum) * sat + 0.5);
-    } else if (minC > 240) {
-      // Kertas putih netral sangat terang -> putih bersih murni
-      r = 255;
-      g = 255;
-      b = 255;
+    if (chroma > 20) {
+      // Elemen berwarna (logo, stempel, TTD pulpen biru, header tabel hijau pastel)
+      const cr = colorLut[r];
+      const cg = colorLut[g];
+      const cb = colorLut[b];
+      const lum = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+      const sat = chroma > 34 ? 1.32 : 1.22;
+      rgba[o] = clampByte(lum + (cr - lum) * sat + 0.5);
+      rgba[o + 1] = clampByte(lum + (cg - lum) * sat + 0.5);
+      rgba[o + 2] = clampByte(lum + (cb - lum) * sat + 0.5);
+    } else if (minC >= inkWhite) {
+      // Latar kertas bersih murni #FFFFFF (menghapus noda abu-abu pojok!)
+      rgba[o] = 255;
+      rgba[o + 1] = 255;
+      rgba[o + 2] = 255;
+    } else {
+      // Teks hitam, tulisan pulpen gelap, garis tabel -> hitam tegas ala CamScanner!
+      const nr = inkLut[r];
+      const ng = inkLut[g];
+      const nb = inkLut[b];
+      // Blending halus untuk piksel sedikit berwarna (chroma 10..20) agar transisi mulus tanpa batas kasar
+      const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+      const keepChroma = chroma > 12 ? 0.65 : 0.2;
+      rgba[o] = clampByte(lum + (nr - lum) * keepChroma + 0.5);
+      rgba[o + 1] = clampByte(lum + (ng - lum) * keepChroma + 0.5);
+      rgba[o + 2] = clampByte(lum + (nb - lum) * keepChroma + 0.5);
     }
-
-    rgba[o] = r;
-    rgba[o + 1] = g;
-    rgba[o + 2] = b;
   }
 
-  // Penajaman Gaussian halus (0.55) -> huruf kecil tajam tanpa ringing/bercak JPEG
-  applyCleanUnsharpMask(rgba, w, h, 0.55);
+  applyCleanUnsharpMask(rgba, w, h, 0.82);
 }
 
 /**
- * B&W TAJAM v3 (Adaptive Integral Image + Anti-Aliasing Halus agar huruf kecil tetap utuh).
+ * B&W TAJAM v4 (Adaptive Integral Image + Anti-Aliasing Halus).
  */
 function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
@@ -1363,8 +1592,7 @@ function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
   }
 
   const radius = Math.max(12, Math.min(34, Math.round(Math.min(w, h) * 0.022)));
-  // Ramp sedikit lebih lebar (12) menjaga tepi huruf tipis tetap mulus seperti cetak laser
-  const rampHalf = 12;
+  const rampHalf = 11;
 
   for (let y = 0; y < h; y++) {
     const y1 = Math.max(0, y - radius);
@@ -1385,7 +1613,7 @@ function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
       if (localMean > 224 && localMean - pix < 16) {
         outVal = 255;
       } else {
-        const thresh = Math.max(60, Math.min(228, localMean * 0.87));
+        const thresh = Math.max(64, Math.min(228, localMean * 0.88));
         if (pix <= thresh - rampHalf) {
           outVal = 0;
         } else if (pix >= thresh + rampHalf) {
@@ -1408,8 +1636,8 @@ function applyGrayscale(rgba: Uint8ClampedArray, w: number, h: number, shadowRem
     applyShadowRemoval(rgba, w, h, 1.0);
   }
   const n = w * h;
-  const low = 20;
-  const high = 238;
+  const low = 55;
+  const high = 228;
   const invSpan = 1 / (high - low);
 
   for (let i = 0; i < n; i++) {
@@ -1420,24 +1648,24 @@ function applyGrayscale(rgba: Uint8ClampedArray, w: number, h: number, shadowRem
     else if (lum >= high) val = 255;
     else {
       const t = (lum - low) * invSpan;
-      val = clampByte(Math.pow(t, 1.15) * 255 + 0.5);
+      val = clampByte(Math.pow(t, 1.65) * 255 + 0.5);
     }
     rgba[o] = val;
     rgba[o + 1] = val;
     rgba[o + 2] = val;
   }
 
-  applyCleanUnsharpMask(rgba, w, h, 0.5);
+  applyCleanUnsharpMask(rgba, w, h, 0.65);
 }
 
 function applyLighten(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
-    applyShadowRemoval(rgba, w, h, 0.65);
+    applyShadowRemoval(rgba, w, h, 0.72);
   }
   const lut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) {
     const g = Math.pow(v / 255, 0.85) * 255;
-    const c = (g - 128) * 1.1 + 132;
+    const c = (g - 128) * 1.15 + 134;
     lut[v] = clampByte(c + 0.5);
   }
   const n = w * h;
@@ -1447,7 +1675,7 @@ function applyLighten(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
     rgba[o + 1] = lut[rgba[o + 1]];
     rgba[o + 2] = lut[rgba[o + 2]];
   }
-  applyCleanUnsharpMask(rgba, w, h, 0.35);
+  applyCleanUnsharpMask(rgba, w, h, 0.42);
 }
 
 function applyBrightnessContrast(

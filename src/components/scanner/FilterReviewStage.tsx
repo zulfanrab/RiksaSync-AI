@@ -110,8 +110,9 @@ export default function FilterReviewStage({
       if (cancelled) return;
       setIsRenderingPreview(true);
       try {
-        // Resolusi pratinjau adaptif (900px di HP -> lebih cepat & tetap 2.3x lebih tajam dari layar HP)
-        const previewMax = typeof window !== 'undefined' && window.innerWidth < 768 ? 900 : 1120;
+        // Resolusi pratinjau Retina tajam (1440px di HP, 1600px di Desktop) — warp di-cache 1x di Worker
+        // sehingga perpindahan filter tetap super cepat namun teks kecil tampil sejelas CamScanner!
+        const previewMax = typeof window !== 'undefined' && window.innerWidth < 768 ? 1440 : 1600;
         const res = await renderFastPreviewImageData(activePage.id, activePage.originalBlob, {
           corners: activePage.corners,
           rotation: activePage.rotation,

@@ -273,8 +273,8 @@ export async function ingestAndDetectImageBlob(
     nCtx.fillRect(0, 0, width, height);
     nCtx.drawImage(decoded.source, 0, 0, width, height);
 
-    // Downscale 440px untuk deteksi sudut di Worker secara paralel dengan encode JPEG
-    const dScale = Math.min(1, 440 / Math.max(width, height));
+    // Downscale 380px untuk deteksi sudut Hough cepat & presisi di Worker secara paralel dengan encode JPEG
+    const dScale = Math.min(1, 380 / Math.max(width, height));
     const dw = Math.max(48, Math.round(width * dScale));
     const dh = Math.max(48, Math.round(height * dScale));
     detectCanvas.width = dw;
@@ -326,7 +326,7 @@ export async function renderFastPreviewImageData(
   originalBlob: Blob,
   options: ProcessDocumentOptions
 ): Promise<{ imageData: ImageData; width: number; height: number }> {
-  const previewMax = Math.min(1080, options.maxDimension);
+  const previewMax = Math.min(1600, options.maxDimension);
   const cacheKey = buildWarpCacheKey(pageId, options.corners, options.rotation, previewMax);
 
   // 1. Coba jalur cepat Worker cache (0ms decode, 0ms warp!)
@@ -357,7 +357,7 @@ export async function renderFastPreviewImageData(
   const decoded = await decodeBlobToDrawable(originalBlob);
   const srcCanvas = document.createElement('canvas');
   try {
-    const srcMax = Math.min(1600, previewMax + 240);
+    const srcMax = Math.min(2200, previewMax + 360);
     const scale = Math.min(1, srcMax / Math.max(decoded.width, decoded.height));
     const sw = Math.max(64, Math.round(decoded.width * scale));
     const sh = Math.max(64, Math.round(decoded.height * scale));
@@ -577,7 +577,7 @@ export async function detectCornersFromVideoElement(
   }
   liveDetectBusy = true;
   try {
-    const maxSide = 220;
+    const maxSide = 240;
     const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
     const w = Math.max(48, Math.round(video.videoWidth * scale));
     const h = Math.max(48, Math.round(video.videoHeight * scale));
