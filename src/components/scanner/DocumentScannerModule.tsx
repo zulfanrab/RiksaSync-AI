@@ -212,7 +212,9 @@ export default function DocumentScannerModule({
       try {
         for (let i = 0; i < blobs.length; i++) {
           setBusyOverlayLabel(`Memproses halaman ${i + 1}/${blobs.length}...`);
-          const { blob, width, height, detection } = await ingestAndDetectImageBlob(blobs[i], 2480, 0.93);
+          // Yield 1 frame agar animasi UI tetap lancar di HP Android saat batch beberapa halaman
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          const { blob, width, height, detection } = await ingestAndDetectImageBlob(blobs[i], 2200, 0.93);
 
           builtPages.push({
             id: generateScannerId('pg'),
@@ -382,7 +384,7 @@ export default function DocumentScannerModule({
           contrast: p.contrast,
           shadowRemoval: p.shadowRemoval,
           maxDimension: targetMaxDim,
-          jpegQuality: 0.9,
+          jpegQuality: 0.92,
         });
         out.push({
           ...p,
@@ -408,7 +410,7 @@ export default function DocumentScannerModule({
       if (!repo) throw new Error('Penyimpanan lokal belum siap.');
       if (workingPagesRef.current.length === 0) throw new Error('Belum ada halaman.');
 
-      const targetDim = meta.exportSettings.quality === 'hd' ? 2300 : 1950;
+      const targetDim = meta.exportSettings.quality === 'hd' ? 2400 : 2050;
       const finalizedPages = await materializeHighResPages(targetDim, onProgress);
 
       onProgress?.(92, 'Menyimpan ke arsip...');
@@ -503,7 +505,7 @@ export default function DocumentScannerModule({
 
   const handleResolveWorkingExportBlobs = useCallback(
     async (quality: PdfQualityPreset, onProgress?: (pct: number, label: string) => void): Promise<Blob[]> => {
-      const targetDim = quality === 'hd' ? 2300 : quality === 'standard' ? 1950 : 1550;
+      const targetDim = quality === 'hd' ? 2400 : quality === 'standard' ? 2050 : 1750;
       const pages = await materializeHighResPages(targetDim, onProgress);
       return pages.map((p) => p.processedBlob!);
     },

@@ -105,11 +105,13 @@ export default function FilterReviewStage({
     const seq = ++renderSeqRef.current;
     let cancelled = false;
 
-    const delay = activePage.brightness !== 0 || activePage.contrast !== 0 ? 45 : 0;
+    const delay = activePage.brightness !== 0 || activePage.contrast !== 0 ? 55 : 0;
     const timer = setTimeout(async () => {
       if (cancelled) return;
       setIsRenderingPreview(true);
       try {
+        // Resolusi pratinjau adaptif (900px di HP -> lebih cepat & tetap 2.3x lebih tajam dari layar HP)
+        const previewMax = typeof window !== 'undefined' && window.innerWidth < 768 ? 900 : 1120;
         const res = await renderFastPreviewImageData(activePage.id, activePage.originalBlob, {
           corners: activePage.corners,
           rotation: activePage.rotation,
@@ -117,7 +119,7 @@ export default function FilterReviewStage({
           brightness: activePage.brightness,
           contrast: activePage.contrast,
           shadowRemoval: activePage.shadowRemoval,
-          maxDimension: 1080,
+          maxDimension: previewMax,
         });
 
         if (cancelled || seq !== renderSeqRef.current) return;
@@ -132,10 +134,14 @@ export default function FilterReviewStage({
 
         setIsRenderingPreview(false);
 
-        const thumb = await imageDataToThumbBlob(res.imageData, 280).catch(() => null);
-        if (!cancelled && seq === renderSeqRef.current && thumb) {
-          onUpdatePageThumb(activePage.id, thumb, res.width, res.height);
-        }
+        // Update thumbnail di belakang layar setelah jeda 240ms agar klik filter berturut-turut tetap instan
+        setTimeout(async () => {
+          if (cancelled || seq !== renderSeqRef.current) return;
+          const thumb = await imageDataToThumbBlob(res.imageData, 240).catch(() => null);
+          if (!cancelled && seq === renderSeqRef.current && thumb) {
+            onUpdatePageThumb(activePage.id, thumb, res.width, res.height);
+          }
+        }, 240);
       } catch {
         if (!cancelled && seq === renderSeqRef.current) {
           setIsRenderingPreview(false);

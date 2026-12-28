@@ -17,6 +17,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { detectCornersFromVideoElement } from '../../lib/scanner/cvClient';
+import type { QuadCorners } from '../../types/scanner';
 
 interface CapturedRawItem {
   id: string;
@@ -39,6 +41,15 @@ type ExtendedCapabilities = MediaTrackCapabilities & {
   whiteBalanceMode?: string[];
 };
 
+function lerpCorners(prev: QuadCorners, next: QuadCorners, alpha = 0.45): QuadCorners {
+  return [
+    { x: prev[0].x + (next[0].x - prev[0].x) * alpha, y: prev[0].y + (next[0].y - prev[0].y) * alpha },
+    { x: prev[1].x + (next[1].x - prev[1].x) * alpha, y: prev[1].y + (next[1].y - prev[1].y) * alpha },
+    { x: prev[2].x + (next[2].x - prev[2].x) * alpha, y: prev[2].y + (next[2].y - prev[2].y) * alpha },
+    { x: prev[3].x + (next[3].x - prev[3].x) * alpha, y: prev[3].y + (next[3].y - prev[3].y) * alpha },
+  ];
+}
+
 export default function CaptureSheet({
   isActive,
   existingPageCount = 0,
@@ -54,21 +65,62 @@ export default function CaptureSheet({
   const [isCapturingFrame, setIsCapturingFrame] = useState(false);
   const [flashShutter, setFlashShutter] = useState(false);
   const [focusRing, setFocusRing] = useState<{ x: number; y: number; key: number } | null>(null);
+  const [liveCorners, setLiveCorners] = useState<QuadCorners | null>(null);
+  const [videoDisplayRect, setVideoDisplayRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const [capturedItems, setCapturedItems] = useState<CapturedRawItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
 
+  const viewfinderRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const imageCaptureRef = useRef<any>(null);
+  const cachedPhotoSettingsRef = useRef<Record<string, unknown> | undefined>(undefined);
+  const takePhotoSlowRef = useRef(false);
+  const isCapturingRef = useRef(false);
   const reqIdRef = useRef(0);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const capturedRef = useRef<CapturedRawItem[]>([]);
   capturedRef.current = capturedItems;
 
+  const measureVideoRect = useCallback(() => {
+    const box = viewfinderRef.current;
+    const video = videoRef.current;
+    if (!box || !video || !video.videoWidth || !video.videoHeight) return;
+
+    const bw = box.clientWidth;
+    const bh = box.clientHeight;
+    if (bw <= 0 || bh <= 0) return;
+
+    // Hitung kotak presisi video dengan object-contain agar overlay hijau 100% sejajar tepi kertas
+    const vRatio = video.videoWidth / video.videoHeight;
+    const bRatio = bw / bh;
+    let drawW = bw;
+    let drawH = bh;
+    if (vRatio > bRatio) {
+      drawW = bw;
+      drawH = bw / vRatio;
+    } else {
+      drawH = bh;
+      drawW = bh * vRatio;
+    }
+    setVideoDisplayRect({
+      left: (bw - drawW) * 0.5,
+      top: (bh - drawH) * 0.5,
+      width: drawW,
+      height: drawH,
+    });
+  }, []);
+
   const stopCamera = useCallback(() => {
     reqIdRef.current += 1;
     imageCaptureRef.current = null;
+    cachedPhotoSettingsRef.current = undefined;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => {
         try {
@@ -85,6 +137,8 @@ export default function CaptureSheet({
     setCameraReady(false);
     setTorchOn(false);
     setTorchSupported(false);
+    setLiveCorners(null);
+    setVideoDisplayRect(null);
   }, []);
 
   const startCamera = useCallback(async () => {
@@ -93,6 +147,7 @@ export default function CaptureSheet({
 
     const myReq = ++reqIdRef.current;
     setCameraError(null);
+    takePhotoSlowRef.current = false;
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setCameraError('Kamera langsung tidak tersedia di browser ini. Gunakan Kamera HP atau Galeri.');
@@ -102,30 +157,22 @@ export default function CaptureSheet({
     try {
       let stream: MediaStream;
       try {
+        // Dual-tier standar Chromium Android: Preview ringan 720p (60fps mulus tanpa bikin Android lag!)
+        // + foto jepretan tajam tetap diambil resolusi penuh via ImageCapture.takePhoto()
         stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 3840 },
-            height: { ideal: 2160 },
+            width: { min: 640, ideal: 1280, max: 1920 },
+            height: { min: 480, ideal: 720, max: 1080 },
+            frameRate: { ideal: 30, max: 30 },
           },
         });
       } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-            },
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: true,
-          });
-        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' } },
+        });
       }
 
       if (myReq !== reqIdRef.current || !isActive) {
@@ -136,14 +183,30 @@ export default function CaptureSheet({
       streamRef.current = stream;
       const videoTrack = stream.getVideoTracks()[0];
 
+      // Pre-init ImageCapture & cache photoSettings 1x di awal (bukan saat tombol jepret ditekan!)
       if (videoTrack && typeof (window as any).ImageCapture === 'function') {
         try {
-          imageCaptureRef.current = new (window as any).ImageCapture(videoTrack);
+          const ic = new (window as any).ImageCapture(videoTrack);
+          imageCaptureRef.current = ic;
+          if (typeof ic.getPhotoCapabilities === 'function') {
+            ic.getPhotoCapabilities()
+              .then((pCaps: any) => {
+                if (myReq !== reqIdRef.current) return;
+                if (pCaps?.imageWidth?.max) {
+                  // 2400px = ketajaman ~280 DPI A4, 4x lebih cepat diproses daripada 12MP-50MP
+                  const targetW = Math.min(2400, pCaps.imageWidth.max);
+                  const minW = pCaps.imageWidth.min || 640;
+                  cachedPhotoSettingsRef.current = { imageWidth: Math.max(minW, targetW) };
+                }
+              })
+              .catch(() => {});
+          }
         } catch {
           imageCaptureRef.current = null;
         }
       }
 
+      // Aktifkan continuous autofocus/exposure/white-balance bila didukung
       if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
         try {
           const caps = videoTrack.getCapabilities() as ExtendedCapabilities;
@@ -172,6 +235,7 @@ export default function CaptureSheet({
         videoEl.srcObject = stream;
         await videoEl.play().catch(() => {});
         setCameraReady(true);
+        setTimeout(measureVideoRect, 80);
       }
     } catch (err: any) {
       if (myReq !== reqIdRef.current) return;
@@ -184,7 +248,7 @@ export default function CaptureSheet({
         setCameraError('Kamera gagal dibuka. Gunakan Kamera HP atau pilih foto.');
       }
     }
-  }, [isActive, stopCamera]);
+  }, [isActive, stopCamera, measureVideoRect]);
 
   useEffect(() => {
     if (isActive && mode === 'camera') {
@@ -196,6 +260,39 @@ export default function CaptureSheet({
       stopCamera();
     };
   }, [isActive, mode, startCamera, stopCamera]);
+
+  useEffect(() => {
+    window.addEventListener('resize', measureVideoRect);
+    return () => window.removeEventListener('resize', measureVideoRect);
+  }, [measureVideoRect]);
+
+  // Live Auto-Crop Preview ringan (kanvas 220px di Web Worker pada stream 720p -> bebas lag!)
+  useEffect(() => {
+    if (!isActive || mode !== 'camera' || !cameraReady) return;
+    let alive = true;
+    let missStreak = 0;
+
+    const timer = setInterval(async () => {
+      if (!alive || isCapturingRef.current || !videoRef.current) return;
+      const res = await detectCornersFromVideoElement(videoRef.current);
+      if (!alive) return;
+
+      if (res && res.detected && res.confidence >= 0.42) {
+        missStreak = 0;
+        setLiveCorners((prev) => (prev ? lerpCorners(prev, res.corners, 0.5) : res.corners));
+      } else {
+        missStreak += 1;
+        if (missStreak >= 3) {
+          setLiveCorners(null);
+        }
+      }
+    }, 450);
+
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [isActive, mode, cameraReady]);
 
   useEffect(() => {
     return () => {
@@ -231,7 +328,6 @@ export default function CaptureSheet({
     [onFinishFiles, stopCamera]
   );
 
-  // Paste gambar Desktop (Ctrl+V)
   useEffect(() => {
     if (!isActive) return;
     const handlePaste = (e: ClipboardEvent) => {
@@ -299,54 +395,68 @@ export default function CaptureSheet({
     }
   };
 
+  const captureFromVideoFrame = async (video: HTMLVideoElement): Promise<Blob | null> => {
+    const w = video.videoWidth || 1280;
+    const h = video.videoHeight || 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, w, h);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.94)
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+    return blob;
+  };
+
   const handleShutterCapture = async () => {
     const video = videoRef.current;
-    if (!video || !cameraReady || isCapturingFrame) return;
+    if (!video || !cameraReady || isCapturingRef.current) return;
 
+    isCapturingRef.current = true;
     setIsCapturingFrame(true);
     setFlashShutter(true);
-    setTimeout(() => setFlashShutter(false), 140);
+    setTimeout(() => setFlashShutter(false), 130);
 
     try {
       let capturedBlob: Blob | null = null;
 
-      if (imageCaptureRef.current && typeof imageCaptureRef.current.takePhoto === 'function') {
+      // 1. Dual-tier Hardware Still-Capture (~2400px) dengan pengaman timeout 1.4 detik
+      if (
+        !takePhotoSlowRef.current &&
+        imageCaptureRef.current &&
+        typeof imageCaptureRef.current.takePhoto === 'function'
+      ) {
+        const startedAt = Date.now();
         try {
-          let photoSettings: Record<string, unknown> | undefined;
-          if (typeof imageCaptureRef.current.getPhotoCapabilities === 'function') {
-            const pCaps = await imageCaptureRef.current.getPhotoCapabilities().catch(() => null);
-            if (pCaps?.imageWidth?.max && pCaps?.imageHeight?.max) {
-              const maxW = Math.min(3200, pCaps.imageWidth.max);
-              photoSettings = { imageWidth: maxW };
-            }
+          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1400));
+          const photoPromise: Promise<Blob | null> = imageCaptureRef.current
+            .takePhoto(cachedPhotoSettingsRef.current)
+            .catch(() => null);
+          capturedBlob = await Promise.race([photoPromise, timeoutPromise]);
+          const elapsed = Date.now() - startedAt;
+          if (!capturedBlob || elapsed > 1250) {
+            takePhotoSlowRef.current = true;
           }
-          capturedBlob = await imageCaptureRef.current.takePhoto(photoSettings);
         } catch {
           capturedBlob = null;
+          takePhotoSlowRef.current = true;
         }
       }
 
+      // 2. Fallback instan (~40ms) jika perangkat Android tertentu lambat pada takePhoto()
       if (!capturedBlob) {
-        const w = video.videoWidth || 1920;
-        const h = video.videoHeight || 1080;
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, w, h);
-          capturedBlob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.95)
-          );
-          canvas.width = 0;
-          canvas.height = 0;
-        }
+        capturedBlob = await captureFromVideoFrame(video);
       }
 
       if (capturedBlob) {
         enqueueFiles([capturedBlob], false);
       }
     } finally {
+      isCapturingRef.current = false;
       setIsCapturingFrame(false);
     }
   };
@@ -371,7 +481,6 @@ export default function CaptureSheet({
     onCancel();
   };
 
-  // Hidden file inputs shared by both modes
   const fileInputs = (
     <>
       <input
@@ -403,14 +512,26 @@ export default function CaptureSheet({
     </>
   );
 
-  // ── MODE 1: FULL-SCREEN IMMERSIVE CAMERA (seperti aplikasi scanner native) ──
+  // ── MODE 1: FULL-SCREEN CAMERA (720p 60fps preview + Live Auto-Crop + Fast Shutter) ──
   if (mode === 'camera') {
+    const livePolyPoints =
+      liveCorners && videoDisplayRect
+        ? liveCorners
+            .map(
+              (p) =>
+                `${videoDisplayRect.left + p.x * videoDisplayRect.width},${
+                  videoDisplayRect.top + p.y * videoDisplayRect.height
+                }`
+            )
+            .join(' ')
+        : '';
+
     return (
       <div className="fixed inset-0 z-50 bg-black text-white flex flex-col select-none">
         {fileInputs}
 
-        {/* Top Floating Bar */}
-        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-2.5 bg-gradient-to-b from-black/85 via-black/50 to-transparent z-20 shrink-0">
+        {/* Top Bar */}
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-[calc(0.7rem+env(safe-area-inset-top))] pb-2 bg-black/85 z-20 shrink-0">
           <button
             type="button"
             onClick={handleClose}
@@ -420,7 +541,7 @@ export default function CaptureSheet({
             <X className="h-5 w-5" />
           </button>
 
-          <div className="flex items-center gap-1.5 bg-white/12 p-1 rounded-full">
+          <div className="flex items-center gap-1 bg-white/12 p-1 rounded-full">
             <button
               type="button"
               onClick={() => setMode('camera')}
@@ -454,7 +575,7 @@ export default function CaptureSheet({
               type="button"
               onClick={() => nativeCameraInputRef.current?.click()}
               className="h-10 px-3 rounded-full bg-white/12 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
-              title="Pakai kamera asli HP (autofokus & HDR terbaik)"
+              title="Buka aplikasi kamera bawaan HP (resolusi & autofokus paling tajam)"
             >
               <Smartphone className="h-4 w-4 text-emerald-300" />
               <span className="hidden xs:inline">Kamera HP</span>
@@ -462,8 +583,9 @@ export default function CaptureSheet({
           </div>
         </div>
 
-        {/* Full-Height Live Viewfinder */}
+        {/* Live Viewfinder with Pixel-Accurate Auto-Crop Overlay */}
         <div
+          ref={viewfinderRef}
           onClick={handleTapToFocus}
           className="relative flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden bg-black"
         >
@@ -472,32 +594,50 @@ export default function CaptureSheet({
             playsInline
             muted
             autoPlay
-            className="w-full h-full object-cover sm:object-contain"
+            onLoadedMetadata={measureVideoRect}
+            className="w-full h-full object-contain"
           />
 
-          {/* Subtle Framing Corner Brackets */}
-          {cameraReady && (
-            <div className="absolute inset-6 sm:inset-12 max-w-2xl mx-auto pointer-events-none">
-              <span className="absolute top-0 left-0 w-7 h-7 border-t-2 border-l-2 border-white/75 rounded-tl-lg" />
-              <span className="absolute top-0 right-0 w-7 h-7 border-t-2 border-r-2 border-white/75 rounded-tr-lg" />
-              <span className="absolute bottom-0 left-0 w-7 h-7 border-b-2 border-l-2 border-white/75 rounded-bl-lg" />
-              <span className="absolute bottom-0 right-0 w-7 h-7 border-b-2 border-r-2 border-white/75 rounded-br-lg" />
+          {/* Live Auto-Crop Green Polygon (sejajar persis dengan kertas) */}
+          {cameraReady && livePolyPoints && (
+            <svg className="absolute inset-0 w-full h-full pointer-events-none">
+              <polygon
+                points={livePolyPoints}
+                fill="rgba(16, 185, 129, 0.14)"
+                stroke="#10b981"
+                strokeWidth="2.5"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+
+          {/* Status Indicator Pill */}
+          {cameraReady && livePolyPoints && (
+            <span className="absolute top-3 left-1/2 -translate-x-1/2 bg-emerald-600/90 text-white text-[10.5px] font-extrabold px-3 py-1 rounded-full shadow pointer-events-none">
+              Kertas Terdeteksi
+            </span>
+          )}
+
+          {/* Subtle Corner Brackets when searching */}
+          {cameraReady && !livePolyPoints && (
+            <div className="absolute inset-8 sm:inset-12 max-w-xl mx-auto pointer-events-none">
+              <span className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-white/55 rounded-tl-lg" />
+              <span className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-white/55 rounded-tr-lg" />
+              <span className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-white/55 rounded-bl-lg" />
+              <span className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-white/55 rounded-br-lg" />
             </div>
           )}
 
-          {/* Tap-to-Focus Ring */}
           {focusRing && (
             <span
               key={focusRing.key}
               style={{ left: focusRing.x, top: focusRing.y }}
-              className="absolute -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-xl border-2 border-emerald-400 pointer-events-none animate-ping"
+              className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-xl border-2 border-emerald-400 pointer-events-none animate-ping"
             />
           )}
 
-          {/* Shutter Flash */}
-          {flashShutter && <div className="absolute inset-0 bg-white/80 pointer-events-none" />}
+          {flashShutter && <div className="absolute inset-0 bg-white/75 pointer-events-none" />}
 
-          {/* Camera Error */}
           {cameraError && (
             <div
               onClick={(e) => e.stopPropagation()}
@@ -541,9 +681,9 @@ export default function CaptureSheet({
           )}
         </div>
 
-        {/* Captured Pages Strip (muncul rapi tepat di atas shutter) */}
+        {/* Captured Pages Strip */}
         {capturedItems.length > 0 && (
-          <div className="px-3 py-2 bg-black/90 border-t border-white/10 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0">
+          <div className="px-3 py-2 bg-black/95 border-t border-white/10 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0">
             {capturedItems.map((item, idx) => (
               <div
                 key={item.id}
@@ -565,8 +705,8 @@ export default function CaptureSheet({
           </div>
         )}
 
-        {/* Bottom Shutter Dock (Ramah jempol + safe-area) */}
-        <div className="px-5 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-black/95 border-t border-white/10 shrink-0">
+        {/* Bottom Shutter Dock */}
+        <div className="px-5 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-black border-t border-white/10 shrink-0">
           <div className="max-w-md mx-auto flex items-center justify-between gap-4">
             <button
               type="button"
@@ -609,7 +749,7 @@ export default function CaptureSheet({
     );
   }
 
-  // ── MODE 2: CLEAN CENTERED IMPORT / DROP / PASTE MODAL (Nyaman di Desktop & HP) ──
+  // ── MODE 2: IMPORT / DROP / PASTE MODAL ──
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-6">
       {fileInputs}

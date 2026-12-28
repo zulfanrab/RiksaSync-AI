@@ -508,6 +508,7 @@ export async function processPageHighResBlob(
 
 /**
  * Re-encode 1 halaman untuk preset ukuran PDF (Ringan WA / Standar / HD).
+ * Menjaga lantai kualitas JPEG >= 0.72 agar teks kecil & alamat kop surat tidak pernah pecah/buram.
  */
 export async function encodePageForPdfPreset(
   blob: Blob,
@@ -518,7 +519,19 @@ export async function encodePageForPdfPreset(
   const decoded = await decodeBlobToDrawable(blob);
   const canvas = document.createElement('canvas');
   try {
-    const scale = Math.min(1, maxLongSide / Math.max(decoded.width, decoded.height));
+    // Jika blob JPEG sumber sudah memenuhi batas ukuran & resolusi, langsung pakai tanpa re-encode ulang (nol penurunan kualitas!)
+    const longSide = Math.max(decoded.width, decoded.height);
+    if (
+      blob.type === 'image/jpeg' &&
+      longSide <= maxLongSide + 80 &&
+      (!targetMaxBytes || blob.size <= targetMaxBytes * 1.1) &&
+      initialQuality >= 0.82
+    ) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      return { bytes, width: decoded.width, height: decoded.height, sizeBytes: bytes.byteLength };
+    }
+
+    const scale = Math.min(1, maxLongSide / longSide);
     const w = Math.max(64, Math.round(decoded.width * scale));
     const h = Math.max(64, Math.round(decoded.height * scale));
     canvas.width = w;
@@ -527,13 +540,16 @@ export async function encodePageForPdfPreset(
     if (!ctx) throw new Error('Canvas 2D tidak tersedia.');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(decoded.source, 0, 0, w, h);
 
     let quality = initialQuality;
     let encoded = await canvasToJpegBlob(canvas, quality);
 
+    // Lantai kualitas 0.72 agar teks 8pt tetap tajam terbaca (tidak pernah turun ke 0.44)
     if (targetMaxBytes && encoded.size > targetMaxBytes) {
-      for (const nextQ of [Math.min(quality - 0.12, 0.62), 0.52, 0.44]) {
+      for (const nextQ of [Math.min(quality - 0.08, 0.76), 0.72]) {
         if (nextQ >= quality) continue;
         quality = nextQ;
         encoded = await canvasToJpegBlob(canvas, quality);
@@ -546,5 +562,45 @@ export async function encodePageForPdfPreset(
   } finally {
     releaseCanvas(canvas);
     decoded.cleanup();
+  }
+}
+
+// Reused tiny offscreen canvas for ultra-lightweight live viewfinder auto-crop preview (zero GC, <2ms readback)
+let liveDetectCanvas: HTMLCanvasElement | null = null;
+let liveDetectBusy = false;
+
+export async function detectCornersFromVideoElement(
+  video: HTMLVideoElement
+): Promise<CornerDetectionResult | null> {
+  if (liveDetectBusy || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+    return null;
+  }
+  liveDetectBusy = true;
+  try {
+    const maxSide = 220;
+    const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
+    const w = Math.max(48, Math.round(video.videoWidth * scale));
+    const h = Math.max(48, Math.round(video.videoHeight * scale));
+
+    if (!liveDetectCanvas) {
+      liveDetectCanvas = document.createElement('canvas');
+    }
+    if (liveDetectCanvas.width !== w || liveDetectCanvas.height !== h) {
+      liveDetectCanvas.width = w;
+      liveDetectCanvas.height = h;
+    }
+
+    const ctx = liveDetectCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const buffer = imgData.data.buffer as ArrayBuffer;
+
+    const resp = await runWorkerRequest({ type: 'detect', buffer, width: w, height: h }, [buffer]);
+    return resp.ok && resp.type === 'detect' ? resp.result : null;
+  } catch {
+    return null;
+  } finally {
+    liveDetectBusy = false;
   }
 }

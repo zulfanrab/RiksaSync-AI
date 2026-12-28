@@ -29,10 +29,38 @@ interface CornerCropEditorProps {
   onCancel?: () => void;
 }
 
-const CORNER_LABELS = ['Kiri Atas', 'Kanan Atas', 'Kanan Bawah', 'Kiri Bawah'];
+const CORNER_LABELS = ['Sudut Kiri Atas', 'Sudut Kanan Atas', 'Sudut Kanan Bawah', 'Sudut Kiri Bawah'];
+const EDGE_LABELS = ['Sisi Atas', 'Sisi Kanan', 'Sisi Bawah', 'Sisi Kiri'];
+
+type DragTarget =
+  | { kind: 'corner'; idx: number }
+  | {
+      kind: 'edge';
+      idx: number; // 0=Top(0-1), 1=Right(1-2), 2=Bottom(2-3), 3=Left(3-0)
+      startClientX: number;
+      startClientY: number;
+      startCorners: QuadCorners;
+    };
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function isQuadSane(q: QuadCorners): boolean {
+  // Pastikan quad tetap cembung & tidak melipat/terlalu kecil (<6% sisi)
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % 4];
+    const c = q[(i + 2) % 4];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 0.06) return false;
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(cross) < 1e-5) return false;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+  }
+  return true;
 }
 
 export default function CornerCropEditor({
@@ -49,7 +77,7 @@ export default function CornerCropEditor({
 
   const [corners, setCorners] = useState<QuadCorners>(() => activePage?.corners || FULL_FRAME_CORNERS);
   const [rotation, setRotation] = useState<PageRotation>(() => activePage?.rotation || 0);
-  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [activeDrag, setActiveDrag] = useState<DragTarget | null>(null);
   const [imgRect, setImgRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [imageUrl, setImageUrl] = useState<string>('');
 
@@ -58,8 +86,10 @@ export default function CornerCropEditor({
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cornersRef = useRef<QuadCorners>(corners);
   cornersRef.current = corners;
+  const activeDragRef = useRef<DragTarget | null>(activeDrag);
+  activeDragRef.current = activeDrag;
 
-  const pendingDragPosRef = useRef<{ idx: number; clientX: number; clientY: number } | null>(null);
+  const pendingClientPosRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const rafIdRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -104,16 +134,32 @@ export default function CornerCropEditor({
     return () => window.removeEventListener('resize', measureImageBounds);
   }, [measureImageBounds, imageUrl]);
 
-  const drawLoupe = useCallback((idx: number, quad: QuadCorners) => {
+  // Titik fokus kaca pembesar (sudut aktif atau titik tengah sisi aktif)
+  const loupeFocusPoint = useMemo<NormalizedPoint | null>(() => {
+    if (!activeDrag) return null;
+    if (activeDrag.kind === 'corner') {
+      return corners[activeDrag.idx];
+    }
+    const a = corners[activeDrag.idx];
+    const b = corners[(activeDrag.idx + 1) % 4];
+    return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+  }, [activeDrag, corners]);
+
+  const drawLoupe = useCallback((drag: DragTarget, quad: QuadCorners) => {
     const canvas = loupeCanvasRef.current;
     const img = imgRef.current;
     if (!canvas || !img || !img.complete || img.naturalWidth === 0) return;
 
-    const pt = quad[idx];
-    if (!pt) return;
+    const focusPt =
+      drag.kind === 'corner'
+        ? quad[drag.idx]
+        : {
+            x: (quad[drag.idx].x + quad[(drag.idx + 1) % 4].x) * 0.5,
+            y: (quad[drag.idx].y + quad[(drag.idx + 1) % 4].y) * 0.5,
+          };
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const size = 120;
+    const size = 116;
     const targetPx = Math.round(size * dpr);
     if (canvas.width !== targetPx || canvas.height !== targetPx) {
       canvas.width = targetPx;
@@ -129,44 +175,48 @@ export default function CornerCropEditor({
 
     const natW = img.naturalWidth;
     const natH = img.naturalHeight;
-    const zoomSpan = Math.max(84, Math.min(natW, natH) * 0.15);
-    const sx = pt.x * natW - zoomSpan * 0.5;
-    const sy = pt.y * natH - zoomSpan * 0.5;
+    const zoomSpan = Math.max(84, Math.min(natW, natH) * 0.16);
+    const sx = focusPt.x * natW - zoomSpan * 0.5;
+    const sy = focusPt.y * natH - zoomSpan * 0.5;
 
     ctx.drawImage(img, sx, sy, zoomSpan, zoomSpan, 0, 0, size, size);
 
-    const prevPt = quad[(idx + 3) % 4];
-    const nextPt = quad[(idx + 1) % 4];
     const scale = size / zoomSpan;
     const toLoupe = (p: NormalizedPoint) => ({
       x: (p.x * natW - sx) * scale,
       y: (p.y * natH - sy) * scale,
     });
 
-    const pCur = toLoupe(pt);
-    const pPrev = toLoupe(prevPt);
-    const pNext = toLoupe(nextPt);
-
     ctx.strokeStyle = 'rgba(16, 185, 129, 0.95)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(pPrev.x, pPrev.y);
-    ctx.lineTo(pCur.x, pCur.y);
-    ctx.lineTo(pNext.x, pNext.y);
+    if (drag.kind === 'corner') {
+      const pPrev = toLoupe(quad[(drag.idx + 3) % 4]);
+      const pCur = toLoupe(quad[drag.idx]);
+      const pNext = toLoupe(quad[(drag.idx + 1) % 4]);
+      ctx.moveTo(pPrev.x, pPrev.y);
+      ctx.lineTo(pCur.x, pCur.y);
+      ctx.lineTo(pNext.x, pNext.y);
+    } else {
+      const pA = toLoupe(quad[drag.idx]);
+      const pB = toLoupe(quad[(drag.idx + 1) % 4]);
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+    }
     ctx.stroke();
 
     const mid = size * 0.5;
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
-    ctx.moveTo(mid - 14, mid);
+    ctx.moveTo(mid - 13, mid);
     ctx.lineTo(mid - 4, mid);
     ctx.moveTo(mid + 4, mid);
-    ctx.lineTo(mid + 14, mid);
-    ctx.moveTo(mid, mid - 14);
+    ctx.lineTo(mid + 13, mid);
+    ctx.moveTo(mid, mid - 13);
     ctx.lineTo(mid, mid - 4);
     ctx.moveTo(mid, mid + 4);
-    ctx.lineTo(mid, mid + 14);
+    ctx.lineTo(mid, mid + 13);
     ctx.stroke();
 
     ctx.fillStyle = '#10b981';
@@ -177,10 +227,10 @@ export default function CornerCropEditor({
   }, []);
 
   useEffect(() => {
-    if (draggingIdx !== null) {
-      drawLoupe(draggingIdx, corners);
+    if (activeDrag) {
+      drawLoupe(activeDrag, corners);
     }
-  }, [draggingIdx, corners, drawLoupe]);
+  }, [activeDrag, corners, drawLoupe]);
 
   const commitCurrentPage = useCallback(
     (nextCorners: QuadCorners, nextRot: PageRotation) => {
@@ -192,33 +242,76 @@ export default function CornerCropEditor({
 
   const flushDragPosition = useCallback(() => {
     rafIdRef.current = null;
-    const pending = pendingDragPosRef.current;
-    if (!pending) return;
-    pendingDragPosRef.current = null;
+    const pos = pendingClientPosRef.current;
+    const drag = activeDragRef.current;
+    if (!pos || !drag) return;
+    pendingClientPosRef.current = null;
 
     const img = imgRef.current;
     if (!img) return;
     const iRect = img.getBoundingClientRect();
     if (iRect.width <= 0 || iRect.height <= 0) return;
 
-    const nx = clamp01((pending.clientX - iRect.left) / iRect.width);
-    const ny = clamp01((pending.clientY - iRect.top) / iRect.height);
+    if (drag.kind === 'corner') {
+      const nx = clamp01((pos.clientX - iRect.left) / iRect.width);
+      const ny = clamp01((pos.clientY - iRect.top) / iRect.height);
+      const prev = cornersRef.current;
+      const candidate: QuadCorners = [
+        { ...prev[0] },
+        { ...prev[1] },
+        { ...prev[2] },
+        { ...prev[3] },
+      ];
+      candidate[drag.idx] = { x: nx, y: ny };
+      if (isQuadSane(candidate)) {
+        cornersRef.current = candidate;
+        setCorners(candidate);
+      }
+      return;
+    }
 
-    const prev = cornersRef.current;
-    const next: QuadCorners = [
-      { ...prev[0] },
-      { ...prev[1] },
-      { ...prev[2] },
-      { ...prev[3] },
+    // Geser Sisi: geser kedua sudut pada sisi sejajar garis normal sisi tersebut (rapi & lurus!)
+    const iA = drag.idx;
+    const iB = (drag.idx + 1) % 4;
+    const base = drag.startCorners;
+    const dx = (pos.clientX - drag.startClientX) / iRect.width;
+    const dy = (pos.clientY - drag.startClientY) / iRect.height;
+
+    const ex = (base[iB].x - base[iA].x) * iRect.width;
+    const ey = (base[iB].y - base[iA].y) * iRect.height;
+    const eLen = Math.hypot(ex, ey);
+    if (eLen < 1) return;
+
+    // Vektor normal tegak lurus sisi dalam ruang piksel lalu konversi balik ke ruang ternormalisasi
+    const nxPx = -ey / eLen;
+    const nyPx = ex / eLen;
+    const shiftPx = (pos.clientX - drag.startClientX) * nxPx + (pos.clientY - drag.startClientY) * nyPx;
+
+    const shiftX = (nxPx * shiftPx) / iRect.width;
+    const shiftY = (nyPx * shiftPx) / iRect.height;
+
+    // Gunakan proyeksi normal jika jelas, atau langsung clamp
+    const applyDx = Number.isFinite(shiftX) ? shiftX : dx;
+    const applyDy = Number.isFinite(shiftY) ? shiftY : dy;
+
+    const candidate: QuadCorners = [
+      { ...base[0] },
+      { ...base[1] },
+      { ...base[2] },
+      { ...base[3] },
     ];
-    next[pending.idx] = { x: nx, y: ny };
-    cornersRef.current = next;
-    setCorners(next);
+    candidate[iA] = { x: clamp01(base[iA].x + applyDx), y: clamp01(base[iA].y + applyDy) };
+    candidate[iB] = { x: clamp01(base[iB].x + applyDx), y: clamp01(base[iB].y + applyDy) };
+
+    if (isQuadSane(candidate)) {
+      cornersRef.current = candidate;
+      setCorners(candidate);
+    }
   }, []);
 
-  const scheduleCornerMove = useCallback(
-    (idx: number, clientX: number, clientY: number) => {
-      pendingDragPosRef.current = { idx, clientX, clientY };
+  const schedulePointerMove = useCallback(
+    (clientX: number, clientY: number) => {
+      pendingClientPosRef.current = { clientX, clientY };
       if (rafIdRef.current === null) {
         rafIdRef.current = requestAnimationFrame(flushDragPosition);
       }
@@ -226,7 +319,7 @@ export default function CornerCropEditor({
     [flushDragPosition]
   );
 
-  const handlePointerDownHandle = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+  const handleCornerPointerDown = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -234,24 +327,52 @@ export default function CornerCropEditor({
     } catch {
       // ignore
     }
-    setDraggingIdx(idx);
-    scheduleCornerMove(idx, e.clientX, e.clientY);
+    const drag: DragTarget = { kind: 'corner', idx };
+    activeDragRef.current = drag;
+    setActiveDrag(drag);
+    schedulePointerMove(e.clientX, e.clientY);
   };
 
-  const handlePointerMoveHandle = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (draggingIdx !== idx) return;
+  const handleEdgePointerDown = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
-    scheduleCornerMove(idx, e.clientX, e.clientY);
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const snapshot: QuadCorners = [
+      { ...cornersRef.current[0] },
+      { ...cornersRef.current[1] },
+      { ...cornersRef.current[2] },
+      { ...cornersRef.current[3] },
+    ];
+    const drag: DragTarget = {
+      kind: 'edge',
+      idx,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startCorners: snapshot,
+    };
+    activeDragRef.current = drag;
+    setActiveDrag(drag);
   };
 
-  const handlePointerUpHandle = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (draggingIdx !== idx) return;
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!activeDragRef.current) return;
+    e.preventDefault();
+    schedulePointerMove(e.clientX, e.clientY);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!activeDragRef.current) return;
     e.preventDefault();
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
       flushDragPosition();
     }
-    setDraggingIdx(null);
+    activeDragRef.current = null;
+    setActiveDrag(null);
     commitCurrentPage(cornersRef.current, rotation);
   };
 
@@ -286,18 +407,17 @@ export default function CornerCropEditor({
   };
 
   const loupePositionStyle = useMemo<React.CSSProperties>(() => {
-    if (draggingIdx === null || !imgRect) return {};
-    const pt = corners[draggingIdx];
-    const px = imgRect.left + pt.x * imgRect.width;
-    const py = imgRect.top + pt.y * imgRect.height;
-    const showRight = pt.x < 0.5;
+    if (!loupeFocusPoint || !imgRect) return {};
+    const px = imgRect.left + loupeFocusPoint.x * imgRect.width;
+    const py = imgRect.top + loupeFocusPoint.y * imgRect.height;
+    const showRight = loupeFocusPoint.x < 0.5;
     const showBelow = py < 145;
-    const maxLeft = (containerRef.current?.clientWidth || 360) - 134;
+    const maxLeft = (containerRef.current?.clientWidth || 360) - 130;
     return {
-      left: Math.max(12, Math.min(px + (showRight ? 28 : -148), maxLeft)),
-      top: showBelow ? py + 32 : py - 146,
+      left: Math.max(12, Math.min(px + (showRight ? 26 : -142), maxLeft)),
+      top: showBelow ? py + 30 : py - 142,
     };
-  }, [draggingIdx, corners, imgRect]);
+  }, [loupeFocusPoint, imgRect]);
 
   if (!activePage) return null;
 
@@ -306,6 +426,25 @@ export default function CornerCropEditor({
         .map((p) => `${imgRect.left + p.x * imgRect.width},${imgRect.top + p.y * imgRect.height}`)
         .join(' ')
     : '';
+
+  // Hitung posisi & rotasi 4 handle sisi tengah (Atas, Kanan, Bawah, Kiri)
+  const edgeHandles = imgRect
+    ? [0, 1, 2, 3].map((edgeIdx) => {
+        const a = corners[edgeIdx];
+        const b = corners[(edgeIdx + 1) % 4];
+        const ax = imgRect.left + a.x * imgRect.width;
+        const ay = imgRect.top + a.y * imgRect.height;
+        const bx = imgRect.left + b.x * imgRect.width;
+        const by = imgRect.top + b.y * imgRect.height;
+        const angleDeg = (Math.atan2(by - ay, bx - ax) * 180) / Math.PI;
+        return {
+          idx: edgeIdx,
+          left: (ax + bx) * 0.5,
+          top: (ay + by) * 0.5,
+          angleDeg,
+        };
+      })
+    : [];
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col select-none">
@@ -322,7 +461,7 @@ export default function CornerCropEditor({
               <X className="h-4.5 w-4.5" />
             </button>
           )}
-          <h3 className="text-sm font-extrabold text-white">Rapikan Sudut</h3>
+          <h3 className="text-sm font-extrabold text-white">Rapikan Sudut &amp; Sisi</h3>
         </div>
 
         {pages.length > 1 && (
@@ -394,7 +533,7 @@ export default function CornerCropEditor({
             />
             <polygon
               points={polygonPoints}
-              fill="rgba(16, 185, 129, 0.05)"
+              fill="rgba(16, 185, 129, 0.04)"
               stroke="#10b981"
               strokeWidth="2.5"
               strokeLinejoin="round"
@@ -402,31 +541,69 @@ export default function CornerCropEditor({
           </svg>
         )}
 
+        {/* 4 Edge Midpoint Handles (Geser seluruh sisi Atas / Kanan / Bawah / Kiri) */}
+        {edgeHandles.map((edge) => {
+          const isDraggingThis = activeDrag?.kind === 'edge' && activeDrag.idx === edge.idx;
+          return (
+            <button
+              key={`edge-${edge.idx}`}
+              type="button"
+              aria-label={EDGE_LABELS[edge.idx]}
+              onPointerDown={(e) => handleEdgePointerDown(edge.idx, e)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={() => {
+                activeDragRef.current = null;
+                setActiveDrag(null);
+              }}
+              style={{
+                left: `${edge.left}px`,
+                top: `${edge.top}px`,
+                transform: `translate(-50%, -50%) rotate(${edge.angleDeg}deg)`,
+                touchAction: 'none',
+              }}
+              className="absolute w-14 h-10 flex items-center justify-center cursor-grab active:cursor-grabbing z-20 focus:outline-none"
+            >
+              <span
+                className={`rounded-full border-2 border-white shadow-md transition-transform ${
+                  isDraggingThis
+                    ? 'w-9 h-3 bg-emerald-400 scale-110 ring-4 ring-emerald-400/35'
+                    : 'w-7 h-2.5 bg-emerald-500'
+                }`}
+              />
+            </button>
+          );
+        })}
+
+        {/* 4 Corner Handles */}
         {imgRect &&
           corners.map((pt, idx) => {
             const left = imgRect.left + pt.x * imgRect.width;
             const top = imgRect.top + pt.y * imgRect.height;
-            const isActiveHandle = draggingIdx === idx;
+            const isDraggingThis = activeDrag?.kind === 'corner' && activeDrag.idx === idx;
 
             return (
               <button
-                key={idx}
+                key={`corner-${idx}`}
                 type="button"
                 aria-label={CORNER_LABELS[idx]}
-                onPointerDown={(e) => handlePointerDownHandle(idx, e)}
-                onPointerMove={(e) => handlePointerMoveHandle(idx, e)}
-                onPointerUp={(e) => handlePointerUpHandle(idx, e)}
-                onPointerCancel={() => setDraggingIdx(null)}
+                onPointerDown={(e) => handleCornerPointerDown(idx, e)}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={() => {
+                  activeDragRef.current = null;
+                  setActiveDrag(null);
+                }}
                 style={{
                   left: `${left}px`,
                   top: `${top}px`,
                   touchAction: 'none',
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 flex items-center justify-center cursor-grab active:cursor-grabbing z-20 focus:outline-none"
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 flex items-center justify-center cursor-grab active:cursor-grabbing z-25 focus:outline-none"
               >
                 <span
                   className={`rounded-full border-[3px] border-white shadow-lg ${
-                    isActiveHandle
+                    isDraggingThis
                       ? 'w-7 h-7 bg-emerald-400 ring-4 ring-emerald-400/35'
                       : 'w-5 h-5 bg-emerald-500'
                   }`}
@@ -435,9 +612,10 @@ export default function CornerCropEditor({
             );
           })}
 
-        {draggingIdx !== null && imgRect && (
+        {/* Magnifier Loupe (aktif baik saat geser sudut maupun geser sisi!) */}
+        {activeDrag && imgRect && (
           <div style={loupePositionStyle} className="absolute z-30 pointer-events-none">
-            <div className="w-[120px] h-[120px] rounded-full overflow-hidden border-[3px] border-emerald-400 shadow-2xl bg-slate-950">
+            <div className="w-[116px] h-[116px] rounded-full overflow-hidden border-[3px] border-emerald-400 shadow-2xl bg-slate-950">
               <canvas ref={loupeCanvasRef} className="w-full h-full block" />
             </div>
           </div>

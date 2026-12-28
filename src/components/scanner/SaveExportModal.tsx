@@ -87,7 +87,7 @@ export default function SaveExportModal({
   const [tagsText, setTagsText] = useState('');
   const [customTitle, setCustomTitle] = useState('');
   const [pageSize, setPageSize] = useState<PdfPageSize>('auto');
-  const [quality, setQuality] = useState<PdfQualityPreset>('wa');
+  const [quality, setQuality] = useState<PdfQualityPreset>('standard');
 
   const [isBusy, setIsBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
@@ -118,7 +118,7 @@ export default function SaveExportModal({
     setTagsText((initialMetadata?.tags || []).join(', '));
     setCustomTitle(initialMetadata?.title || '');
     setPageSize(initialMetadata?.exportSettings?.pageSize || 'auto');
-    setQuality(initialMetadata?.exportSettings?.quality || 'wa');
+    setQuality(initialMetadata?.exportSettings?.quality || 'standard');
     setIsBusy(false);
     setBusyLabel('');
     setBusyProgress(0);
