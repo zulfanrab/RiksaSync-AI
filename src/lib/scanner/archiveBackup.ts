@@ -7,6 +7,7 @@ import PizZip from 'pizzip';
 import { saveAs } from 'file-saver';
 import { toWibDate } from '../dateUtils';
 import type {
+  PageOverlayItem,
   PdfExportSettings,
   QuadCorners,
   ScanDocumentRecord,
@@ -32,6 +33,7 @@ interface SerializedPageManifest {
   brightness: number;
   contrast: number;
   shadowRemoval: boolean;
+  overlays?: PageOverlayItem[];
   width: number;
   height: number;
   createdAt: string;
@@ -181,6 +183,7 @@ export async function exportArchiveBackupZip(
         brightness: p.brightness,
         contrast: p.contrast,
         shadowRemoval: p.shadowRemoval,
+        overlays: p.overlays && p.overlays.length > 0 ? p.overlays : undefined,
         width: p.width,
         height: p.height,
         createdAt: p.createdAt,
@@ -321,6 +324,7 @@ export async function importArchiveBackupZip(
         brightness: pm.brightness || 0,
         contrast: pm.contrast || 0,
         shadowRemoval: pm.shadowRemoval !== false,
+        overlays: Array.isArray(pm.overlays) ? pm.overlays : [],
         width: pm.width || 1200,
         height: pm.height || 1600,
         thumbBlob,

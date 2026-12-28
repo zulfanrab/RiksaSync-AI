@@ -163,6 +163,42 @@ export interface ScanDocumentSyncMeta {
 }
 
 /**
+ * Elemen sisipan (Tanda Tangan, Stempel, atau Foto) di atas halaman scan.
+ * Disimpan non-destruktif agar filter halaman bisa diubah tanpa merusak warna TTD/foto,
+ * serta bisa digeser/diubah ukuran/dihapus lagi saat arsip dibuka ulang.
+ */
+export interface PageOverlayItem {
+  id: string;
+  kind: 'signature' | 'photo';
+  /** Data URL PNG/JPEG (TTD/stempel transparan atau foto terkompresi) */
+  dataUrl: string;
+  /** Rasio asli gambar sisipan (naturalWidth / naturalHeight) */
+  aspectRatio: number;
+  /** Posisi pusat ternormalisasi (0..1) relatif terhadap halaman yang sudah diluruskan & diputar */
+  cx: number;
+  cy: number;
+  /** Ukuran lebar & tinggi ternormalisasi (0..1) relatif terhadap lebar & tinggi halaman */
+  width: number;
+  height: number;
+  /** Rotasi bebas dalam derajat (-180..180) */
+  rotation: number;
+  /** Opasitas (0.2..1.0) */
+  opacity: number;
+}
+
+/**
+ * Koleksi Tanda Tangan / Stempel / Foto tersimpan secara lokal agar bisa 1-klik tempel di dokumen lain.
+ */
+export interface ScannerSavedAsset {
+  id: string;
+  kind: 'signature' | 'photo';
+  label: string;
+  dataUrl: string;
+  aspectRatio: number;
+  createdAt: string;
+}
+
+/**
  * Metadata halaman tersimpan di object store `pages` (non-destruktif agar bisa diedit ulang).
  */
 export interface ScanPageRecord {
@@ -177,6 +213,8 @@ export interface ScanPageRecord {
   brightness: number; // -50..50
   contrast: number; // -50..50
   shadowRemoval: boolean;
+  /** Daftar tanda tangan, stempel, atau foto sisipan di atas halaman ini */
+  overlays?: PageOverlayItem[];
   width: number;
   height: number;
   thumbBlob: Blob;
@@ -230,6 +268,7 @@ export interface WorkingScanPage {
   brightness: number;
   contrast: number;
   shadowRemoval: boolean;
+  overlays: PageOverlayItem[];
   processedBlob: Blob | null;
   processedWidth: number;
   processedHeight: number;
@@ -277,6 +316,9 @@ export interface ScannerArchiveRepository {
   linkToSchedule(id: string, scheduleId: string | null, clientName?: string | null): Promise<void>;
   getStorageEstimate(): Promise<ScannerStorageEstimate>;
   requestPersistentStorage(): Promise<boolean>;
+  listSavedAssets(): Promise<ScannerSavedAsset[]>;
+  saveAsset(asset: ScannerSavedAsset): Promise<ScannerSavedAsset>;
+  deleteAsset(id: string): Promise<void>;
 }
 
 /**

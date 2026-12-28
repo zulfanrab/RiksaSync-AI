@@ -29,12 +29,14 @@ import {
   DEFAULT_INSET_CORNERS,
   SCANNER_CATEGORIES,
   getScannerCategoryMeta,
+  type PageOverlayItem,
   type PageRotation,
   type PdfQualityPreset,
   type QuadCorners,
   type ScanDocumentRecord,
   type ScannerArchiveRepository,
   type ScannerCategory,
+  type ScannerSavedAsset,
   type ScannerStorageEstimate,
   type ScanPageRecord,
   type WorkingScanPage,
@@ -51,6 +53,7 @@ import {
   ingestAndDetectImageBlob,
   processPageHighResBlob,
 } from '../../lib/scanner/cvClient';
+import { compositeOverlaysIntoPageBlob } from '../../lib/scanner/overlayUtils';
 import {
   exportArchiveBackupZip,
   importArchiveBackupZip,
@@ -110,6 +113,7 @@ export default function DocumentScannerModule({
 
   const [repo, setRepo] = useState<ScannerArchiveRepository | null>(null);
   const [documents, setDocuments] = useState<ScanDocumentRecord[]>([]);
+  const [savedAssets, setSavedAssets] = useState<ScannerSavedAsset[]>([]);
   const [loadingArchive, setLoadingArchive] = useState(true);
   const [storageInfo, setStorageInfo] = useState<ScannerStorageEstimate | null>(null);
 
@@ -176,7 +180,11 @@ export default function DocumentScannerModule({
       if (!mounted) return;
       setRepo(r);
       r.requestPersistentStorage().catch(() => {});
-      await refreshArchive(r);
+      const [assets] = await Promise.all([
+        r.listSavedAssets().catch(() => [] as ScannerSavedAsset[]),
+        refreshArchive(r),
+      ]);
+      if (mounted) setSavedAssets(assets);
     });
     return () => {
       mounted = false;
@@ -214,7 +222,7 @@ export default function DocumentScannerModule({
           setBusyOverlayLabel(`Memproses halaman ${i + 1}/${blobs.length}...`);
           // Yield 1 frame agar animasi UI tetap lancar di HP Android saat batch beberapa halaman
           await new Promise<void>((r) => requestAnimationFrame(() => r()));
-          const { blob, width, height, detection } = await ingestAndDetectImageBlob(blobs[i], 2200, 0.93);
+          const { blob, width, height, detection } = await ingestAndDetectImageBlob(blobs[i], 3200, 0.94);
 
           builtPages.push({
             id: generateScannerId('pg'),
@@ -231,6 +239,7 @@ export default function DocumentScannerModule({
             brightness: 0,
             contrast: 0,
             shadowRemoval: true,
+            overlays: [],
             processedBlob: null,
             processedWidth: 0,
             processedHeight: 0,
@@ -288,7 +297,9 @@ export default function DocumentScannerModule({
   const handleUpdatePageStyle = useCallback(
     (
       pageId: string,
-      patch: Partial<Pick<WorkingScanPage, 'filter' | 'rotation' | 'brightness' | 'contrast' | 'shadowRemoval'>>
+      patch: Partial<
+        Pick<WorkingScanPage, 'filter' | 'rotation' | 'brightness' | 'contrast' | 'shadowRemoval' | 'overlays'>
+      >
     ) => {
       setWorkingPages((prev) =>
         prev.map((p) =>
@@ -303,6 +314,40 @@ export default function DocumentScannerModule({
       );
     },
     []
+  );
+
+  const handleUpdatePageOverlays = useCallback((pageId: string, overlays: PageOverlayItem[]) => {
+    setWorkingPages((prev) =>
+      prev.map((p) =>
+        p.id === pageId
+          ? {
+              ...p,
+              overlays,
+              processedBlob: null, // tandai perlu flatten overlay resolusi tinggi saat simpan/ekspor
+            }
+          : p
+      )
+    );
+  }, []);
+
+  const handleSaveAsset = useCallback(
+    async (asset: ScannerSavedAsset) => {
+      setSavedAssets((prev) => [asset, ...prev.filter((a) => a.id !== asset.id)].slice(0, 16));
+      if (repo) {
+        await repo.saveAsset(asset).catch(() => {});
+      }
+    },
+    [repo]
+  );
+
+  const handleDeleteSavedAsset = useCallback(
+    async (id: string) => {
+      setSavedAssets((prev) => prev.filter((a) => a.id !== id));
+      if (repo) {
+        await repo.deleteAsset(id).catch(() => {});
+      }
+    },
+    [repo]
   );
 
   const handleUpdatePageThumb = useCallback(
@@ -386,12 +431,26 @@ export default function DocumentScannerModule({
           maxDimension: targetMaxDim,
           jpegQuality: 0.92,
         });
+
+        let finalBlob = res.processedBlob;
+        let finalThumb = res.thumbBlob;
+        let finalW = res.width;
+        let finalH = res.height;
+
+        if (p.overlays && p.overlays.length > 0) {
+          const composited = await compositeOverlaysIntoPageBlob(res.processedBlob, p.overlays, 0.92);
+          finalBlob = composited.processedBlob;
+          finalThumb = composited.thumbBlob;
+          finalW = composited.width;
+          finalH = composited.height;
+        }
+
         out.push({
           ...p,
-          processedBlob: res.processedBlob,
-          thumbBlob: res.thumbBlob,
-          processedWidth: res.width,
-          processedHeight: res.height,
+          processedBlob: finalBlob,
+          thumbBlob: finalThumb,
+          processedWidth: finalW,
+          processedHeight: finalH,
           isProcessing: false,
         });
       }
@@ -429,6 +488,7 @@ export default function DocumentScannerModule({
         brightness: p.brightness,
         contrast: p.contrast,
         shadowRemoval: p.shadowRemoval,
+        overlays: p.overlays && p.overlays.length > 0 ? p.overlays : [],
         width: p.processedWidth || p.originalWidth,
         height: p.processedHeight || p.originalHeight,
         thumbBlob: p.thumbBlob || p.processedBlob!,
@@ -546,6 +606,7 @@ export default function DocumentScannerModule({
             brightness: rec.brightness,
             contrast: rec.contrast,
             shadowRemoval: rec.shadowRemoval,
+            overlays: Array.isArray(rec.overlays) ? rec.overlays : [],
             processedBlob: rec.processedBlob,
             processedWidth: rec.width,
             processedHeight: rec.height,
@@ -771,8 +832,12 @@ export default function DocumentScannerModule({
           activeIndex={activePageIndex}
           isEditingExisting={Boolean(editingDoc)}
           existingTitle={editingDoc?.title}
+          savedAssets={savedAssets}
+          onSaveAsset={handleSaveAsset}
+          onDeleteSavedAsset={handleDeleteSavedAsset}
           onSelectIndex={setActivePageIndex}
           onUpdatePageStyle={handleUpdatePageStyle}
+          onUpdatePageOverlays={handleUpdatePageOverlays}
           onUpdatePageThumb={handleUpdatePageThumb}
           onApplyToAllPages={handleApplyToAllPages}
           onOpenCropForPage={(idx) => {

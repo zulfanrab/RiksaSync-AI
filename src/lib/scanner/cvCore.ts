@@ -331,6 +331,7 @@ function detectHoughQuadCandidates(
   gxArr: Float32Array,
   gyArr: Float32Array,
   mag: Float32Array,
+  lumMap: Float32Array,
   creaseThresh: number,
   w: number,
   h: number
@@ -443,28 +444,115 @@ function detectHoughQuadCandidates(
     }
     if (!dup) {
       distinctLines.push(line);
-      if (distinctLines.length >= 28) break;
+      if (distinctLines.length >= 64) break;
     }
   }
 
-  // Bagi langsung ke 4 sisi kertas (Atas/Bawah/Kiri/Kanan) agar tepi atas tipis tidak kalah slot dari garis bawah/tengah!
-  const upperH: HoughLine[] = [];
-  const lowerH: HoughLine[] = [];
-  const leftV: HoughLine[] = [];
-  const rightV: HoughLine[] = [];
+  // Hitung boundaryRank tiap garis: garis paragraf teks / kop surat yang diapit kertas putih di KEDUA sisi
+  // diturunkan peringkatnya (0.28x), sedangkan tepi batas kertas asli yang punya kontras latar dinaikkan (hingga 2.4x)!
+  const probe1 = Math.max(3, Math.round(Math.min(w, h) * 0.025));
+  const probe2 = Math.max(probe1 + 2, Math.round(probe1 * 2.1));
+  const sampleLumClamped = (x: number, y: number) => {
+    const xi = Math.max(0, Math.min(w - 1, Math.round(x)));
+    const yi = Math.max(0, Math.min(h - 1, Math.round(y)));
+    return lumMap[yi * w + xi];
+  };
+
+  interface RankedHoughLine {
+    line: HoughLine;
+    rank: number;
+    posMid: number;
+  }
+
+  const allH: RankedHoughLine[] = [];
+  const allV: RankedHoughLine[] = [];
 
   for (const l of distinctLines) {
     const deg = l.theta * radToDeg;
-    if (deg >= 52 && deg <= 128) {
+    const isH = deg >= 42 && deg <= 138;
+    const isV = deg <= 48 || deg >= 132;
+    if (!isH && !isV) continue;
+
+    // Vektor arah sepanjang garis (-sinT, cosT) dan normal (cosT, sinT)
+    let validSamples = 0;
+    let bothPaper = 0;
+    let stepHits = 0;
+
+    for (let k = 1; k <= 12; k++) {
+      const t = k / 13;
+      let px: number;
+      let py: number;
+      if (Math.abs(l.sinT) >= Math.abs(l.cosT)) {
+        px = w * (0.08 + 0.84 * t);
+        py = (l.rho - px * l.cosT) / l.sinT;
+      } else {
+        py = h * (0.08 + 0.84 * t);
+        px = (l.rho - py * l.sinT) / l.cosT;
+      }
+      if (px < 2 || px >= w - 2 || py < 2 || py >= h - 2) continue;
+      validSamples++;
+
+      const sideA = Math.max(
+        sampleLumClamped(px + l.cosT * probe1, py + l.sinT * probe1),
+        sampleLumClamped(px + l.cosT * probe2, py + l.sinT * probe2)
+      );
+      const sideB = Math.max(
+        sampleLumClamped(px - l.cosT * probe1, py - l.sinT * probe1),
+        sampleLumClamped(px - l.cosT * probe2, py - l.sinT * probe2)
+      );
+      const diff = Math.abs(sideA - sideB);
+      if (diff > 18) stepHits++;
+      else if (sideA > 135 && sideB > 135 && diff < 14) bothPaper++;
+    }
+
+    const denom = Math.max(1, validSamples);
+    const stepRatio = stepHits / denom;
+    const bothPaperRatio = bothPaper / denom;
+    const internalPenalty = bothPaperRatio > 0.68 && stepRatio < 0.16 ? 0.26 : 1.0;
+    const rank = l.votes * (1 + stepRatio * 1.45) * internalPenalty;
+
+    if (isH) {
       const yMid = (l.rho - w * 0.5 * l.cosT) / (Math.abs(l.sinT) > 0.1 ? l.sinT : 1);
-      if (yMid <= h * 0.52 && upperH.length < 6) upperH.push(l);
-      if (yMid >= h * 0.48 && lowerH.length < 6) lowerH.push(l);
-    } else if (deg <= 38 || deg >= 142) {
+      if (yMid >= -h * 0.04 && yMid <= h * 1.04) {
+        allH.push({ line: l, rank, posMid: yMid });
+      }
+    }
+    if (isV) {
       const xMid = (l.rho - h * 0.5 * l.sinT) / (Math.abs(l.cosT) > 0.1 ? l.cosT : 1);
-      if (xMid <= w * 0.52 && leftV.length < 6) leftV.push(l);
-      if (xMid >= w * 0.48 && rightV.length < 6) rightV.push(l);
+      if (xMid >= -w * 0.04 && xMid <= w * 1.04) {
+        allV.push({ line: l, rank, posMid: xMid });
+      }
     }
   }
+
+  allH.sort((a, b) => b.rank - a.rank);
+  allV.sort((a, b) => b.rank - a.rank);
+
+  // Pilih hingga 6 kandidat per sisi + jamin 2 garis terluar ikut masuk agar paragraf teks tak pernah menyingkirkan tepi kertas!
+  const pickSideLines = (
+    sorted: RankedHoughLine[],
+    inHalf: (pos: number) => boolean,
+    outerScore: (pos: number) => number
+  ): HoughLine[] => {
+    const pool = sorted.filter((x) => inHalf(x.posMid));
+    const picked: HoughLine[] = [];
+    for (const item of pool) {
+      if (picked.length >= 5) break;
+      picked.push(item.line);
+    }
+    // Tambahkan hingga 2 garis paling luar yang belum masuk
+    const byOuter = [...pool].sort((a, b) => outerScore(b.posMid) - outerScore(a.posMid));
+    for (const item of byOuter) {
+      if (picked.length >= 7) break;
+      if (!picked.includes(item.line)) picked.push(item.line);
+    }
+    return picked;
+  };
+
+  const upperH = pickSideLines(allH, (y) => y <= h * 0.54, (y) => -y);
+  const lowerH = pickSideLines(allH, (y) => y >= h * 0.46, (y) => y);
+  const leftV = pickSideLines(allV, (x) => x <= w * 0.54, (x) => -x);
+  const rightV = pickSideLines(allV, (x) => x >= w * 0.46, (x) => x);
 
   const quads: QuadCorners[] = [];
   for (let i = 0; i < upperH.length; i++) {
@@ -609,7 +697,7 @@ export function detectDocumentCorners(
     }
   }
   const lowThresh = highThresh * 0.38;
-  // Ambang khusus lipatan/bayangan tipis kertas-di-atas-kertas putih (terlindungi oleh oriented alignment >= 0.80)
+  // Ambang khusus lipatan/bayangan tipis kertas-di-atas-kertas (terlindungi oleh alignment >= 0.80)
   const creaseThresh = Math.max(12, Math.min(22, highThresh * 0.24));
 
   const edges = new Uint8Array(n);
@@ -669,13 +757,14 @@ export function detectDocumentCorners(
     }
   }
 
-  // Strategy A (Utama): Hough-Line Quadrilateral Detection (tahan kertas bertumpuk!)
+  // Strategy A (Utama): Hough-Line Quadrilateral Detection (tahan kertas bertumpuk & kebal baris paragraf teks!)
   const candidates: QuadCorners[] = detectHoughQuadCandidates(
     edges,
     nmsMask,
     gxArr,
     gyArr,
     mag,
+    lumMap,
     creaseThresh,
     w,
     h
@@ -977,25 +1066,216 @@ export function detectDocumentCorners(
     }
   }
 
-  if (!bestQuad || bestScore < 0.46) {
+  if (!bestQuad || bestScore < 0.45) {
     return { corners: DEFAULT_INSET_CORNERS, detected: false, confidence: bestScore };
   }
 
-  // Sedikit inset 0.8% (~1.5mm di A4) agar bayangan garis tepi gelap luar kertas bersih sempurna
-  const cx = (bestQuad[0].x + bestQuad[1].x + bestQuad[2].x + bestQuad[3].x) * 0.25;
-  const cy = (bestQuad[0].y + bestQuad[1].y + bestQuad[2].y + bestQuad[3].y) * 0.25;
-  const pull = 0.008;
+  // Sub-pixel edge snap (weighted total-least-squares pada 4 sisi pemenang) untuk menghapus kuantisasi 1.5°/2px Hough!
+  const refinedQuad = refineQuadSubpixel(bestQuad, mag, gxArr, gyArr, lumMap, creaseThresh, w, h);
+
+  // Sedikit inset 0.65% (~1.3mm di A4) agar garis tepi gelap luar kertas bersih sempurna
+  const cx = (refinedQuad[0].x + refinedQuad[1].x + refinedQuad[2].x + refinedQuad[3].x) * 0.25;
+  const cy = (refinedQuad[0].y + refinedQuad[1].y + refinedQuad[2].y + refinedQuad[3].y) * 0.25;
+  const pull = 0.0065;
 
   return {
     corners: [
-      { x: clamp01((bestQuad[0].x + (cx - bestQuad[0].x) * pull) / w), y: clamp01((bestQuad[0].y + (cy - bestQuad[0].y) * pull) / h) },
-      { x: clamp01((bestQuad[1].x + (cx - bestQuad[1].x) * pull) / w), y: clamp01((bestQuad[1].y + (cy - bestQuad[1].y) * pull) / h) },
-      { x: clamp01((bestQuad[2].x + (cx - bestQuad[2].x) * pull) / w), y: clamp01((bestQuad[2].y + (cy - bestQuad[2].y) * pull) / h) },
-      { x: clamp01((bestQuad[3].x + (cx - bestQuad[3].x) * pull) / w), y: clamp01((bestQuad[3].y + (cy - bestQuad[3].y) * pull) / h) },
+      {
+        x: clamp01((refinedQuad[0].x + (cx - refinedQuad[0].x) * pull) / w),
+        y: clamp01((refinedQuad[0].y + (cy - refinedQuad[0].y) * pull) / h),
+      },
+      {
+        x: clamp01((refinedQuad[1].x + (cx - refinedQuad[1].x) * pull) / w),
+        y: clamp01((refinedQuad[1].y + (cy - refinedQuad[1].y) * pull) / h),
+      },
+      {
+        x: clamp01((refinedQuad[2].x + (cx - refinedQuad[2].x) * pull) / w),
+        y: clamp01((refinedQuad[2].y + (cy - refinedQuad[2].y) * pull) / h),
+      },
+      {
+        x: clamp01((refinedQuad[3].x + (cx - refinedQuad[3].x) * pull) / w),
+        y: clamp01((refinedQuad[3].y + (cy - refinedQuad[3].y) * pull) / h),
+      },
     ],
     detected: true,
     confidence: Math.min(1, bestScore),
   };
+}
+
+/**
+ * Mencari puncak gradien sub-piksel di sepanjang normal ke-4 sisi quad pemenang, lalu mencocokkan
+ * garis Total-Least-Squares berbobot agar ke-4 sudut mengunci presisi tepat di tepi fisik kertas.
+ */
+function refineQuadSubpixel(
+  quad: QuadCorners,
+  mag: Float32Array,
+  gxArr: Float32Array,
+  gyArr: Float32Array,
+  lumMap: Float32Array,
+  creaseThresh: number,
+  w: number,
+  h: number
+): QuadCorners {
+  const cx = (quad[0].x + quad[1].x + quad[2].x + quad[3].x) * 0.25;
+  const cy = (quad[0].y + quad[1].y + quad[2].y + quad[3].y) * 0.25;
+  const searchR = Math.max(3, Math.min(5, Math.round(Math.min(w, h) / 65)));
+  const fittedLines: HoughLine[] = [];
+
+  for (let s = 0; s < 4; s++) {
+    const a = quad[s];
+    const b = quad[(s + 1) % 4];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+
+    // Garis fallback = sisi asli quad
+    let nx = -dy / Math.max(1e-5, len);
+    let ny = dx / Math.max(1e-5, len);
+    const fallbackLine: HoughLine = {
+      cosT: nx,
+      sinT: ny,
+      rho: a.x * nx + a.y * ny,
+      theta: Math.atan2(ny, nx),
+      votes: 1,
+    };
+
+    if (len < 20) {
+      fittedLines.push(fallbackLine);
+      continue;
+    }
+
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5;
+    if ((cx - midX) * nx + (cy - midY) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const ptsX: number[] = [];
+    const ptsY: number[] = [];
+    const weights: number[] = [];
+    const scores = new Float32Array(searchR * 2 + 1);
+
+    // Hindari 12% ujung dekat sudut agar tidak tertarik garis sisi sebelahnya
+    const samples = 18;
+    for (let k = 2; k <= samples - 2; k++) {
+      const t = k / samples;
+      const px = a.x + dx * t;
+      const py = a.y + dy * t;
+
+      let bestIdx = -1;
+      let bestVal = 0;
+
+      for (let off = -searchR; off <= searchR; off++) {
+        const sx = Math.round(px + nx * off);
+        const sy = Math.round(py + ny * off);
+        let val = 0;
+        if (sx >= 2 && sx < w - 2 && sy >= 2 && sy < h - 2) {
+          const idx = sy * w + sx;
+          const m = mag[idx];
+          if (m >= creaseThresh * 0.85) {
+            const aligned = Math.abs(gxArr[idx] * nx + gyArr[idx] * ny);
+            if (aligned / Math.max(1, m) >= 0.75) {
+              const inX = Math.max(0, Math.min(w - 1, Math.round(sx + nx * 2)));
+              const inY = Math.max(0, Math.min(h - 1, Math.round(sy + ny * 2)));
+              const outX = Math.max(0, Math.min(w - 1, Math.round(sx - nx * 2)));
+              const outY = Math.max(0, Math.min(h - 1, Math.round(sy - ny * 2)));
+              const stepBonus = Math.max(0, lumMap[inY * w + inX] - lumMap[outY * w + outX]);
+              val = aligned + stepBonus * 0.9;
+            }
+          }
+        }
+        const si = off + searchR;
+        scores[si] = val;
+        if (val > bestVal) {
+          bestVal = val;
+          bestIdx = si;
+        }
+      }
+
+      if (bestIdx >= 0 && bestVal >= creaseThresh) {
+        let subOff = bestIdx - searchR;
+        if (bestIdx > 0 && bestIdx < searchR * 2) {
+          const sPrev = scores[bestIdx - 1];
+          const sNext = scores[bestIdx + 1];
+          const denom = sPrev - 2 * bestVal + sNext;
+          if (Math.abs(denom) > 1e-3) {
+            const delta = Math.max(-0.5, Math.min(0.5, (0.5 * (sPrev - sNext)) / denom));
+            subOff += delta;
+          }
+        }
+        ptsX.push(px + nx * subOff);
+        ptsY.push(py + ny * subOff);
+        weights.push(bestVal);
+      }
+    }
+
+    if (ptsX.length < 6) {
+      fittedLines.push(fallbackLine);
+      continue;
+    }
+
+    // Weighted Total Least Squares (bebas pembagian nol di garis vertikal maupun horizontal)
+    let sumW = 0;
+    let meanX = 0;
+    let meanY = 0;
+    for (let i = 0; i < ptsX.length; i++) {
+      const wi = weights[i];
+      sumW += wi;
+      meanX += wi * ptsX[i];
+      meanY += wi * ptsY[i];
+    }
+    meanX /= sumW;
+    meanY /= sumW;
+
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    for (let i = 0; i < ptsX.length; i++) {
+      const wi = weights[i];
+      const ux = ptsX[i] - meanX;
+      const uy = ptsY[i] - meanY;
+      sxx += wi * ux * ux;
+      syy += wi * uy * uy;
+      sxy += wi * ux * uy;
+    }
+
+    // Vektor normal adalah eigenvector terkecil dari matriks kovarians 2x2
+    const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy) + Math.PI * 0.5;
+    const cosT = Math.cos(angle);
+    const sinT = Math.sin(angle);
+    const rho = meanX * cosT + meanY * sinT;
+    fittedLines.push({ cosT, sinT, rho, theta: angle, votes: sumW });
+  }
+
+  // Sisi: 0=(TL->TR), 1=(TR->BR), 2=(BR->BL), 3=(BL->TL)
+  const p0 = intersectHoughLines(fittedLines[3], fittedLines[0]);
+  const p1 = intersectHoughLines(fittedLines[0], fittedLines[1]);
+  const p2 = intersectHoughLines(fittedLines[1], fittedLines[2]);
+  const p3 = intersectHoughLines(fittedLines[2], fittedLines[3]);
+  if (!p0 || !p1 || !p2 || !p3) return quad;
+
+  const candidate: QuadCorners = [p0, p1, p2, p3];
+  const maxDrift = Math.hypot(w, h) * 0.045;
+  for (let i = 0; i < 4; i++) {
+    if (
+      candidate[i].x < -2 ||
+      candidate[i].x > w + 1 ||
+      candidate[i].y < -2 ||
+      candidate[i].y > h + 1 ||
+      Math.hypot(candidate[i].x - quad[i].x, candidate[i].y - quad[i].y) > maxDrift
+    ) {
+      return quad;
+    }
+  }
+
+  const clamped: QuadCorners = [
+    { x: Math.max(0, Math.min(w - 1, p0.x)), y: Math.max(0, Math.min(h - 1, p0.y)) },
+    { x: Math.max(0, Math.min(w - 1, p1.x)), y: Math.max(0, Math.min(h - 1, p1.y)) },
+    { x: Math.max(0, Math.min(w - 1, p2.x)), y: Math.max(0, Math.min(h - 1, p2.y)) },
+    { x: Math.max(0, Math.min(w - 1, p3.x)), y: Math.max(0, Math.min(h - 1, p3.y)) },
+  ];
+  return getQuadAngleStats(clamped).valid ? clamped : quad;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1105,8 +1385,11 @@ export function warpAndRotateDocument(
     const h6 = H[6], h7 = H[7], h8 = H[8];
     const maxSx = srcW - 1.001;
     const maxSy = srcH - 1.001;
+    const bicubicMaxX = srcW - 3;
+    const bicubicMaxY = srcH - 3;
     const srcStride = srcW * 4;
 
+    // Catmull-Rom Bicubic (4x4 tap, a = -0.5) menghasilkan kontur teks jauh lebih tajam daripada Bilinear!
     for (let y = 0; y < dstH; y++) {
       const wy0 = h1 * y + h2;
       const wy1 = h4 * y + h5;
@@ -1127,25 +1410,69 @@ export function warpAndRotateDocument(
         const y0 = sy | 0;
         const fx = sx - x0;
         const fy = sy - y0;
-        const fx1 = 1 - fx;
-        const fy1 = 1 - fy;
 
-        const i00 = y0 * srcStride + (x0 << 2);
-        const i10 = i00 + 4;
-        const i01 = i00 + srcStride;
-        const i11 = i01 + 4;
+        if (x0 >= 1 && x0 <= bicubicMaxX && y0 >= 1 && y0 <= bicubicMaxY) {
+          const fx2 = fx * fx;
+          const fx3 = fx2 * fx;
+          const wx0 = -0.5 * fx + fx2 - 0.5 * fx3;
+          const wx1 = 1 - 2.5 * fx2 + 1.5 * fx3;
+          const wx2 = 0.5 * fx + 2 * fx2 - 1.5 * fx3;
+          const wx3 = -0.5 * fx2 + 0.5 * fx3;
 
-        const w00 = fx1 * fy1;
-        const w10 = fx * fy1;
-        const w01 = fx1 * fy;
-        const w11 = fx * fy;
+          const fy2 = fy * fy;
+          const fy3 = fy2 * fy;
+          const wy_0 = -0.5 * fy + fy2 - 0.5 * fy3;
+          const wy_1 = 1 - 2.5 * fy2 + 1.5 * fy3;
+          const wy_2 = 0.5 * fy + 2 * fy2 - 1.5 * fy3;
+          const wy_3 = -0.5 * fy2 + 0.5 * fy3;
 
-        warped[outIdx] = (srcRgba[i00] * w00 + srcRgba[i10] * w10 + srcRgba[i01] * w01 + srcRgba[i11] * w11 + 0.5) | 0;
-        warped[outIdx + 1] =
-          (srcRgba[i00 + 1] * w00 + srcRgba[i10 + 1] * w10 + srcRgba[i01 + 1] * w01 + srcRgba[i11 + 1] * w11 + 0.5) | 0;
-        warped[outIdx + 2] =
-          (srcRgba[i00 + 2] * w00 + srcRgba[i10 + 2] * w10 + srcRgba[i01 + 2] * w01 + srcRgba[i11 + 2] * w11 + 0.5) | 0;
-        warped[outIdx + 3] = 255;
+          const base = (y0 - 1) * srcStride + ((x0 - 1) << 2);
+          const r0Off = base;
+          const r1Off = base + srcStride;
+          const r2Off = r1Off + srcStride;
+          const r3Off = r2Off + srcStride;
+
+          const cR =
+            (srcRgba[r0Off] * wx0 + srcRgba[r0Off + 4] * wx1 + srcRgba[r0Off + 8] * wx2 + srcRgba[r0Off + 12] * wx3) * wy_0 +
+            (srcRgba[r1Off] * wx0 + srcRgba[r1Off + 4] * wx1 + srcRgba[r1Off + 8] * wx2 + srcRgba[r1Off + 12] * wx3) * wy_1 +
+            (srcRgba[r2Off] * wx0 + srcRgba[r2Off + 4] * wx1 + srcRgba[r2Off + 8] * wx2 + srcRgba[r2Off + 12] * wx3) * wy_2 +
+            (srcRgba[r3Off] * wx0 + srcRgba[r3Off + 4] * wx1 + srcRgba[r3Off + 8] * wx2 + srcRgba[r3Off + 12] * wx3) * wy_3;
+
+          const cG =
+            (srcRgba[r0Off + 1] * wx0 + srcRgba[r0Off + 5] * wx1 + srcRgba[r0Off + 9] * wx2 + srcRgba[r0Off + 13] * wx3) * wy_0 +
+            (srcRgba[r1Off + 1] * wx0 + srcRgba[r1Off + 5] * wx1 + srcRgba[r1Off + 9] * wx2 + srcRgba[r1Off + 13] * wx3) * wy_1 +
+            (srcRgba[r2Off + 1] * wx0 + srcRgba[r2Off + 5] * wx1 + srcRgba[r2Off + 9] * wx2 + srcRgba[r2Off + 13] * wx3) * wy_2 +
+            (srcRgba[r3Off + 1] * wx0 + srcRgba[r3Off + 5] * wx1 + srcRgba[r3Off + 9] * wx2 + srcRgba[r3Off + 13] * wx3) * wy_3;
+
+          const cB =
+            (srcRgba[r0Off + 2] * wx0 + srcRgba[r0Off + 6] * wx1 + srcRgba[r0Off + 10] * wx2 + srcRgba[r0Off + 14] * wx3) * wy_0 +
+            (srcRgba[r1Off + 2] * wx0 + srcRgba[r1Off + 6] * wx1 + srcRgba[r1Off + 10] * wx2 + srcRgba[r1Off + 14] * wx3) * wy_1 +
+            (srcRgba[r2Off + 2] * wx0 + srcRgba[r2Off + 6] * wx1 + srcRgba[r2Off + 10] * wx2 + srcRgba[r2Off + 14] * wx3) * wy_2 +
+            (srcRgba[r3Off + 2] * wx0 + srcRgba[r3Off + 6] * wx1 + srcRgba[r3Off + 10] * wx2 + srcRgba[r3Off + 14] * wx3) * wy_3;
+
+          warped[outIdx] = clampByte(cR + 0.5);
+          warped[outIdx + 1] = clampByte(cG + 0.5);
+          warped[outIdx + 2] = clampByte(cB + 0.5);
+          warped[outIdx + 3] = 255;
+        } else {
+          const fx1 = 1 - fx;
+          const fy1 = 1 - fy;
+          const i00 = y0 * srcStride + (x0 << 2);
+          const i10 = i00 + 4;
+          const i01 = i00 + srcStride;
+          const i11 = i01 + 4;
+          const w00 = fx1 * fy1;
+          const w10 = fx * fy1;
+          const w01 = fx1 * fy;
+          const w11 = fx * fy;
+
+          warped[outIdx] = (srcRgba[i00] * w00 + srcRgba[i10] * w10 + srcRgba[i01] * w01 + srcRgba[i11] * w11 + 0.5) | 0;
+          warped[outIdx + 1] =
+            (srcRgba[i00 + 1] * w00 + srcRgba[i10 + 1] * w10 + srcRgba[i01 + 1] * w01 + srcRgba[i11 + 1] * w11 + 0.5) | 0;
+          warped[outIdx + 2] =
+            (srcRgba[i00 + 2] * w00 + srcRgba[i10 + 2] * w10 + srcRgba[i01 + 2] * w01 + srcRgba[i11 + 2] * w11 + 0.5) | 0;
+          warped[outIdx + 3] = 255;
+        }
         outIdx += 4;
       }
     }
@@ -1290,6 +1617,101 @@ function fastSeparableBoxBlur(src: Float32Array, w: number, h: number, radius: n
   return dst;
 }
 
+/**
+ * Normalisasi White-Point Global Kertas (dipakai ketika tombol Cahaya/Bayangan = OFF!):
+ * Menentukan kecerahan persentil-88 kertas & koreksi color-cast lampu ruangan secara global
+ * agar hasil scan TETAP PUTIH CERAH BERSIH (tidak pernah jadi gelap/abu-abu kusam saat Bayangan OFF!),
+ * namun tetap mempertahankan gradasi cahaya alami tanpa perataan lokal Retinex.
+ */
+function applyGlobalPaperWhitePoint(rgba: Uint8ClampedArray, w: number, h: number): void {
+  const n = w * h;
+  if (n < 16) return;
+
+  const hist = new Uint32Array(256);
+  const step = Math.max(1, Math.floor(n / 6000));
+  let sampleCount = 0;
+
+  for (let i = 0; i < n; i += step) {
+    const o = i << 2;
+    const lum = (0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2]) | 0;
+    hist[lum < 0 ? 0 : lum > 255 ? 255 : lum]++;
+    sampleCount++;
+  }
+
+  // Cari ambang kuartil terang kertas (72%..92% persentil)
+  const p72Target = Math.floor(sampleCount * 0.72);
+  const p90Target = Math.floor(sampleCount * 0.90);
+  let acc = 0;
+  let lum72 = 165;
+  let lum90 = 210;
+  for (let b = 0; b < 256; b++) {
+    acc += hist[b];
+    if (acc >= p72Target && lum72 === 165) lum72 = b;
+    if (acc >= p90Target) {
+      lum90 = b;
+      break;
+    }
+  }
+
+  // Hitung rata-rata R, G, B kertas netral di pita terang [lum72..lum90+10] untuk membuang warna lampu kuning/kehijauan
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let countWb = 0;
+  const minPaper = Math.max(95, lum72 - 8);
+  const maxPaper = Math.min(254, lum90 + 12);
+
+  for (let i = 0; i < n; i += step) {
+    const o = i << 2;
+    const r = rgba[o];
+    const g = rgba[o + 1];
+    const b = rgba[o + 2];
+    const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+    const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (lum >= minPaper && lum <= maxPaper && maxC - minC < 52) {
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      countWb++;
+    }
+  }
+
+  let gainR: number;
+  let gainG: number;
+  let gainB: number;
+  if (countWb >= 12) {
+    const avgR = sumR / countWb;
+    const avgG = sumG / countWb;
+    const avgB = sumB / countWb;
+    // Angkat rata-rata kertas ke 240 (putih cerah tanpa memutihkan goresan pulpen tipis!)
+    gainR = Math.max(0.95, Math.min(2.2, 240 / Math.max(95, avgR)));
+    gainG = Math.max(0.95, Math.min(2.2, 240 / Math.max(95, avgG)));
+    gainB = Math.max(0.95, Math.min(2.2, 240 / Math.max(95, avgB)));
+  } else {
+    const g = Math.max(0.95, Math.min(2.2, 244 / Math.max(105, lum90)));
+    gainR = g;
+    gainG = g;
+    gainB = g;
+  }
+
+  const lutR = new Uint8Array(256);
+  const lutG = new Uint8Array(256);
+  const lutB = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    lutR[v] = clampByte(v * gainR + 0.5);
+    lutG[v] = clampByte(v * gainG + 0.5);
+    lutB[v] = clampByte(v * gainB + 0.5);
+  }
+
+  for (let i = 0; i < n; i++) {
+    const o = i << 2;
+    rgba[o] = lutR[rgba[o]];
+    rgba[o + 1] = lutG[rgba[o + 1]];
+    rgba[o + 2] = lutB[rgba[o + 2]];
+  }
+}
+
 function applyShadowRemoval(
   rgba: Uint8ClampedArray,
   w: number,
@@ -1321,14 +1743,17 @@ function applyShadowRemoval(
       const sx1 = Math.min(w - 1, Math.max(sx0, Math.floor((px + 1) * stepX) - 1));
       const sxStep = Math.max(1, ((sx1 - sx0) >> 1) || 1);
 
+      // Simpan piksel terbaik & terbaik ke-2 agar 1 piksel noise terang tidak menggelembungkan estimasi kertas
       let bestScore = -1;
-      let bestR = 255;
-      let bestG = 255;
-      let bestB = 255;
+      let secondScore = -1;
+      let bestR = 255, bestG = 255, bestB = 255;
+      let secR = 255, secG = 255, secB = 255;
+      let samplesInCell = 0;
 
       for (let sy = sy0; sy <= sy1; sy += syStep) {
         const rowOff = sy * w;
         for (let sx = sx0; sx <= sx1; sx += sxStep) {
+          samplesInCell++;
           const o = (rowOff + sx) << 2;
           const r = rgba[o];
           const g = rgba[o + 1];
@@ -1337,22 +1762,29 @@ function applyShadowRemoval(
           const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
           const score = minC - (maxC - minC) * 0.4;
           if (score > bestScore) {
+            secondScore = bestScore;
+            secR = bestR; secG = bestG; secB = bestB;
             bestScore = score;
-            bestR = r;
-            bestG = g;
-            bestB = b;
+            bestR = r; bestG = g; bestB = b;
+          } else if (score > secondScore) {
+            secondScore = score;
+            secR = r; secG = g; secB = b;
           }
         }
       }
 
-      const cellLum = 0.299 * bestR + 0.587 * bestG + 0.114 * bestB;
+      const useR = samplesInCell >= 4 && secondScore >= 0 ? (bestR + secR) * 0.5 : bestR;
+      const useG = samplesInCell >= 4 && secondScore >= 0 ? (bestG + secG) * 0.5 : bestG;
+      const useB = samplesInCell >= 4 && secondScore >= 0 ? (bestB + secB) * 0.5 : bestB;
+
+      const cellLum = 0.299 * useR + 0.587 * useG + 0.114 * useB;
       pLum[py * pw + px] = cellLum;
 
-      const chroma = Math.max(bestR, bestG, bestB) - Math.min(bestR, bestG, bestB);
-      if (cellLum > 100 && chroma < 52) {
-        wbSumR += bestR;
-        wbSumG += bestG;
-        wbSumB += bestB;
+      const chroma = Math.max(useR, useG, useB) - Math.min(useR, useG, useB);
+      if (cellLum > 95 && chroma < 55) {
+        wbSumR += useR;
+        wbSumG += useG;
+        wbSumB += useB;
         wbCount++;
       }
     }
@@ -1366,13 +1798,12 @@ function applyShadowRemoval(
     const avgG = wbSumG / wbCount;
     const avgB = wbSumB / wbCount;
     const avgLum = Math.max(80, 0.299 * avgR + 0.587 * avgG + 0.114 * avgB);
-    wbGainR = Math.max(0.84, Math.min(1.28, avgLum / Math.max(60, avgR)));
-    wbGainG = Math.max(0.84, Math.min(1.28, avgLum / Math.max(60, avgG)));
-    wbGainB = Math.max(0.84, Math.min(1.28, avgLum / Math.max(60, avgB)));
+    wbGainR = Math.max(0.82, Math.min(1.32, avgLum / Math.max(55, avgR)));
+    wbGainG = Math.max(0.82, Math.min(1.32, avgLum / Math.max(55, avgG)));
+    wbGainB = Math.max(0.82, Math.min(1.32, avgLum / Math.max(55, avgB)));
   }
 
-  // Radius sedikit lebih rapat (~4.2%) agar bayangan lipatan/pojok langsung rata ke putih murni!
-  const maxRadius = Math.max(4, Math.round(Math.max(pw, ph) * 0.042));
+  const maxRadius = Math.max(4, Math.round(Math.max(pw, ph) * 0.038));
   const blurRadius = Math.max(3, Math.round(maxRadius * 0.85));
 
   const closed = fastSeparableMaxFilter(pLum, pw, ph, maxRadius);
@@ -1382,6 +1813,25 @@ function applyShadowRemoval(
     ph,
     blurRadius
   );
+
+  // Kalibrasi skala putih adaptif: karena maxFilter selalu sedikit di atas rata-rata kertas nyata (~0.93x),
+  // ukur rasio rata-rata sel kertas terhadap bgLum agar kertas bersih mendarat tepat di ~248-255 (bukan 225 abu-abu!)
+  let ratioSum = 0;
+  let ratioCount = 0;
+  for (let i = 0; i < pw * ph; i++) {
+    const b = bgLum[i];
+    if (b > 70) {
+      const r = pLum[i] / b;
+      if (r >= 0.80 && r <= 1.02) {
+        ratioSum += r;
+        ratioCount++;
+      }
+    }
+  }
+  const meanPaperRatio = ratioCount > 20 ? Math.max(0.86, Math.min(0.99, ratioSum / ratioCount)) : 0.94;
+  // Kalibrasi akurat: rata-rata kertas mendarat di ~243, sehingga kertas (>=232) menjadi #FFFFFF bersih
+  // sementara garis panah/pulpen tipis (~210-222) tetap 100% utuh tidak pernah putus!
+  const whiteTarget = 243 / meanPaperRatio;
 
   const invStrength = 1 - strength;
   const rxScale = (pw - 1) / Math.max(1, w - 1);
@@ -1410,10 +1860,10 @@ function applyShadowRemoval(
       const w11 = fx * fy;
 
       const localBg = Math.max(
-        55,
+        50,
         bgLum[row0 + px0] * w00 + bgLum[row0 + px1] * w10 + bgLum[row1 + px0] * w01 + bgLum[row1 + px1] * w11
       );
-      const gain = 256 / localBg;
+      const gain = whiteTarget / localBg;
 
       const sR = rgba[idx];
       const sG = rgba[idx + 1];
@@ -1432,7 +1882,7 @@ function applyShadowRemoval(
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 5. CAMSCANNER "ENHANCE / MAGIC COLOR" v4 — JET-BLACK RAZOR TEXT + WHITE PAPER
+// 5. CAMSCANNER "ENHANCE / MAGIC COLOR" v5 — TRUE BRIGHT S-CURVE + 5x5 STROKE BOOST
 // ──────────────────────────────────────────────────────────────────────────────
 
 function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, amount: number): void {
@@ -1447,7 +1897,7 @@ function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, am
       const r0 = copy[i];
       const g0 = copy[i + 1];
       const b0 = copy[i + 2];
-      if (r0 > 246 && g0 > 246 && b0 > 246) continue;
+      if (r0 > 248 && g0 > 248 && b0 > 248) continue;
 
       const blurR =
         (copy[i - stride - 4] + 2 * copy[i - stride] + copy[i - stride + 4] +
@@ -1475,24 +1925,57 @@ function applyCleanUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, am
 }
 
 /**
- * MAGIC COLOR v4 (Menyamai CamScanner "Enhance"):
- * 1. Retinex shadow removal meratakan bayangan, lipatan, dan sudut abu-abu jadi putih murni #FFFFFF.
- * 2. Kurva penguatan tinta pekat (blackPt=62, whitePt=228, gamma=1.78) menarik teks cetak 9pt &
- *    tulisan pulpen yang tadinya abu-abu (110-165) menjadi HITAM PEKAT TAJAM seperti fotokopi laser,
- *    sementara tepi anti-aliased huruf tipis (170-220) tetap halus kontinu (tidak patah).
- * 3. Piksel berwarna (logo NGS, stempel merah/biru, tabel hijau pastel, link biru) tetap memakai
- *    kurva ramah-warna + saturasi hidup sehingga tidak gosong dan tidak berlubang putih.
- * 4. Gaussian Unsharp Mask (0.72) mempertajam kontur huruf tanpa menimbulkan bercak pada kertas putih.
+ * Restorasi ketajaman huruf pra-kurva (Dark-Only 5x5 Micro-Contrast):
+ * HANYA mempertegas lembah tinta gelap (d < -1.8) dan TIDAK pernah memutihkan sisi terang (d > 0),
+ * sehingga huruf 9pt & garis pulpen tipis menjadi padat tajam tanpa pernah putus/terkikis,
+ * sementara area kertas datar tetap 100% bebas bintik!
+ */
+function applyPreCurveStrokeBoost(rgba: Uint8ClampedArray, w: number, h: number, strength = 0.95): void {
+  const n = w * h;
+  if (w < 6 || h < 6) return;
+  const lum = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i << 2;
+    lum[i] = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+  }
+
+  const blurLum = blur5x5Channel(lum, w, h);
+
+  for (let i = 0; i < n; i++) {
+    const d = lum[i] - blurLum[i];
+    // Hanya perkuat piksel tinta yang lebih gelap dari lingkungan 5x5-nya (tidak pernah mengikis goresan tipis!)
+    if (d >= -1.8) continue;
+    const delta = d * strength;
+    const o = i << 2;
+    rgba[o] = clampByte(rgba[o] + delta + 0.5);
+    rgba[o + 1] = clampByte(rgba[o + 1] + delta + 0.5);
+    rgba[o + 2] = clampByte(rgba[o + 2] + delta + 0.5);
+  }
+}
+
+/**
+ * MAGIC COLOR v5 (Setara CamScanner "Enhance"):
+ * - Baik Bayangan ON (Retinex 2D lokal) maupun Bayangan OFF (Global Auto-White-Point) sama-sama
+ *   menghasilkan kertas putih CERAH BERSIH (#FFFFFF) — tidak pernah lagi kusam/gelap!
+ * - Restorasi goresan gelap 5x5 pra-kurva menebalkan ketajaman huruf 9pt & pulpen tipis yang agak blur dari kamera HP.
+ * - Kurva S-Curve sejati mengangkat nada kertas (>=232 -> 255 putih terang) sekaligus memadatkan
+ *   tinta & goresan tipis tanpa memutus garis panah/tanda tangan tipis.
+ * - Blending kroma halus menjaga logo, stempel, tanda tangan biru, dan header tabel warna pastel tetap cerah hidup.
  */
 function applyMagicColor(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
     applyShadowRemoval(rgba, w, h, 1.0);
+  } else {
+    applyGlobalPaperWhitePoint(rgba, w, h);
   }
 
-  // Kurva tinta netral ala CamScanner Enhance: teks cetak & goresan pulpen tipis tegas hitam pekat,
-  // kertas putih bersih >=236 -> #FFFFFF murni tanpa memakan garis tipis panah/tanda tangan!
-  const inkBlack = 52;
-  const inkWhite = 236;
+  // Pertegas inti huruf & garis pulpen tipis (dark-only, tidak pernah mengikis!)
+  applyPreCurveStrokeBoost(rgba, w, h, 0.98);
+
+  // S-Curve Tinta & Kertas:
+  // <= 70 -> 0 (hitam pekat laser), >= 233 -> 255 (putih bersih cerah), di tengah kurva S tegas tapi ramah goresan tipis!
+  const inkBlack = 70;
+  const inkWhite = 233;
   const inkSpan = inkWhite - inkBlack;
   const inkLut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) {
@@ -1501,14 +1984,16 @@ function applyMagicColor(rgba: Uint8ClampedArray, w: number, h: number, shadowRe
     } else if (v >= inkWhite) {
       inkLut[v] = 255;
     } else {
-      const t = (v - inkBlack) / inkSpan;
-      inkLut[v] = clampByte(Math.pow(t, 1.82) * 255 + 0.5);
+      const t = (v - inkBlack) / inkSpan; // 0..1
+      const u = Math.pow(t, 1.32);
+      const s = u * u * (3 - 2 * u); // Hermite S-Curve: tinta & goresan tipis hitam utuh, kertas putih bersih!
+      inkLut[v] = clampByte(s * 255 + 0.5);
     }
   }
 
-  // Kurva ramah warna untuk logo, stempel, tanda tangan biru & header tabel pastel
-  const colBlack = 24;
-  const colWhite = 240;
+  // Kurva Warna Cerah (TIDAK menggelapkan midtone!) untuk logo, stempel, TTD biru & header tabel pastel
+  const colBlack = 20;
+  const colWhite = 242;
   const colSpan = colWhite - colBlack;
   const colorLut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) {
@@ -1516,7 +2001,10 @@ function applyMagicColor(rgba: Uint8ClampedArray, w: number, h: number, shadowRe
     else if (v >= colWhite) colorLut[v] = 255;
     else {
       const t = (v - colBlack) / colSpan;
-      colorLut[v] = clampByte(Math.pow(t, 1.25) * 255 + 0.5);
+      const s = t * t * (3 - 2 * t);
+      // Campuran linear + S-curve ringan dengan sedikit lift midtone agar warna logo/tabel selalu cerah
+      const lifted = Math.pow(0.62 * t + 0.38 * s, 0.94);
+      colorLut[v] = clampByte(lifted * 255 + 0.5);
     }
   }
 
@@ -1531,45 +2019,69 @@ function applyMagicColor(rgba: Uint8ClampedArray, w: number, h: number, shadowRe
     const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
     const chroma = maxC - minC;
 
-    if (chroma > 20) {
-      // Elemen berwarna (logo, stempel, TTD pulpen biru, header tabel hijau pastel)
+    if (chroma <= 14 && minC >= inkWhite) {
+      rgba[o] = 255;
+      rgba[o + 1] = 255;
+      rgba[o + 2] = 255;
+      continue;
+    }
+
+    // Hitung jalur warna cerah bila ada kroma
+    if (chroma >= 30) {
       const cr = colorLut[r];
       const cg = colorLut[g];
       const cb = colorLut[b];
       const lum = 0.299 * cr + 0.587 * cg + 0.114 * cb;
-      const sat = chroma > 34 ? 1.32 : 1.22;
+      const sat = 1.34;
       rgba[o] = clampByte(lum + (cr - lum) * sat + 0.5);
       rgba[o + 1] = clampByte(lum + (cg - lum) * sat + 0.5);
       rgba[o + 2] = clampByte(lum + (cb - lum) * sat + 0.5);
-    } else if (minC >= inkWhite) {
-      // Latar kertas bersih murni #FFFFFF (menghapus noda abu-abu pojok!)
-      rgba[o] = 255;
-      rgba[o + 1] = 255;
-      rgba[o + 2] = 255;
-    } else {
-      // Teks hitam, tulisan pulpen gelap, garis tabel -> hitam tegas ala CamScanner!
+    } else if (chroma <= 14) {
       const nr = inkLut[r];
       const ng = inkLut[g];
       const nb = inkLut[b];
-      // Blending halus untuk piksel sedikit berwarna (chroma 10..20) agar transisi mulus tanpa batas kasar
       const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-      const keepChroma = chroma > 12 ? 0.65 : 0.2;
-      rgba[o] = clampByte(lum + (nr - lum) * keepChroma + 0.5);
-      rgba[o + 1] = clampByte(lum + (ng - lum) * keepChroma + 0.5);
-      rgba[o + 2] = clampByte(lum + (nb - lum) * keepChroma + 0.5);
+      rgba[o] = clampByte(lum + (nr - lum) * 0.18 + 0.5);
+      rgba[o + 1] = clampByte(lum + (ng - lum) * 0.18 + 0.5);
+      rgba[o + 2] = clampByte(lum + (nb - lum) * 0.18 + 0.5);
+    } else {
+      // Transisi mulus kroma 14..30 (misal tabel hijau pastel lembut atau pinggiran logo anti-aliased)
+      const wCol = (chroma - 14) * 0.0625; // 0..1
+      const wInk = 1 - wCol;
+
+      const cr = colorLut[r];
+      const cg = colorLut[g];
+      const cb = colorLut[b];
+      const cLum = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+      const sr = cLum + (cr - cLum) * 1.26;
+      const sg = cLum + (cg - cLum) * 1.26;
+      const sb = cLum + (cb - cLum) * 1.26;
+
+      const nr = inkLut[r];
+      const ng = inkLut[g];
+      const nb = inkLut[b];
+      const iLum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+
+      rgba[o] = clampByte(iLum * wInk + sr * wCol + 0.5);
+      rgba[o + 1] = clampByte(iLum * wInk + sg * wCol + 0.5);
+      rgba[o + 2] = clampByte(iLum * wInk + sb * wCol + 0.5);
     }
   }
 
-  applyCleanUnsharpMask(rgba, w, h, 0.82);
+  applyCleanUnsharpMask(rgba, w, h, 0.48);
 }
 
 /**
- * B&W TAJAM v4 (Adaptive Integral Image + Anti-Aliasing Halus).
+ * B&W TAJAM v5 (Adaptive Integral Image + Global White-Point saat Bayangan OFF).
  */
 function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
     applyShadowRemoval(rgba, w, h, 1.0);
+  } else {
+    applyGlobalPaperWhitePoint(rgba, w, h);
   }
+
+  applyPreCurveStrokeBoost(rgba, w, h, 0.65);
 
   const n = w * h;
   const gray = new Uint8Array(n);
@@ -1592,7 +2104,7 @@ function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
   }
 
   const radius = Math.max(12, Math.min(34, Math.round(Math.min(w, h) * 0.022)));
-  const rampHalf = 11;
+  const rampHalf = 10;
 
   for (let y = 0; y < h; y++) {
     const y1 = Math.max(0, y - radius);
@@ -1610,10 +2122,10 @@ function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
       const pix = gray[y * w + x];
 
       let outVal: number;
-      if (localMean > 224 && localMean - pix < 16) {
+      if (localMean > 216 && localMean - pix < 15) {
         outVal = 255;
       } else {
-        const thresh = Math.max(64, Math.min(228, localMean * 0.88));
+        const thresh = Math.max(64, Math.min(226, localMean * 0.89));
         if (pix <= thresh - rampHalf) {
           outVal = 0;
         } else if (pix >= thresh + rampHalf) {
@@ -1634,38 +2146,49 @@ function applySharpBW(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
 function applyGrayscale(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
     applyShadowRemoval(rgba, w, h, 1.0);
+  } else {
+    applyGlobalPaperWhitePoint(rgba, w, h);
   }
-  const n = w * h;
-  const low = 55;
-  const high = 228;
-  const invSpan = 1 / (high - low);
 
+  applyPreCurveStrokeBoost(rgba, w, h, 0.72);
+
+  const low = 64;
+  const high = 222;
+  const span = high - low;
+  const grayLut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    if (v <= low) grayLut[v] = 0;
+    else if (v >= high) grayLut[v] = 255;
+    else {
+      const t = (v - low) / span;
+      const u = Math.pow(t, 1.08);
+      grayLut[v] = clampByte(u * u * (3 - 2 * u) * 255 + 0.5);
+    }
+  }
+
+  const n = w * h;
   for (let i = 0; i < n; i++) {
     const o = i << 2;
-    const lum = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
-    let val: number;
-    if (lum <= low) val = 0;
-    else if (lum >= high) val = 255;
-    else {
-      const t = (lum - low) * invSpan;
-      val = clampByte(Math.pow(t, 1.65) * 255 + 0.5);
-    }
+    const lum = (0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2] + 0.5) | 0;
+    const val = grayLut[lum < 0 ? 0 : lum > 255 ? 255 : lum];
     rgba[o] = val;
     rgba[o + 1] = val;
     rgba[o + 2] = val;
   }
 
-  applyCleanUnsharpMask(rgba, w, h, 0.65);
+  applyCleanUnsharpMask(rgba, w, h, 0.45);
 }
 
 function applyLighten(rgba: Uint8ClampedArray, w: number, h: number, shadowRemoval: boolean): void {
   if (shadowRemoval) {
-    applyShadowRemoval(rgba, w, h, 0.72);
+    applyShadowRemoval(rgba, w, h, 0.78);
+  } else {
+    applyGlobalPaperWhitePoint(rgba, w, h);
   }
   const lut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) {
-    const g = Math.pow(v / 255, 0.85) * 255;
-    const c = (g - 128) * 1.15 + 134;
+    const g = Math.pow(v / 255, 0.86) * 255;
+    const c = (g - 128) * 1.14 + 136;
     lut[v] = clampByte(c + 0.5);
   }
   const n = w * h;
@@ -1675,7 +2198,7 @@ function applyLighten(rgba: Uint8ClampedArray, w: number, h: number, shadowRemov
     rgba[o + 1] = lut[rgba[o + 1]];
     rgba[o + 2] = lut[rgba[o + 2]];
   }
-  applyCleanUnsharpMask(rgba, w, h, 0.42);
+  applyCleanUnsharpMask(rgba, w, h, 0.48);
 }
 
 function applyBrightnessContrast(

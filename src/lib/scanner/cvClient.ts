@@ -242,13 +242,13 @@ function releaseCanvas(canvas: HTMLCanvasElement): void {
 }
 
 /**
- * Single-pass ingest: decode 1x -> normalisasi resolusi maks 2480px + langsung deteksi 4 sudut
- * tanpa men-decode ulang file JPEG (memangkas waktu ingest >55% di HP!).
+ * Single-pass ingest: decode 1x -> simpan sumber pra-crop hingga 3200px (agar setelah meja di sekeliling
+ * kertas dipotong, area kertas tetap memiliki ~2200-2500px tajam!) + langsung deteksi 4 sudut di Worker.
  */
 export async function ingestAndDetectImageBlob(
   fileOrBlob: Blob,
-  maxLongSide = 2480,
-  jpegQuality = 0.93
+  maxLongSide = 3200,
+  jpegQuality = 0.94
 ): Promise<{
   blob: Blob;
   width: number;
@@ -357,7 +357,7 @@ export async function renderFastPreviewImageData(
   const decoded = await decodeBlobToDrawable(originalBlob);
   const srcCanvas = document.createElement('canvas');
   try {
-    const srcMax = Math.min(2200, previewMax + 360);
+    const srcMax = Math.min(2600, Math.round(previewMax * 1.45));
     const scale = Math.min(1, srcMax / Math.max(decoded.width, decoded.height));
     const sw = Math.max(64, Math.round(decoded.width * scale));
     const sh = Math.max(64, Math.round(decoded.height * scale));
@@ -443,7 +443,8 @@ export async function processPageHighResBlob(
   const thumbCanvas = document.createElement('canvas');
 
   try {
-    const srcMax = Math.min(2480, Math.max(options.maxDimension + 200, 1800));
+    // Baca sumber pra-crop hingga 3200px agar Catmull-Rom Bicubic Warp menghasilkan ~300 DPI tajam!
+    const srcMax = Math.min(3200, Math.max(Math.round(options.maxDimension * 1.45), 2400));
     const scale = Math.min(1, srcMax / Math.max(decoded.width, decoded.height));
     const sw = Math.max(64, Math.round(decoded.width * scale));
     const sh = Math.max(64, Math.round(decoded.height * scale));

@@ -162,28 +162,40 @@ export default function CaptureSheet({
       try {
         if (hasImageCapture) {
           // Android Chrome / Desktop Chrome: Preview ringan 720p (bebas lag di Android!)
-          // sementara foto jepretan tajam 2480px tetap diambil via hardware ImageCapture.takePhoto()
+          // sementara foto jepretan tajam ~8MP (3264px) diambil via hardware ImageCapture.takePhoto()
           stream = await navigator.mediaDevices.getUserMedia({
             audio: false,
             video: {
               facingMode: { ideal: 'environment' },
-              width: { min: 640, ideal: 1280, max: 1920 },
-              height: { min: 480, ideal: 720, max: 1080 },
+              width: { min: 640, ideal: 1280 },
+              height: { min: 480, ideal: 720 },
               frameRate: { ideal: 30, max: 30 },
             },
           });
         } else {
-          // iPhone / iOS Safari (tidak punya ImageCapture): minta stream 4:3 tajam 1920x1440 (~2.76MP)
-          // agar hasil jepretan iPhone setajam CamScanner (bukan 720p buram) & tetap mulus di GPU Apple!
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1920, max: 2560 },
-              height: { ideal: 1440, max: 1920 },
-              frameRate: { ideal: 30, max: 30 },
-            },
-          });
+          // iPhone / iOS Safari (tidak punya ImageCapture): minta stream 4:3 resolusi tinggi 2560x1920 (~5MP)
+          // agar kertas di dalam frame tetap >2000px tajam setelah di-crop, mulus di GPU Apple!
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: 2560 },
+                height: { ideal: 1920 },
+                frameRate: { ideal: 30, max: 30 },
+              },
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: 1920 },
+                height: { ideal: 1440 },
+                frameRate: { ideal: 30, max: 30 },
+              },
+            });
+          }
         }
       } catch {
         try {
@@ -221,8 +233,8 @@ export default function CaptureSheet({
               .then((pCaps: any) => {
                 if (myReq !== reqIdRef.current) return;
                 if (pCaps?.imageWidth?.max) {
-                  // 2480px = ketajaman ~300 DPI A4, tetap cepat diproses daripada 12MP-50MP
-                  const targetW = Math.min(2480, pCaps.imageWidth.max);
+                  // 3264px (~8MP 4:3) sehingga setelah latar meja terpotong, kertas A4 tetap tajam ~2200-2500px (~300 DPI)!
+                  const targetW = Math.min(3264, pCaps.imageWidth.max);
                   const minW = pCaps.imageWidth.min || 640;
                   cachedPhotoSettingsRef.current = { imageWidth: Math.max(minW, targetW) };
                 }
@@ -433,7 +445,7 @@ export default function CaptureSheet({
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, w, h);
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.94)
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.96)
     );
     canvas.width = 0;
     canvas.height = 0;

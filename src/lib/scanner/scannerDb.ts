@@ -11,16 +11,18 @@ import {
   type ScannerCloudSyncAdapter,
   type ScannerCategory,
   type ScannerDocumentWithPages,
+  type ScannerSavedAsset,
   type ScannerStorageEstimate,
   type ScanPageRecord,
 } from '../../types/scanner';
 
 const DB_NAME = 'aksarasync_scanner_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_DOCUMENTS = 'documents';
 const STORE_PAGES = 'pages';
 const STORE_BLOBS = 'blobs';
+const STORE_ASSETS = 'assets';
 
 interface BlobEntry {
   id: string;
@@ -118,6 +120,10 @@ function openScannerDatabase(): Promise<IDBDatabase> {
         }
         if (!db.objectStoreNames.contains(STORE_BLOBS)) {
           db.createObjectStore(STORE_BLOBS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_ASSETS)) {
+          const assetStore = db.createObjectStore(STORE_ASSETS, { keyPath: 'id' });
+          assetStore.createIndex('by_createdAt', 'createdAt', { unique: false });
         }
       };
 
@@ -338,6 +344,31 @@ class IndexedDbScannerRepository implements ScannerArchiveRepository {
     }
     return false;
   }
+
+  async listSavedAssets(): Promise<ScannerSavedAsset[]> {
+    const db = await openScannerDatabase();
+    if (!db.objectStoreNames.contains(STORE_ASSETS)) return [];
+    const tx = db.transaction(STORE_ASSETS, 'readonly');
+    const all = (await idbRequest(tx.objectStore(STORE_ASSETS).getAll())) as ScannerSavedAsset[];
+    return all.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  async saveAsset(asset: ScannerSavedAsset): Promise<ScannerSavedAsset> {
+    const db = await openScannerDatabase();
+    if (!db.objectStoreNames.contains(STORE_ASSETS)) return asset;
+    const tx = db.transaction(STORE_ASSETS, 'readwrite');
+    tx.objectStore(STORE_ASSETS).put(asset);
+    await idbTransactionDone(tx);
+    return asset;
+  }
+
+  async deleteAsset(id: string): Promise<void> {
+    const db = await openScannerDatabase();
+    if (!db.objectStoreNames.contains(STORE_ASSETS)) return;
+    const tx = db.transaction(STORE_ASSETS, 'readwrite');
+    tx.objectStore(STORE_ASSETS).delete(id);
+    await idbTransactionDone(tx);
+  }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -349,6 +380,7 @@ class MemoryFallbackScannerRepository implements ScannerArchiveRepository {
   private docs = new Map<string, ScanDocumentRecord>();
   private pages = new Map<string, ScanPageRecord>();
   private blobs = new Map<string, Blob>();
+  private assets = new Map<string, ScannerSavedAsset>();
 
   async listDocuments(): Promise<ScanDocumentRecord[]> {
     return Array.from(this.docs.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
@@ -431,6 +463,19 @@ class MemoryFallbackScannerRepository implements ScannerArchiveRepository {
 
   async requestPersistentStorage(): Promise<boolean> {
     return false;
+  }
+
+  async listSavedAssets(): Promise<ScannerSavedAsset[]> {
+    return Array.from(this.assets.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  async saveAsset(asset: ScannerSavedAsset): Promise<ScannerSavedAsset> {
+    this.assets.set(asset.id, asset);
+    return asset;
+  }
+
+  async deleteAsset(id: string): Promise<void> {
+    this.assets.delete(id);
   }
 }
 
