@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw } from 'lucide-react';
+import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw, ScanLine } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Navbar from './components/Navbar';
 import SummaryWidget from './components/SummaryWidget';
@@ -25,6 +25,7 @@ const DivisionLinksModule = lazy(() => import('./components/DivisionLinksModule'
 const AttendanceModule = lazy(() => import('./components/AttendanceModule'));
 const PenomoranModule = lazy(() => import('./components/PenomoranModule'));
 const MonthlyMeetingModule = lazy(() => import('./components/meeting/MonthlyMeetingModule'));
+const DocumentScannerModule = lazy(() => import('./components/scanner/DocumentScannerModule'));
 
 const TabLoadingFallback = () => (
   <div className="flex flex-col items-center justify-center py-20 text-center text-slate-400">
@@ -202,9 +203,11 @@ export default function App() {
     } catch {}
     return [];
   });
-  const [activeTab, setActiveTab] = useState<'calendar' | 'kendala' | 'links' | 'attendance' | 'penomoran' | 'meeting'>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'meeting') {
-      return 'meeting';
+  const [activeTab, setActiveTab] = useState<'calendar' | 'kendala' | 'links' | 'attendance' | 'penomoran' | 'meeting' | 'scanner'>(() => {
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'meeting') return 'meeting';
+      if (tabParam === 'scanner') return 'scanner';
     }
     return 'calendar';
   });
@@ -1835,6 +1838,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     [kendalaRecords]
   );
 
+  // Saran otomatis nama perusahaan/klien untuk modul Document Scanner & Arsip Kantor
+  const scannerClientSuggestions = useMemo(() => {
+    const names = new Set<string>();
+    clients.forEach(c => {
+      if (c?.client_name?.trim()) names.add(c.client_name.trim());
+    });
+    schedules.forEach(s => {
+      if (s?.client_name?.trim()) names.add(s.client_name.trim());
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [clients, schedules]);
+
   // Check login and display loading/login screen
   if (loading) {
     return (
@@ -2081,6 +2096,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </button>
 
             <button
+              onClick={() => setActiveTab('scanner')}
+              className={`hidden md:flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
+                activeTab === 'scanner'
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-emerald-500/20'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              <ScanLine className={`h-4 w-4 ${activeTab === 'scanner' ? 'text-white' : 'text-emerald-600'}`} />
+              <span>Scan Dokumen</span>
+            </button>
+
+            <button
               onClick={() => {
                 setEditingSchedule(null);
                 setIsFormOpen(true);
@@ -2158,6 +2185,16 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             }`}
           >
             📜 Penomoran Surat
+          </button>
+          <button
+            onClick={() => setActiveTab('scanner')}
+            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+              activeTab === 'scanner'
+                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
+                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+            }`}
+          >
+            📷 Scan &amp; Arsip
           </button>
           <button
             onClick={() => setActiveTab('meeting')}
@@ -2376,6 +2413,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           <div className={activeTab === 'penomoran' ? 'h-full flex-1' : 'hidden'}>
             <Suspense fallback={<TabLoadingFallback />}>
               <PenomoranModule />
+            </Suspense>
+          </div>
+        )}
+
+        {/* DOCUMENT SCANNER & ARSIP KANTOR VIEW (Lazy-mounted on demand, camera gated via isActive) */}
+        {visitedTabs.has('scanner') && (
+          <div className={activeTab === 'scanner' ? 'h-full flex-1' : 'hidden'}>
+            <Suspense fallback={<TabLoadingFallback />}>
+              <DocumentScannerModule
+                isActive={activeTab === 'scanner'}
+                clientSuggestions={scannerClientSuggestions}
+              />
             </Suspense>
           </div>
         )}
@@ -2642,71 +2691,81 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Navigation Dock (Thumb-friendly dengan safe-area iOS & indikator absensi) */}
+      {/* Mobile Bottom Navigation Dock (6 tombol ringkas & ramah jempol dengan safe-area iOS) */}
       {!isMeetingFocus && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-2xl">
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-6 items-end gap-0.5 shadow-2xl">
         <button
           onClick={() => setActiveTab('calendar')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
             activeTab === 'calendar' ? 'text-emerald-600 bg-emerald-50/80' : 'text-slate-500'
           }`}
         >
-          <CalendarDays className="h-4 w-4" />
-          <span>Jadwal</span>
+          <CalendarDays className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Jadwal</span>
         </button>
 
         <button
           onClick={() => setActiveTab('kendala')}
-          className={`relative flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
             activeTab === 'kendala' ? 'text-amber-700 bg-amber-50/90' : 'text-slate-500'
           }`}
         >
-          <AlertTriangle className="h-4 w-4" />
-          <span>Kendala</span>
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Kendala</span>
           {activeKendalaCount > 0 && (
-            <span className="absolute -top-0.5 right-1 min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full bg-rose-500 text-white text-[9px] font-black leading-none border border-white">
+            <span className="absolute -top-0.5 right-1 min-w-[15px] h-3.5 px-1 flex items-center justify-center rounded-full bg-rose-500 text-white text-[8.5px] font-black leading-none border border-white">
               {activeKendalaCount}
             </span>
           )}
         </button>
 
-        {/* Highlighted Attendance Button in Center (dengan dot pengingat halus bila belum absen hari ini) */}
+        {/* Highlighted Attendance Button (dengan dot pengingat halus bila belum absen hari ini) */}
         <button
           onClick={() => setActiveTab('attendance')}
-          className={`relative flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-2xl text-[10px] font-black transition-all cursor-pointer -mt-3 shadow-lg ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-2xl text-[9.5px] font-black transition-all cursor-pointer -mt-2.5 shadow-md min-w-0 ${
             activeTab === 'attendance'
               ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white ring-2 ring-emerald-300 scale-105'
               : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
           }`}
         >
           {!hasAttendedToday && activeTab !== 'attendance' && (
-            <span className="absolute -top-1 -right-1 flex h-3 w-3" title="Belum absen hari ini">
+            <span className="absolute -top-1 right-0.5 flex h-2.5 w-2.5" title="Belum absen hari ini">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-500 border-2 border-white" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500 border-2 border-white" />
             </span>
           )}
-          <span className="text-base leading-none">📍</span>
-          <span>Absensi</span>
+          <span className="text-sm leading-none">📍</span>
+          <span className="truncate w-full text-center">Absensi</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('scanner')}
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
+            activeTab === 'scanner' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
+          }`}
+        >
+          <ScanLine className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Scan</span>
         </button>
 
         <button
           onClick={() => setActiveTab('links')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
             activeTab === 'links' ? 'text-indigo-600 bg-indigo-50/80' : 'text-slate-500'
           }`}
         >
-          <Link2 className="h-4 w-4" />
-          <span>Akses Cepat</span>
+          <Link2 className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Akses</span>
         </button>
 
         <button
           onClick={() => setActiveTab('penomoran')}
-          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10px] font-bold transition-all cursor-pointer ${
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
             activeTab === 'penomoran' ? 'text-emerald-700 bg-emerald-50/80 font-black' : 'text-slate-500'
           }`}
         >
-          <FileText className="h-4 w-4" />
-          <span>Nomor</span>
+          <FileText className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Nomor</span>
         </button>
       </nav>
       )}
