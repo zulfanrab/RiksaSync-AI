@@ -326,7 +326,7 @@ export default function CaptureSheet({
           setLiveCorners(null);
         }
       }
-    }, 500);
+    }, 420);
 
     return () => {
       alive = false;

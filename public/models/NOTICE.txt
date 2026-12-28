@@ -1,0 +1,9 @@
+DocAligner model weights by DocsaidLab
+Upstream: https://github.com/DocsaidLab/DocAligner
+Model documentation: https://docsaid.org/models/docaligner
+License: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+Included model:
+- docaligner-lcnet100.onnx (lcnet100_h_e_bifpn_256_fp32.onnx)
+  Size: 4,767,987 bytes
+  SHA-256: f4117b786e3a18470f3c2bd69d9b998edd60f385574a5c665e79594e

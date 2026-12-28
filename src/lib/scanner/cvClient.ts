@@ -100,9 +100,20 @@ export function clearCvWorkerCache(cacheKey?: string): void {
   }
 }
 
+/**
+ * Memanaskan model AI DocAligner LCNet100 secara diam-diam di Web Worker (lazy on-demand saat Scanner dibuka).
+ * Tidak pernah melempar error jika offline sebelum cache pertama; sistem otomatis memakai Oblique Hough v6.
+ */
+export function warmupAiCornerDetectorInWorker(): void {
+  runWorkerRequest({ type: 'warmup-ai' }, []).catch(() => {});
+}
+
 async function runWorkerRequest(req: CvWorkerPayload, transfer: Transferable[]): Promise<CvWorkerResponse> {
   const worker = getCvWorker();
   if (!worker) {
+    if (req.type === 'warmup-ai') {
+      return { id: 0, ok: true, type: 'warmed', ready: false };
+    }
     if (req.type === 'detect') {
       const result = detectDocumentCorners(new Uint8ClampedArray(req.buffer), req.width, req.height);
       return { id: 0, ok: true, type: 'detect', result };
@@ -287,7 +298,7 @@ export async function ingestAndDetectImageBlob(
 
     const [outBlob, detectResp] = await Promise.all([
       canvasToJpegBlob(normCanvas, jpegQuality),
-      runWorkerRequest({ type: 'detect', buffer: detectBuf, width: dw, height: dh }, [detectBuf]),
+      runWorkerRequest({ type: 'detect', buffer: detectBuf, width: dw, height: dh, preferAi: true }, [detectBuf]),
     ]);
 
     const detection: CornerDetectionResult =
@@ -578,7 +589,7 @@ export async function detectCornersFromVideoElement(
   }
   liveDetectBusy = true;
   try {
-    const maxSide = 240;
+    const maxSide = 280;
     const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
     const w = Math.max(48, Math.round(video.videoWidth * scale));
     const h = Math.max(48, Math.round(video.videoHeight * scale));
@@ -597,7 +608,7 @@ export async function detectCornersFromVideoElement(
     const imgData = ctx.getImageData(0, 0, w, h);
     const buffer = imgData.data.buffer as ArrayBuffer;
 
-    const resp = await runWorkerRequest({ type: 'detect', buffer, width: w, height: h }, [buffer]);
+    const resp = await runWorkerRequest({ type: 'detect', buffer, width: w, height: h, preferAi: false }, [buffer]);
     return resp.ok && resp.type === 'detect' ? resp.result : null;
   } catch {
     return null;

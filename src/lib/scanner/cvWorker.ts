@@ -12,13 +12,24 @@ import {
   type EnhanceOnlyOptions,
   type ProcessDocumentOptions,
 } from './cvCore';
+import {
+  canUseAiForLivePreview,
+  detectDocumentCornersWithAi,
+  isAiCornerDetectorReady,
+  warmupAiCornerDetector,
+} from './aiCornerDetector';
 
 export type CvWorkerPayload =
+  | {
+      type: 'warmup-ai';
+    }
   | {
       type: 'detect';
       buffer: ArrayBuffer;
       width: number;
       height: number;
+      /** true saat foto baru dijepret/impor galeri (prioritaskan AI DocAligner); false saat live viewfinder */
+      preferAi?: boolean;
     }
   | {
       type: 'process';
@@ -42,6 +53,12 @@ export type CvWorkerPayload =
 export type CvWorkerRequest = CvWorkerPayload & { id: number };
 
 export type CvWorkerResponse =
+  | {
+      id: number;
+      ok: true;
+      type: 'warmed';
+      ready: boolean;
+    }
   | {
       id: number;
       ok: true;
@@ -91,11 +108,43 @@ const workerSelf = globalThis as unknown as {
   postMessage: (msg: CvWorkerResponse, transfer?: Transferable[]) => void;
 };
 
-workerSelf.onmessage = (ev: MessageEvent<CvWorkerRequest>) => {
+workerSelf.onmessage = async (ev: MessageEvent<CvWorkerRequest>) => {
   const msg = ev.data;
   try {
+    if (msg.type === 'warmup-ai') {
+      const ready = await warmupAiCornerDetector();
+      workerSelf.postMessage({ id: msg.id, ok: true, type: 'warmed', ready });
+      return;
+    }
+
     if (msg.type === 'detect') {
       const rgba = new Uint8ClampedArray(msg.buffer);
+      let aiResult: CornerDetectionResult | null = null;
+
+      if (msg.preferAi) {
+        // Jepretan kamera / impor galeri: tunggu model AI maks 2.5 detik jika masih mengunduh pertama kali,
+        // lalu langsung pakai AI DocAligner (<90ms saat sudah di cache) sebelum fallback ke Oblique Hough v6.
+        if (isAiCornerDetectorReady()) {
+          aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false);
+        } else {
+          const warmedInTime = await Promise.race<boolean>([
+            warmupAiCornerDetector(),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
+          ]);
+          if (warmedInTime) {
+            aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false);
+          }
+        }
+      } else if (canUseAiForLivePreview()) {
+        // Live viewfinder: pakai AI hanya bila sudah di RAM & cukup cepat (<280ms) agar 0 lag di Android!
+        aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false);
+      }
+
+      if (aiResult && aiResult.detected) {
+        workerSelf.postMessage({ id: msg.id, ok: true, type: 'detect', result: aiResult });
+        return;
+      }
+
       const result = detectDocumentCorners(rgba, msg.width, msg.height);
       workerSelf.postMessage({ id: msg.id, ok: true, type: 'detect', result });
       return;

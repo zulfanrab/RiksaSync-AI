@@ -52,6 +52,7 @@ import {
   getBlobImageDimensions,
   ingestAndDetectImageBlob,
   processPageHighResBlob,
+  warmupAiCornerDetectorInWorker,
 } from '../../lib/scanner/cvClient';
 import { compositeOverlaysIntoPageBlob } from '../../lib/scanner/overlayUtils';
 import {
@@ -190,6 +191,12 @@ export default function DocumentScannerModule({
       mounted = false;
     };
   }, []);
+
+  // Pre-warm AI Corner Detector (DocAligner LCNet100) di Web Worker hanya saat menu Scanner dibuka
+  useEffect(() => {
+    if (!isActive) return;
+    warmupAiCornerDetectorInWorker();
+  }, [isActive]);
 
   useEffect(() => {
     return () => {

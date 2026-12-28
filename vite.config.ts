@@ -287,6 +287,12 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss(), legacyBrowserCssCompatPlugin()],
+    worker: {
+      format: 'es',
+    },
+    optimizeDeps: {
+      exclude: ['onnxruntime-web'],
+    },
     build: {
       target: ['es2020', 'chrome87', 'edge88', 'firefox78', 'safari14'],
       cssTarget: ['chrome87', 'edge88', 'firefox78', 'safari14'],
