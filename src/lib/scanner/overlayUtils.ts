@@ -14,14 +14,69 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function loadBlobAsImage(blob: Blob): Promise<{ img: HTMLImageElement; cleanup: () => void }> {
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Gagal membaca data gambar.'));
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function loadBlobAsDrawable(blob: Blob): Promise<{
+  source: ImageBitmap | HTMLImageElement;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  // 1) createImageBitmap paling cepat & otomatis koreksi rotasi EXIF foto kamera iOS/Android
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => {
+            try {
+              bitmap.close();
+            } catch {
+              // ignore
+            }
+          },
+        };
+      }
+      bitmap.close();
+    } catch {
+      // Lanjut fallback ke HTMLImageElement
+    }
+  }
+
+  // 2) Object URL -> HTMLImageElement
   const url = URL.createObjectURL(blob);
-  return loadImageElement(url)
-    .then((img) => ({ img, cleanup: () => URL.revokeObjectURL(url) }))
-    .catch((err) => {
-      URL.revokeObjectURL(url);
-      throw err;
-    });
+  try {
+    const img = await loadImageElement(url);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (w > 0 && h > 0) {
+      return { source: img, width: w, height: h, cleanup: () => URL.revokeObjectURL(url) };
+    }
+    URL.revokeObjectURL(url);
+  } catch {
+    URL.revokeObjectURL(url);
+  }
+
+  // 3) Fallback terakhir: FileReader DataURL (untuk WebView Android tertentu yang ketat thd blob URL)
+  const dataUrl = await readBlobAsDataUrl(blob);
+  const img = await loadImageElement(dataUrl);
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (w < 1 || h < 1) throw new Error('Dimensi gambar tidak valid.');
+  return { source: img, width: w, height: h, cleanup: () => {} };
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mime = 'image/jpeg', quality = 0.92): Promise<Blob> {
@@ -114,12 +169,12 @@ export async function prepareOverlayImageFromBlob(
   }
 ): Promise<{ dataUrl: string; width: number; height: number; aspectRatio: number }> {
   const { removeWhiteBg, whiteThreshold = 195, maxDimension = 960 } = options;
-  const loaded = await loadBlobAsImage(fileOrBlob);
+  const loaded = await loadBlobAsDrawable(fileOrBlob);
   const canvas = document.createElement('canvas');
 
   try {
-    const natW = loaded.img.naturalWidth || loaded.img.width;
-    const natH = loaded.img.naturalHeight || loaded.img.height;
+    const natW = loaded.width;
+    const natH = loaded.height;
     const scale = Math.min(1, maxDimension / Math.max(1, natW, natH));
     const w = Math.max(16, Math.round(natW * scale));
     const h = Math.max(16, Math.round(natH * scale));
@@ -129,7 +184,7 @@ export async function prepareOverlayImageFromBlob(
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Canvas 2D tidak tersedia.');
 
-    ctx.drawImage(loaded.img, 0, 0, w, h);
+    ctx.drawImage(loaded.source, 0, 0, w, h);
 
     if (removeWhiteBg) {
       const imgData = ctx.getImageData(0, 0, w, h);
@@ -270,13 +325,13 @@ export async function compositeOverlaysIntoPageBlob(
   overlays: PageOverlayItem[],
   jpegQuality = 0.92
 ): Promise<{ processedBlob: Blob; thumbBlob: Blob; width: number; height: number }> {
-  const loaded = await loadBlobAsImage(baseBlob);
+  const loaded = await loadBlobAsDrawable(baseBlob);
   const mainCanvas = document.createElement('canvas');
   const thumbCanvas = document.createElement('canvas');
 
   try {
-    const w = loaded.img.naturalWidth || loaded.img.width;
-    const h = loaded.img.naturalHeight || loaded.img.height;
+    const w = loaded.width;
+    const h = loaded.height;
     mainCanvas.width = w;
     mainCanvas.height = h;
     const ctx = mainCanvas.getContext('2d');
@@ -284,7 +339,7 @@ export async function compositeOverlaysIntoPageBlob(
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(loaded.img, 0, 0, w, h);
+    ctx.drawImage(loaded.source, 0, 0, w, h);
 
     await drawOverlaysOnCanvasContext(ctx, w, h, overlays);
 

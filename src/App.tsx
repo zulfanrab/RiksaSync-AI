@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw, ScanLine } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Navbar from './components/Navbar';
@@ -19,13 +19,15 @@ import LoginScreen from './components/LoginScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import GuideModal from './components/GuideModal';
 
-// Lazy-load modul sekunder (tetap keep-alive lewat visitedTabs) agar initial load aplikasi jauh lebih cepat
-const KendalaModule = lazy(() => import('./components/KendalaModule'));
-const DivisionLinksModule = lazy(() => import('./components/DivisionLinksModule'));
-const AttendanceModule = lazy(() => import('./components/AttendanceModule'));
-const PenomoranModule = lazy(() => import('./components/PenomoranModule'));
-const MonthlyMeetingModule = lazy(() => import('./components/meeting/MonthlyMeetingModule'));
-const DocumentScannerModule = lazy(() => import('./components/scanner/DocumentScannerModule'));
+import { lazyWithRetry } from './lib/lazyWithRetry';
+
+// Lazy-load modul sekunder dengan auto-recovery pasca-deploy (tetap keep-alive lewat visitedTabs)
+const KendalaModule = lazyWithRetry(() => import('./components/KendalaModule'), 'KendalaModule');
+const DivisionLinksModule = lazyWithRetry(() => import('./components/DivisionLinksModule'), 'DivisionLinksModule');
+const AttendanceModule = lazyWithRetry(() => import('./components/AttendanceModule'), 'AttendanceModule');
+const PenomoranModule = lazyWithRetry(() => import('./components/PenomoranModule'), 'PenomoranModule');
+const MonthlyMeetingModule = lazyWithRetry(() => import('./components/meeting/MonthlyMeetingModule'), 'MonthlyMeetingModule');
+const DocumentScannerModule = lazyWithRetry(() => import('./components/scanner/DocumentScannerModule'), 'DocumentScannerModule');
 
 const TabLoadingFallback = () => (
   <div className="flex flex-col items-center justify-center py-20 text-center text-slate-400">

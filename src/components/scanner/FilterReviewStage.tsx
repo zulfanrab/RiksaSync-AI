@@ -154,14 +154,36 @@ export default function FilterReviewStage({
   const measureCanvasBox = useCallback(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
-    const w = canvas.clientWidth;
-    const h = canvas.clientHeight;
-    if (w < 8 || h < 8) return;
+    const cw = canvas.clientWidth;
+    const ch = canvas.clientHeight;
+    if (cw < 8 || ch < 8) return;
+
+    // Hitung kotak presisi gambar di dalam kanvas (anti meleset jika Safari/flexbox memberi letterbox object-contain)
+    let drawW = cw;
+    let drawH = ch;
+    let offX = 0;
+    let offY = 0;
+    if (canvas.width > 0 && canvas.height > 0) {
+      const imgRatio = canvas.width / canvas.height;
+      const boxRatio = cw / ch;
+      if (Math.abs(imgRatio - boxRatio) > 0.015) {
+        if (imgRatio > boxRatio) {
+          drawW = cw;
+          drawH = cw / imgRatio;
+          offY = (ch - drawH) * 0.5;
+        } else {
+          drawH = ch;
+          drawW = ch * imgRatio;
+          offX = (cw - drawW) * 0.5;
+        }
+      }
+    }
+
     setCanvasBox({
-      left: canvas.offsetLeft,
-      top: canvas.offsetTop,
-      width: w,
-      height: h,
+      left: canvas.offsetLeft + offX,
+      top: canvas.offsetTop + offY,
+      width: drawW,
+      height: drawH,
     });
   }, []);
 
@@ -356,8 +378,9 @@ export default function FilterReviewStage({
       dims.height,
       payload.kind === 'signature' ? 0.34 : 0.36
     );
+    const currentOverlays = activePage.overlays || [];
     // Sedikit geser bertingkat jika sudah ada overlay sebelumnya supaya tidak bertumpuk persis
-    const offsetStep = (activePage.overlays.length % 4) * 0.035;
+    const offsetStep = (currentOverlays.length % 4) * 0.035;
     const newItem: PageOverlayItem = {
       id: generateScannerId('ov'),
       kind: payload.kind,
@@ -372,9 +395,10 @@ export default function FilterReviewStage({
       opacity: 1,
     };
 
-    onUpdatePageOverlays(activePage.id, [...activePage.overlays, newItem]);
+    onUpdatePageOverlays(activePage.id, [...currentOverlays, newItem]);
     setSelectedOverlayId(newItem.id);
     if (zoomed) setZoomed(false);
+    requestAnimationFrame(measureCanvasBox);
   };
 
   const updateOneOverlay = (overlayId: string, updater: (ov: PageOverlayItem) => PageOverlayItem) => {
@@ -382,14 +406,14 @@ export default function FilterReviewStage({
     if (!page) return;
     onUpdatePageOverlays(
       page.id,
-      page.overlays.map((o) => (o.id === overlayId ? updater(o) : o))
+      (page.overlays || []).map((o) => (o.id === overlayId ? updater(o) : o))
     );
   };
 
   const handleDeleteOverlay = (overlayId: string) => {
     onUpdatePageOverlays(
       activePage.id,
-      activePage.overlays.filter((o) => o.id !== overlayId)
+      (activePage.overlays || []).filter((o) => o.id !== overlayId)
     );
     if (selectedOverlayId === overlayId) setSelectedOverlayId(null);
   };
@@ -401,7 +425,7 @@ export default function FilterReviewStage({
       cx: Math.min(0.9, ov.cx + 0.04),
       cy: Math.min(0.9, ov.cy + 0.04),
     };
-    onUpdatePageOverlays(activePage.id, [...activePage.overlays, clone]);
+    onUpdatePageOverlays(activePage.id, [...(activePage.overlays || []), clone]);
     setSelectedOverlayId(clone.id);
   };
 
@@ -899,7 +923,7 @@ export default function FilterReviewStage({
               }`}
             >
               <PenTool className="h-4 w-4 text-emerald-400" />
-              <span>TTD</span>
+              <span>TTD/Foto</span>
               {activeOverlays.length > 0 && (
                 <span className="absolute top-0.5 right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-emerald-500 text-white text-[8.5px] font-black flex items-center justify-center">
                   {activeOverlays.length}

@@ -90,8 +90,10 @@ export default function OverlayStudioModal({
     dataUrl: string;
     aspectRatio: number;
   } | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [isPreparingPhoto, setIsPreparingPhoto] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const lastBlobRef = useRef<Blob | null>(null);
 
   const redrawSignaturePad = useCallback(() => {
     const canvas = padCanvasRef.current;
@@ -212,6 +214,11 @@ export default function OverlayStudioModal({
 
   const handleInsertDrawnSignature = () => {
     const canvas = padCanvasRef.current;
+    if (activeStrokeRef.current) {
+      strokesRef.current.push(activeStrokeRef.current);
+      activeStrokeRef.current = null;
+      setStrokeCount(strokesRef.current.length);
+    }
     if (!canvas || strokesRef.current.length === 0) return;
     redrawSignaturePad();
     const trimmed = trimTransparentCanvas(canvas, 12);
@@ -230,12 +237,20 @@ export default function OverlayStudioModal({
   // ── Photo Processing Effect ──
   useEffect(() => {
     if (!rawPhotoBlob) {
+      lastBlobRef.current = null;
       setPreparedPhoto(null);
+      setPhotoError(null);
+      setIsPreparingPhoto(false);
       return;
     }
+    const isNewFile = lastBlobRef.current !== rawPhotoBlob;
+    lastBlobRef.current = rawPhotoBlob;
     let cancelled = false;
+    setPhotoError(null);
+    setIsPreparingPhoto(true);
+
+    const delayMs = isNewFile ? 0 : 75;
     const timer = setTimeout(async () => {
-      setIsPreparingPhoto(true);
       try {
         const res = await prepareOverlayImageFromBlob(rawPhotoBlob, {
           removeWhiteBg,
@@ -244,13 +259,17 @@ export default function OverlayStudioModal({
         });
         if (!cancelled) {
           setPreparedPhoto({ dataUrl: res.dataUrl, aspectRatio: res.aspectRatio });
+          setPhotoError(null);
         }
-      } catch {
-        if (!cancelled) setPreparedPhoto(null);
+      } catch (err: any) {
+        if (!cancelled) {
+          setPreparedPhoto(null);
+          setPhotoError(err?.message || 'Gambar tidak dapat dibaca. Coba pilih format JPG atau PNG.');
+        }
       } finally {
         if (!cancelled) setIsPreparingPhoto(false);
       }
-    }, 80);
+    }, delayMs);
 
     return () => {
       cancelled = true;
@@ -280,13 +299,22 @@ export default function OverlayStudioModal({
     return () => window.removeEventListener('paste', handlePaste);
   }, [tab]);
 
-  const handlePickFile = (file: File | null | undefined, autoTransparent?: boolean) => {
+  const handlePickFile = async (file: File | null | undefined, autoTransparent?: boolean) => {
     if (!file) return;
-    setRawPhotoBlob(file);
+    setTab('photo');
+    setPhotoError(null);
     setRawPhotoName(file.name.replace(/\.[^.]+$/, '') || 'Foto');
     if (autoTransparent !== undefined) {
       setRemoveWhiteBg(autoTransparent);
       setSavePhotoToLibrary(autoTransparent);
+    }
+    // Salin byte file ke Blob memori segera agar aman saat input file di-reset di Safari/Android WebView
+    try {
+      const buf = await file.arrayBuffer();
+      const safeBlob = new Blob([buf], { type: file.type || 'image/jpeg' });
+      setRawPhotoBlob(safeBlob);
+    } catch {
+      setRawPhotoBlob(file);
     }
   };
 
@@ -294,9 +322,8 @@ export default function OverlayStudioModal({
     setTab('photo');
     setRemoveWhiteBg(true);
     setSavePhotoToLibrary(true);
-    setTimeout(() => {
-      photoInputRef.current?.click();
-    }, 60);
+    // Panggil sinkron dalam user-gesture click agar iOS Safari tidak memblokir dialog galeri!
+    photoInputRef.current?.click();
   };
 
   const handleInsertPhoto = () => {
@@ -314,34 +341,40 @@ export default function OverlayStudioModal({
   return (
     <div
       className="fixed inset-0 z-[65] bg-slate-950/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <input
-        ref={photoInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          handlePickFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={cameraPhotoInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        onChange={(e) => {
-          handlePickFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
       >
+        {/* File inputs HARUS berada di dalam container stopPropagation agar synthetic click tidak menutup modal! */}
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const picked = e.target.files?.[0];
+            void handlePickFile(picked);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={cameraPhotoInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const picked = e.target.files?.[0];
+            void handlePickFile(picked);
+            e.target.value = '';
+          }}
+        />
         {/* Header + 2-Tab Switcher */}
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
           <div className="inline-flex bg-slate-200/80 p-1 rounded-xl">
@@ -601,6 +634,18 @@ export default function OverlayStudioModal({
                         className="max-w-full max-h-full object-contain"
                       />
                     )}
+                    {!isPreparingPhoto && photoError && (
+                      <div className="px-4 text-center">
+                        <p className="text-xs font-bold text-rose-600">{photoError}</p>
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="mt-2 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Pilih Gambar Lain
+                        </button>
+                      </div>
+                    )}
                     {isPreparingPhoto && (
                       <div className="absolute inset-0 bg-white/55 flex items-center justify-center">
                         <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
@@ -611,6 +656,7 @@ export default function OverlayStudioModal({
                       onClick={() => {
                         setRawPhotoBlob(null);
                         setPreparedPhoto(null);
+                        setPhotoError(null);
                       }}
                       className="absolute top-2 right-2 h-8 px-2.5 rounded-xl bg-white/95 hover:bg-rose-50 text-slate-700 hover:text-rose-600 border border-slate-200 text-[11px] font-bold flex items-center gap-1 shadow-xs cursor-pointer"
                     >

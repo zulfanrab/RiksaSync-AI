@@ -1,5 +1,6 @@
-// AksaraSync AI - Service Worker v10 (Network-Only /api/*, Safe Offline Fallback & Clean Navigation)
-const CACHE_NAME = 'aksarasync-v10';
+// AksaraSync AI - Service Worker v11 (Safe Chunk Cache Guard, Network-Only /api/*, Preserve AI Model Cache)
+const CACHE_NAME = 'aksarasync-v11';
+const PRESERVED_CACHES = new Set([CACHE_NAME, 'aksarasync-scanner-models-v1']);
 const STATIC_ASSETS = ['/', '/index.html', '/logo-AksaraSyncAI.png', '/custom-notification.mp3'];
 
 // ── Install: pre-cache static assets ──────────────────────────────────────
@@ -10,24 +11,32 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// ── Activate: purge old caches ────────────────────────────────────────────
+// ── Activate: purge old caches (keep active app cache & offline AI model cache) ──
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => !PRESERVED_CACHES.has(k)).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
 });
 
-// ── Fetch: bypass /api/*, network-first for HTML, cache-first for static ──
+function isCodeOrBinaryAssetRequest(request, url) {
+  const dest = request.destination;
+  if (dest === 'script' || dest === 'style' || dest === 'worker' || dest === 'sharedworker') {
+    return true;
+  }
+  return /\.(?:m?js|css|wasm|onnx|json)(?:\?.*)?$/i.test(url.pathname);
+}
+
+// ── Fetch: bypass /api/* & /sw.js, network-first for HTML, guarded cache-first for static ──
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // NEVER cache API requests (prevents stale JSON for /api/ai-summary, /api/schedules, etc.)
-  if (url.pathname.startsWith('/api/')) return;
+  // NEVER cache API requests or the service worker script itself
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
 
   // Network-First for HTML/Navigation requests to ensure app gets latest version
   if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
@@ -49,12 +58,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-First for static assets (JS, CSS, Images) with offline error guard
+  // Cache-First for static assets (JS, CSS, Images, WASM) with HTML-poisoning guard
+  const expectsAsset = isCodeOrBinaryAssetRequest(event.request, url);
   event.respondWith(
     caches.match(event.request).then((cached) => {
-      if (cached) return cached;
+      if (cached) {
+        const cachedType = (cached.headers.get('content-type') || '').toLowerCase();
+        // Jangan pernah melayani HTML palsu yang tersimpan di cache untuk file JS/CSS/WASM!
+        if (!expectsAsset || !cachedType.includes('text/html')) {
+          return cached;
+        }
+        caches.open(CACHE_NAME).then((cache) => cache.delete(event.request)).catch(() => {});
+      }
       return fetch(event.request)
         .then((response) => {
+          const respType = (response.headers.get('content-type') || '').toLowerCase();
+          if (expectsAsset && respType.includes('text/html')) {
+            // Chunk lama sudah tidak ada di deploy terbaru -> kembalikan 404 asli agar app auto-reload!
+            return new Response('Asset chunk outdated', { status: 404, statusText: 'Not Found' });
+          }
           if (response && response.ok && response.status === 200) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));

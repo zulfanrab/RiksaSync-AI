@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { AlertTriangle, RefreshCw, Trash2, Home } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Trash2 } from 'lucide-react';
+import { isChunkLoadError, purgeStaleAppCaches, recoverFromStaleChunkOnce } from '../lib/lazyWithRetry';
 
 interface Props {
   children: ReactNode;
@@ -36,25 +37,34 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('[ErrorBoundary caught error]:', error, errorInfo);
+    if (isChunkLoadError(error) && recoverFromStaleChunkOnce('error-boundary')) {
+      return;
+    }
     this.setState({ errorInfo });
   }
 
-  handleResetCache = () => {
+  handleResetCache = async () => {
     try {
       localStorage.removeItem('local_attendance_logs');
       localStorage.removeItem('local_manpower_absences');
-      window.location.reload();
+      await purgeStaleAppCaches();
     } catch {
+      // ignore
+    } finally {
       window.location.reload();
     }
   };
 
-  handleReload = () => {
+  handleReload = async () => {
+    if (this.state.error && isChunkLoadError(this.state.error)) {
+      await purgeStaleAppCaches();
+    }
     window.location.reload();
   };
 
   render() {
     if (this.state.hasError) {
+      const chunkErr = this.state.error ? isChunkLoadError(this.state.error) : false;
       return (
         <div className="min-h-[400px] w-full p-6 flex flex-col items-center justify-center text-center bg-slate-50/50 rounded-3xl border border-slate-200 shadow-xs my-4 animate-in fade-in">
           <div className="h-14 w-14 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-600 mb-4 shadow-xs">
@@ -62,11 +72,15 @@ export default class ErrorBoundary extends Component<Props, State> {
           </div>
 
           <h3 className="text-base font-black text-slate-800 tracking-tight">
-            {this.props.fallbackTitle || 'Terjadi Kendala Memuat Komponen Ini'}
+            {chunkErr
+              ? 'Pembaruan Aplikasi Tersedia'
+              : this.props.fallbackTitle || 'Terjadi Kendala Memuat Komponen Ini'}
           </h3>
 
           <p className="text-xs text-slate-500 max-w-md mt-1 mb-4 leading-relaxed">
-            Sistem mendeteksi format data tidak terduga atau kesalahan runtime. Tampilan utama tetap aman dan Anda dapat memuat ulang komponen di bawah ini.
+            {chunkErr
+              ? 'Versi aplikasi baru saja diperbarui di server atau koneksi sempat terputus saat memuat modul ini. Muat ulang halaman untuk melanjutkan dengan aman.'
+              : 'Sistem mendeteksi format data tidak terduga atau kesalahan runtime. Tampilan utama tetap aman dan Anda dapat memuat ulang komponen di bawah ini.'}
           </p>
 
           {this.state.error && (
