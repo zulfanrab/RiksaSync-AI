@@ -784,18 +784,17 @@ export function patchTemplateXml(zip: PizZip, options: { includeSppd?: boolean; 
     '<w:tab/><w:tab/><w:t xml:space="preserve">: </w:t></w:r><w:r><w:rPr><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:rtl w:val="0"/></w:rPr><w:t xml:space="preserve">Director</w:t>'
   );
 
-  // 3. Nama Pak Habsi:
-  // - Di form awal: "Habsi Gufira Pradana" (Title case, tanpa S.AP.)
-  // - Di tanda tangan: "HABSI GUFIRA PRADANA" (All caps) & "DIRECTOR" (All caps Italic)
+  // 3. Nama Pak Habsi (dengan gelar resmi S.AP. di awal maupun di blok tanda tangan):
+  // - Di form awal & SPPD: "Habsi Gufira Pradana, S.AP." (Title case + gelar S.AP.)
+  // - Di tanda tangan (Hal. 1 & Hal. 2): "HABSI GUFIRA PRADANA, S.AP." (All caps) & "DIRECTOR" (All caps Italic)
   xml = xml.replace(
-    /<w:t xml:space="preserve">HABSI GUFIRA PRADANA<\/w:t><w:br w:type="textWrapping"\/><w:t xml:space="preserve">DIREKTUR<\/w:t>/g,
-    '<w:t xml:space="preserve">HABSI GUFIRA PRADANA</w:t><w:br/></w:r><w:r><w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">DIRECTOR</w:t>'
+    /<w:t xml:space="preserve">HABSI GUFIRA PRADANA(?:,\s*S\.AP\.)?<\/w:t><w:br w:type="textWrapping"\/><w:t xml:space="preserve">DIREKTUR<\/w:t>/g,
+    '<w:t xml:space="preserve">HABSI GUFIRA PRADANA, S.AP.</w:t><w:br/></w:r><w:r><w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">DIRECTOR</w:t>'
   );
-  xml = xml.replace(/HABSI GUFIRA PRADANADIREKTUR/g, 'HABSI GUFIRA PRADANA<w:br/></w:r><w:r><w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>DIRECTOR</w:t>');
-  xml = xml.replace(/HABSI GUFIRA PRADANA,\s*S\.AP\.<w:br\/>Director/gi, 'HABSI GUFIRA PRADANA<w:br/></w:r><w:r><w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>DIRECTOR</w:t>');
-  xml = xml.replace(/HABSI GUFIRA PRADANA,\s*S\.AP\./gi, 'HABSI GUFIRA PRADANA');
-  xml = xml.replace(/Habsi Gufira Pradana,\s*S\.AP\./gi, 'Habsi Gufira Pradana');
-  xml = xml.replace(/Habsi Gufira Pradana\s*\(Director\)/gi, 'Habsi Gufira Pradana (DIRECTOR)');
+  xml = xml.replace(/HABSI GUFIRA PRADANADIREKTUR/g, 'HABSI GUFIRA PRADANA, S.AP.<w:br/></w:r><w:r><w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>DIRECTOR</w:t>');
+  xml = xml.replace(/HABSI GUFIRA PRADANA,\s*S\.AP\.<w:br\/>Director/gi, 'HABSI GUFIRA PRADANA, S.AP.<w:br/></w:r><w:r><w:rPr><w:b w:val="1"/><w:bCs w:val="1"/><w:i w:val="1"/><w:iCs w:val="1"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>DIRECTOR</w:t>');
+  xml = xml.replace(/Habsi Gufira Pradana,\s*S\.AP\.\s*\(Director\)/gi, 'Habsi Gufira Pradana, S.AP. (DIRECTOR)');
+  xml = xml.replace(/Habsi Gufira Pradana\s*\(Director\)/gi, 'Habsi Gufira Pradana, S.AP. (DIRECTOR)');
 
   // 4. Hapus duplikasi kalimat "Mengesahkan, Perwakilan Perusahaan / Instansi Tujuan" pada Lembar Visum
   const visumDuplicateRegex = /<w:p[^>]*w14:paraId="00000064"[\s\S]*?<w:p[^>]*w14:paraId="00000067"[\s\S]*?<\/w:p>/;

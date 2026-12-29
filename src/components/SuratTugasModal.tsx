@@ -880,7 +880,7 @@ export default function SuratTugasModal({
                         className="max-w-[155px] object-contain"
                       />
                     </div>
-                    <p className="text-[9px] font-bold text-slate-800 leading-tight">HABSI GUFIRA PRADANA</p>
+                    <p className="text-[9px] font-bold text-slate-800 leading-tight">HABSI GUFIRA PRADANA, S.AP.</p>
                     <p className="text-[8.5px] font-bold italic text-slate-600 leading-tight">DIRECTOR</p>
                   </div>
 
