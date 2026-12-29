@@ -826,20 +826,20 @@ export function patchTemplateXml(zip: PizZip, options: { includeSppd?: boolean; 
         .replace('w:topFromText="180"', 'w:topFromText="40"')
         .replace('w:bottomFromText="180"', 'w:bottomFromText="0"');
 
-      // Row 1 (00000032/00000033): top 40 dxa, bottom 100 dxa
+      // Row 1 (00000032/00000033): top 40 dxa (hemat jarak atas), bottom 120 dxa
       tblXml = tblXml.replace(
         /(<w:tcMar>)<w:top w:w="[^"]*" w:type="dxa"\/><w:left w:w="40" w:type="dxa"\/><w:bottom w:w="[^"]*" w:type="dxa"\/><w:right w:w="40" w:type="dxa"\/>(<\/w:tcMar>(?:(?!<\/w:tc>)[\s\S])*?w14:paraId="00000032")/,
-        '$1<w:top w:w="40" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
+        '$1<w:top w:w="40" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="120" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
       );
-      // Row 2 (00000034, ruang TTD basah): top 160 dxa, bottom 160 dxa (akan jadi 0 dxa bila TTD digital dipasang)
+      // Row 2 (00000034, ruang TTD basah + stempel ~2.2cm): top 380 dxa, bottom 380 dxa (otomatis jadi 0 dxa bila TTD digital dipasang)
       tblXml = tblXml.replace(
         /(<w:tcMar>)<w:top w:w="[^"]*" w:type="dxa"\/><w:left w:w="40" w:type="dxa"\/><w:bottom w:w="[^"]*" w:type="dxa"\/><w:right w:w="40" w:type="dxa"\/>(<\/w:tcMar>(?:(?!<\/w:tc>)[\s\S])*?w14:paraId="00000034")/,
-        '$1<w:top w:w="160" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="160" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
+        '$1<w:top w:w="380" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="380" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
       );
-      // Row 3 (00000035): top 80 dxa, bottom 0 dxa
+      // Row 3 (00000035): top 100 dxa, bottom 0 dxa (hemat jarak bawah agar tidak meluber ke Hal. 2)
       tblXml = tblXml.replace(
         /(<w:tcMar>)<w:top w:w="[^"]*" w:type="dxa"\/><w:left w:w="40" w:type="dxa"\/><w:bottom w:w="[^"]*" w:type="dxa"\/><w:right w:w="40" w:type="dxa"\/>(<\/w:tcMar>(?:(?!<\/w:tc>)[\s\S])*?w14:paraId="00000035")/,
-        '$1<w:top w:w="80" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
+        '$1<w:top w:w="100" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
       );
     }
 
