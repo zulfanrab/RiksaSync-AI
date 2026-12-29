@@ -103,7 +103,7 @@ export default function SuratTugasModal({
     aspectRatio: number;
     label: string;
   } | null>(null);
-  const [signatureHeightMm, setSignatureHeightMm] = useState<number>(21);
+  const [signatureHeightMm, setSignatureHeightMm] = useState<number>(18);
   const [savedSigAssets, setSavedSigAssets] = useState<ScannerSavedAsset[]>([]);
   const [sigStudioTab, setSigStudioTab] = useState<'signature' | 'photo' | null>(null);
 
@@ -426,13 +426,21 @@ export default function SuratTugasModal({
       if (granted) {
         return { cancelled: false, directoryHandle: savedDirHandle, fileHandle: null };
       }
-      // Jika izin sesi ditolak/kedaluwarsa, tawarkan pilih ulang folder
-      const repicked = await pickAndSaveOutputDirectory(savedDirHandle);
-      if (repicked) {
-        setSavedDirHandle(repicked);
-        return { cancelled: false, directoryHandle: repicked, fileHandle: null };
+      // Jika izin sesi ditolak/kedaluwarsa, tawarkan pilih ulang folder (aman jika browser menolak dialog sekunder)
+      try {
+        const repicked = await pickAndSaveOutputDirectory(savedDirHandle);
+        if (repicked) {
+          setSavedDirHandle(repicked);
+          return { cancelled: false, directoryHandle: repicked, fileHandle: null };
+        }
+        return { cancelled: true, directoryHandle: null, fileHandle: null };
+      } catch (err: any) {
+        console.warn('[SuratTugasModal] Gagal memperbarui izin folder, lanjut fallback ke Downloads:', err);
+        setErrorMessage(
+          `Izin akses folder "${savedDirHandle.name}" ditolak/kedaluwarsa. File dialihkan ke folder Downloads browser — klik "Ganti Folder" untuk mengaktifkan ulang.`
+        );
+        return { cancelled: false, directoryHandle: null, fileHandle: null };
       }
-      return { cancelled: true, directoryHandle: null, fileHandle: null };
     }
 
     // Opsi 3: Default fallback ke folder Downloads browser
@@ -455,9 +463,17 @@ export default function SuratTugasModal({
       await syncCounterToPenomoranDb(schedule, nomorUrut);
 
       if (outcome.savedTo === 'folder' && outcome.folderName) {
-        setSaveSuccessMessage(`Tersimpan langsung ke folder "${outcome.folderName}": ${outcome.fileName}`);
+        setSaveSuccessMessage(
+          `Berhasil tersimpan langsung ke folder "${outcome.folderName}" → ${outcome.fileName} (cek langsung di folder tersebut; tidak muncul di bar Downloads browser).`
+        );
       } else if (outcome.savedTo === 'picker') {
         setSaveSuccessMessage(`File Word berhasil disimpan: ${outcome.fileName}`);
+      } else if (outcome.fallbackReason) {
+        setErrorMessage(
+          `Gagal menulis langsung ke folder "${outcome.folderName || 'pilihan'}" (${outcome.fallbackReason}). File Word otomatis tetap diunduh ke folder Downloads browser: ${outcome.fileName}`
+        );
+      } else {
+        setSaveSuccessMessage(`File Word berhasil diunduh ke Downloads: ${outcome.fileName}`);
       }
     } catch (err) {
       console.error(err);
@@ -483,9 +499,17 @@ export default function SuratTugasModal({
       await syncCounterToPenomoranDb(schedule, nomorUrut);
 
       if (outcome.savedTo === 'folder' && outcome.folderName) {
-        setSaveSuccessMessage(`Tersimpan langsung ke folder "${outcome.folderName}": ${outcome.fileName}`);
+        setSaveSuccessMessage(
+          `Berhasil tersimpan langsung ke folder "${outcome.folderName}" → ${outcome.fileName} (cek langsung di folder tersebut; tidak muncul di bar Downloads browser).`
+        );
       } else if (outcome.savedTo === 'picker') {
         setSaveSuccessMessage(`File PDF berhasil disimpan: ${outcome.fileName}`);
+      } else if (outcome.fallbackReason) {
+        setErrorMessage(
+          `Gagal menulis langsung ke folder "${outcome.folderName || 'pilihan'}" (${outcome.fallbackReason}). File PDF otomatis tetap diunduh ke folder Downloads browser: ${outcome.fileName}`
+        );
+      } else {
+        setSaveSuccessMessage(`File PDF berhasil diunduh ke Downloads: ${outcome.fileName}`);
       }
     } catch (err) {
       console.error(err);
@@ -538,20 +562,6 @@ export default function SuratTugasModal({
 
         {/* Modal Body */}
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 space-y-4">
-          {/* Error & Success Banners */}
-          {errorMessage && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-start gap-2">
-              <Info className="h-4 w-4 shrink-0 mt-0.5 text-rose-500" />
-              <div className="font-medium whitespace-pre-line">{errorMessage}</div>
-            </div>
-          )}
-          {saveSuccessMessage && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
-              <div className="font-semibold leading-relaxed">{saveSuccessMessage}</div>
-            </div>
-          )}
-
           {/* Section 1: Nomor Surat Configuration & Live Preview */}
           <div className="bg-gradient-to-r from-blue-50 to-indigo-50/60 border border-blue-200/80 rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -862,7 +872,7 @@ export default function SuratTugasModal({
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white border border-emerald-200/80 rounded-xl p-2.5">
                   <div className="text-center px-3 py-1.5 border border-dashed border-slate-200 rounded-lg bg-white min-w-[180px]">
                     <p className="text-[9px] font-bold text-slate-700 tracking-wide">PT AKSARA RIKSA PERDANA</p>
-                    <div className="my-1 flex items-center justify-center">
+                    <div className="my-0.5 flex items-center justify-center">
                       <img
                         src={signatureAsset.dataUrl}
                         alt="Pratinjau TTD"
@@ -879,9 +889,9 @@ export default function SuratTugasModal({
                       <span className="text-[10.5px] font-bold text-slate-600">Ukuran di Dokumen</span>
                       <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                         {[
-                          { label: 'Kecil', mm: 16 },
-                          { label: 'Sedang', mm: 21 },
-                          { label: 'Besar', mm: 27 },
+                          { label: 'Kecil', mm: 14 },
+                          { label: 'Sedang', mm: 18 },
+                          { label: 'Besar', mm: 23 },
                         ].map((sz) => (
                           <button
                             key={sz.mm}
@@ -982,6 +992,34 @@ export default function SuratTugasModal({
             </div>
           </div>
         </div>
+
+        {/* Banner Status / Error / Sukses — selalu terlihat tepat di atas tombol Footer */}
+        {(errorMessage || saveSuccessMessage || isBusy) && (
+          <div className="px-3.5 sm:px-4 pt-2.5 pb-1 border-t border-slate-200 bg-white shrink-0 space-y-1.5">
+            {isBusy && (
+              <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-blue-800 text-xs flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin shrink-0 text-blue-600" />
+                <span className="font-semibold">
+                  {isDownloadingPdf
+                    ? `Mengonversi ke PDF${savedDirHandle ? ` & menyimpan ke folder "${savedDirHandle.name}"` : ''}...`
+                    : `Menyiapkan dokumen Word${savedDirHandle ? ` untuk folder "${savedDirHandle.name}"` : ''}...`}
+                </span>
+              </div>
+            )}
+            {errorMessage && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-start gap-2">
+                <Info className="h-4 w-4 shrink-0 mt-0.5 text-rose-500" />
+                <div className="font-medium whitespace-pre-line">{errorMessage}</div>
+              </div>
+            )}
+            {saveSuccessMessage && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-start gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                <div className="font-semibold leading-relaxed">{saveSuccessMessage}</div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Footer Buttons */}
         <div className="p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2.5 shrink-0">

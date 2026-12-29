@@ -254,7 +254,7 @@ export async function prepareOverlayImageFromBlob(
       }
 
       ctx.putImageData(imgData, 0, 0);
-      const trimmed = trimTransparentCanvas(canvas, 8);
+      const trimmed = trimTransparentCanvas(canvas, 2);
       if (trimmed) return trimmed;
       return {
         dataUrl: canvas.toDataURL('image/png'),
@@ -264,8 +264,12 @@ export async function prepareOverlayImageFromBlob(
       };
     }
 
-    // Mode Foto Biasa: pertahankan transparansi bila PNG, atau kompresi JPEG rapi bila foto kamera/galeri
+    // Mode Foto Biasa: jika PNG/WebP transparan, pangkas ruang kosong transparan di pinggir agar rapat!
     const isPngLike = fileOrBlob.type === 'image/png' || fileOrBlob.type === 'image/webp';
+    if (isPngLike) {
+      const trimmedPng = trimTransparentCanvas(canvas, 2);
+      if (trimmedPng) return trimmedPng;
+    }
     const dataUrl = isPngLike ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.88);
     return {
       dataUrl,

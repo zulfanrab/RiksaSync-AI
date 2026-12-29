@@ -649,7 +649,7 @@ function injectSignatureImageIntoDocx(zip: PizZip, sig: SignatureImageOption): v
   }
 
   // 4. Hitung dimensi EMU (1 mm = 36000 EMU) agar pas di lebar kolom TTD (54mm) & tidak mendorong halaman 1!
-  const targetH = Math.max(12, Math.min(34, sig.heightMm ?? 21));
+  const targetH = Math.max(10, Math.min(30, sig.heightMm ?? 18));
   const ar = Math.max(0.25, Math.min(6, sig.aspectRatio || 2.1));
   let hMm = targetH;
   let wMm = hMm * ar;
@@ -666,6 +666,24 @@ function injectSignatureImageIntoDocx(zip: PizZip, sig: SignatureImageOption): v
 
   let xml = docFile.asText();
 
+  // Helper: rapatkan margin sel di atas (bottom) atau di bawah (top) sel TTD
+  // Template asli memiliki <w:tcMar> 283.46 dxa (~5mm) di baris atas & bawah untuk TTD basah -> buat rapat 20 dxa (~0.35mm)!
+  const tightenAdjacentCellMargin = (paraId: string, side: 'top' | 'bottom', valDxa = 20): void => {
+    const marker = `w14:paraId="${paraId}"`;
+    const pMarkerIdx = xml.indexOf(marker);
+    if (pMarkerIdx === -1) return;
+    const tcStart = xml.lastIndexOf('<w:tc>', pMarkerIdx);
+    const tcEnd = xml.indexOf('</w:tc>', pMarkerIdx);
+    if (tcStart === -1 || tcEnd === -1) return;
+
+    const cellXml = xml.slice(tcStart, tcEnd + 7);
+    const sideRe = new RegExp(`<w:${side}\\s+w:w="[^"]*"\\s+w:type="dxa"\\/>`);
+    if (!sideRe.test(cellXml)) return;
+
+    const updatedCell = cellXml.replace(sideRe, `<w:${side} w:w="${valDxa}" w:type="dxa"/>`);
+    xml = xml.slice(0, tcStart) + updatedCell + xml.slice(tcEnd + 7);
+  };
+
   // Helper: ganti sel TTD kosong berdasarkan paraId (Page 1 = "00000034", Page 2 = "0000005B")
   const patchSigCellByParaId = (paraId: string, docPrId: number): boolean => {
     const marker = `w14:paraId="${paraId}"`;
@@ -678,7 +696,7 @@ function injectSignatureImageIntoDocx(zip: PizZip, sig: SignatureImageOption): v
     const newCell =
       `<w:tc><w:tcPr>` +
       `<w:tcBorders><w:top w:color="000000" w:space="0" w:sz="0" w:val="nil"/><w:left w:color="000000" w:space="0" w:sz="0" w:val="nil"/><w:bottom w:color="000000" w:space="0" w:sz="0" w:val="nil"/><w:right w:color="000000" w:space="0" w:sz="0" w:val="nil"/></w:tcBorders>` +
-      `<w:tcMar><w:top w:w="40" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tcMar>` +
+      `<w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tcMar>` +
       `<w:vAlign w:val="center"/></w:tcPr>` +
       `<w:p w14:paraId="${paraId}"><w:pPr><w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>` +
       `${buildInlineDrawingRun(docPrId)}</w:p></w:tc>`;
@@ -687,8 +705,16 @@ function injectSignatureImageIntoDocx(zip: PizZip, sig: SignatureImageOption): v
     return true;
   };
 
-  patchSigCellByParaId('00000034', 901);
-  patchSigCellByParaId('0000005B', 902);
+  // Page 1 (Surat Tugas): rapatkan sel atas (00000033) & sel bawah (00000035), lalu sisipkan TTD (00000034)
+  if (patchSigCellByParaId('00000034', 901)) {
+    tightenAdjacentCellMargin('00000033', 'bottom', 20);
+    tightenAdjacentCellMargin('00000035', 'top', 20);
+  }
+  // Page 2 (SPPD bila aktif): rapatkan sel atas (0000005A) & sel bawah (0000005C), lalu sisipkan TTD (0000005B)
+  if (patchSigCellByParaId('0000005B', 902)) {
+    tightenAdjacentCellMargin('0000005A', 'bottom', 20);
+    tightenAdjacentCellMargin('0000005C', 'top', 20);
+  }
   zip.file('word/document.xml', xml);
 }
 

@@ -123,6 +123,22 @@ export async function persistDirectoryHandle(
   }
 }
 
+export function sanitizeFsFileName(rawName: string): string {
+  const cleaned = (rawName || 'Surat_Tugas.pdf')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[<>:"/\\|?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Windows melarang titik/spasi di akhir nama file sebelum ekstensi atau di akhir string
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastDot > 0) {
+    const base = cleaned.slice(0, lastDot).replace(/[. ]+$/g, '').trim() || 'Surat_Tugas';
+    const ext = cleaned.slice(lastDot).replace(/[ ]+$/g, '');
+    return `${base.slice(0, 150)}${ext}`;
+  }
+  return cleaned.replace(/[. ]+$/g, '').slice(0, 150) || 'Surat_Tugas';
+}
+
 /**
  * Membuka dialog pemilih folder sistem dan menyimpan handle-nya secara permanen ke IndexedDB.
  * Mengembalikan `null` jika pengguna menekan Batal (tanpa melempar error).
@@ -144,6 +160,21 @@ export async function pickAndSaveOutputDirectory(
     return handle;
   } catch (err: any) {
     if (err?.name === 'AbortError') return null;
+    // Jika startIn handle lama sudah tidak valid / dipindah, coba ulang dengan 'documents'
+    if (existingHandle) {
+      try {
+        const handle = await win.showDirectoryPicker({
+          id: 'aksarasync-surat-tugas-dir',
+          mode: 'readwrite',
+          startIn: 'documents',
+        });
+        await persistDirectoryHandle(handle, key);
+        return handle;
+      } catch (retryErr: any) {
+        if (retryErr?.name === 'AbortError') return null;
+        throw retryErr;
+      }
+    }
     throw err;
   }
 }
@@ -212,10 +243,14 @@ export interface SaveBlobOutcome {
   savedTo: 'folder' | 'picker' | 'download';
   fileName: string;
   folderName?: string;
+  /** Terisi bila penulisan langsung ke folder gagal dan otomatis dialihkan ke Downloads browser */
+  fallbackReason?: string;
 }
 
 /**
  * Menulis Blob langsung ke handle file / folder pilihan pengguna, atau fallback mulus ke unduhan browser.
+ * Dijamin tidak pernah "hilang diam-diam": bila penulisan folder ditolak/gagal setelah proses konversi,
+ * file otomatis tetap diunduh ke folder Downloads browser beserta info alasannya.
  */
 export async function saveBlobToPreferredTarget(
   blob: Blob,
@@ -225,34 +260,57 @@ export async function saveBlobToPreferredTarget(
     fileHandle?: FsFileHandle | null;
   }
 ): Promise<SaveBlobOutcome> {
+  const safeName = sanitizeFsFileName(fileName);
+
   // 1. Jika pengguna memilih lokasi spesifik lewat Save As dialog
   if (targets?.fileHandle) {
-    const writable = await targets.fileHandle.createWritable();
-    await writable.write(blob);
-    await writable.close();
-    return {
-      savedTo: 'picker',
-      fileName: targets.fileHandle.name || fileName,
-    };
+    try {
+      const writable = await targets.fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return {
+        savedTo: 'picker',
+        fileName: targets.fileHandle.name || safeName,
+      };
+    } catch (err: any) {
+      console.warn('[localSaveDir] Gagal menulis via Save As handle, fallback ke Downloads:', err);
+      saveAs(blob, safeName);
+      return {
+        savedTo: 'download',
+        fileName: safeName,
+        fallbackReason: err?.message || 'Izin tulis file ditolak oleh sistem/browser.',
+      };
+    }
   }
 
   // 2. Jika ada folder tujuan tetap yang sudah diizinkan
   if (targets?.directoryHandle) {
-    const fileHandle = await targets.directoryHandle.getFileHandle(fileName, { create: true });
-    const writable = await fileHandle.createWritable();
-    await writable.write(blob);
-    await writable.close();
-    return {
-      savedTo: 'folder',
-      fileName,
-      folderName: targets.directoryHandle.name,
-    };
+    try {
+      const fileHandle = await targets.directoryHandle.getFileHandle(safeName, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return {
+        savedTo: 'folder',
+        fileName: safeName,
+        folderName: targets.directoryHandle.name,
+      };
+    } catch (err: any) {
+      console.warn('[localSaveDir] Gagal menulis ke folder tujuan, fallback otomatis ke Downloads:', err);
+      saveAs(blob, safeName);
+      return {
+        savedTo: 'download',
+        fileName: safeName,
+        folderName: targets.directoryHandle.name,
+        fallbackReason: err?.message || 'Folder tidak dapat ditulis (izin kedaluwarsa/terkunci).',
+      };
+    }
   }
 
   // 3. Fallback unduhan browser standar (folder Downloads)
-  saveAs(blob, fileName);
+  saveAs(blob, safeName);
   return {
     savedTo: 'download',
-    fileName,
+    fileName: safeName,
   };
 }
