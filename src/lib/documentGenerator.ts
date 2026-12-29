@@ -796,6 +796,59 @@ export function patchTemplateXml(zip: PizZip, options: { includeSppd?: boolean; 
   xml = xml.replace(/Habsi Gufira Pradana,\s*S\.AP\.\s*\(Director\)/gi, 'Habsi Gufira Pradana, S.AP. (DIRECTOR)');
   xml = xml.replace(/Habsi Gufira Pradana\s*\(Director\)/gi, 'Habsi Gufira Pradana, S.AP. (DIRECTOR)');
 
+  // 3b. Pastikan tabel blok TTD (Hal. 1 & Hal. 2) cukup lebar agar "HABSI GUFIRA PRADANA, S.AP."
+  // selalu muat 1 baris utuh (tidak pernah turun baris) & padding vertikal ringkas agar Hal. 1 tidak pernah meluber ke Hal. 2!
+  const normalizeSignatureTable = (
+    anchorParaId: string,
+    oldWidth: number,
+    newWidth: number,
+    oldInd: string,
+    newInd: string,
+    compactFloating = false
+  ) => {
+    const pIdx = xml.indexOf(`w14:paraId="${anchorParaId}"`);
+    if (pIdx === -1) return;
+    const tblStart = xml.lastIndexOf('<w:tbl>', pIdx);
+    const tblEnd = xml.indexOf('</w:tbl>', pIdx);
+    if (tblStart === -1 || tblEnd === -1) return;
+
+    let tblXml = xml.slice(tblStart, tblEnd + 8);
+    tblXml = tblXml
+      .replace(new RegExp(`w:w="${oldWidth}(?:\\.0)?"`, 'g'), `w:w="${newWidth}"`)
+      .replace(`w:tblInd w:w="${oldInd}"`, `w:tblInd w:w="${newInd}"`)
+      .replace(/<w:left w:w="[^"]*" w:type="dxa"\/>/g, '<w:left w:w="40" w:type="dxa"/>')
+      .replace(/<w:right w:w="[^"]*" w:type="dxa"\/>/g, '<w:right w:w="40" w:type="dxa"/>');
+
+    if (compactFloating) {
+      // Kurangi jarak vertikal floating table & padding vertikal berlebih (283.46 dxa = 5mm per sisi)
+      // agar blok TTD selalu tetap di Halaman 1 dan tidak terdorong ke Halaman 2
+      tblXml = tblXml
+        .replace('w:topFromText="180"', 'w:topFromText="40"')
+        .replace('w:bottomFromText="180"', 'w:bottomFromText="0"');
+
+      // Row 1 (00000032/00000033): top 40 dxa, bottom 100 dxa
+      tblXml = tblXml.replace(
+        /(<w:tcMar>)<w:top w:w="[^"]*" w:type="dxa"\/><w:left w:w="40" w:type="dxa"\/><w:bottom w:w="[^"]*" w:type="dxa"\/><w:right w:w="40" w:type="dxa"\/>(<\/w:tcMar>(?:(?!<\/w:tc>)[\s\S])*?w14:paraId="00000032")/,
+        '$1<w:top w:w="40" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
+      );
+      // Row 2 (00000034, ruang TTD basah): top 160 dxa, bottom 160 dxa (akan jadi 0 dxa bila TTD digital dipasang)
+      tblXml = tblXml.replace(
+        /(<w:tcMar>)<w:top w:w="[^"]*" w:type="dxa"\/><w:left w:w="40" w:type="dxa"\/><w:bottom w:w="[^"]*" w:type="dxa"\/><w:right w:w="40" w:type="dxa"\/>(<\/w:tcMar>(?:(?!<\/w:tc>)[\s\S])*?w14:paraId="00000034")/,
+        '$1<w:top w:w="160" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="160" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
+      );
+      // Row 3 (00000035): top 80 dxa, bottom 0 dxa
+      tblXml = tblXml.replace(
+        /(<w:tcMar>)<w:top w:w="[^"]*" w:type="dxa"\/><w:left w:w="40" w:type="dxa"\/><w:bottom w:w="[^"]*" w:type="dxa"\/><w:right w:w="40" w:type="dxa"\/>(<\/w:tcMar>(?:(?!<\/w:tc>)[\s\S])*?w14:paraId="00000035")/,
+        '$1<w:top w:w="80" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="40" w:type="dxa"/>$2'
+      );
+    }
+
+    xml = xml.slice(0, tblStart) + tblXml + xml.slice(tblEnd + 8);
+  };
+
+  normalizeSignatureTable('00000034', 3525, 4200, '7185.0', '6510.0', true);
+  normalizeSignatureTable('0000005B', 3645, 4200, '6030.0', '5475.0', false);
+
   // 4. Hapus duplikasi kalimat "Mengesahkan, Perwakilan Perusahaan / Instansi Tujuan" pada Lembar Visum
   const visumDuplicateRegex = /<w:p[^>]*w14:paraId="00000064"[\s\S]*?<w:p[^>]*w14:paraId="00000067"[\s\S]*?<\/w:p>/;
   if (visumDuplicateRegex.test(xml)) {
