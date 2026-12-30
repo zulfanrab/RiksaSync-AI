@@ -340,107 +340,92 @@ const MaterialLinksManager: React.FC<MaterialLinksManagerProps> = ({
     );
   }
 
-  // ── CARD VARIANT (Rundown Card) ─────────────────────────────────────────────
+  // ── CARD VARIANT (Compact Inline Material Chips — tanpa URL mentah panjang) ──
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
-          <Link2 className="h-3 w-3" /> Link Materi ({links.length})
-        </label>
+    <div className="flex-1 min-w-0 space-y-2">
+      <div className="flex items-center gap-1.5 flex-wrap">
+        {links.map((item, idx) => {
+          const meta = getLinkMeta(item.url);
+          const embed = toEmbedUrl(item.url);
+          const isPreviewing = previewOpen && activeIndex === idx && !!embed.embedUrl;
+          const displayLabel = getDisplayLinkLabel(item, idx);
+
+          return (
+            <div
+              key={`${item.url}-${idx}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/80 px-2 py-1 max-w-full"
+            >
+              <span className={`shrink-0 text-[9.5px] font-extrabold px-1.5 py-0.2 rounded border ${meta.badgeClass}`}>
+                {meta.platformLabel}
+              </span>
+              <span className="text-[11px] font-bold text-slate-700 truncate max-w-[180px]" title={displayLabel}>
+                {displayLabel}
+              </span>
+
+              {embed.embedUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isPreviewing) {
+                      setPreviewOpen(false);
+                    } else {
+                      setActiveIndex(idx);
+                      setPreviewOpen(true);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 text-[10.5px] font-bold px-1.5 py-0.5 rounded border ml-0.5 cursor-pointer ${
+                    isPreviewing
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                  title={isPreviewing ? 'Tutup preview materi' : 'Preview materi langsung'}
+                >
+                  {isPreviewing ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  <span>{isPreviewing ? 'Tutup' : 'Preview'}</span>
+                </button>
+              )}
+
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-1 rounded text-slate-500 hover:text-emerald-700 hover:bg-white"
+                title="Buka materi di tab baru"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </a>
+              <button
+                type="button"
+                onClick={() => openEditForm(idx)}
+                className="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-white cursor-pointer"
+                title="Edit link materi"
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => removeLink(idx).catch(() => {})}
+                disabled={saving}
+                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                title="Hapus link materi"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+
         <button
           type="button"
           onClick={adding ? cancelForm : openAddForm}
-          className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg hover:bg-emerald-100 cursor-pointer"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50/80 border border-emerald-200/90 px-2.5 py-1 rounded-lg hover:bg-emerald-100 cursor-pointer"
         >
-          <Plus className="h-3 w-3" /> Tambah Link
+          <Plus className="h-3 w-3" />
+          <span>{links.length > 0 ? 'Tambah Link' : 'Materi'}</span>
         </button>
       </div>
 
       {(adding || editingIdx !== null) && renderForm()}
-
-      {links.length > 0 ? (
-        <div className="space-y-1.5">
-          {links.map((item, idx) => {
-            const meta = getLinkMeta(item.url);
-            const embed = toEmbedUrl(item.url);
-            const isPreviewing = previewOpen && activeIndex === idx && !!embed.embedUrl;
-            const displayLabel = getDisplayLinkLabel(item, idx);
-
-            return (
-              <div
-                key={`${item.url}-${idx}`}
-                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-2.5 py-1.5"
-              >
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className={`shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${meta.badgeClass}`}>
-                    {meta.platformLabel}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-slate-700 truncate">{displayLabel}</p>
-                    <p className="text-[10px] text-slate-400 truncate">{item.url}</p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {embed.embedUrl && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isPreviewing) {
-                          setPreviewOpen(false);
-                        } else {
-                          setActiveIndex(idx);
-                          setPreviewOpen(true);
-                        }
-                      }}
-                      className={`flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg border cursor-pointer ${
-                        isPreviewing
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-indigo-50 text-indigo-700 border-indigo-100 hover:bg-indigo-100'
-                      }`}
-                    >
-                      {isPreviewing ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                      {isPreviewing ? 'Tutup' : 'Preview'}
-                    </button>
-                  )}
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    title="Buka di tab baru"
-                  >
-                    <ExternalLink className="h-3 w-3" /> Buka
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => openEditForm(idx)}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50 cursor-pointer"
-                    title="Edit link"
-                  >
-                    <Pencil className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => removeLink(idx).catch(() => {})}
-                    disabled={saving}
-                    className="p-1.5 rounded-lg border border-rose-200 bg-white text-rose-500 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
-                    title="Hapus link"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        !adding && (
-          <p className="text-[11px] text-slate-400 font-medium italic">
-            Belum ada link materi untuk sesi ini.
-          </p>
-        )
-      )}
 
       {previewOpen && activeEmbed.embedUrl && (
         <div className="relative w-full aspect-video rounded-xl overflow-hidden border border-slate-200 bg-slate-100">

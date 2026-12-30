@@ -52,6 +52,7 @@ import {
   MessageSquare,
   Plus,
   Trash2,
+  Home,
   Image as ImageIcon
 } from 'lucide-react';
 
@@ -607,7 +608,11 @@ export default function AttendanceModule({
         const district = addr.city_district || addr.subdistrict || '';
         const city = addr.city || addr.town || addr.municipality || addr.county || '';
 
-        const cleanRoad = road ? (road.toLowerCase().startsWith('jl') ? road : `Jl. ${road}`) : '';
+        const cleanRoad = road
+          ? /^(jl\.?|jalan|gg\.?|gang)\b/i.test(road.trim())
+            ? road.trim()
+            : `Jl. ${road.trim()}`
+          : '';
         const areaSummary = [area, district, city].filter(Boolean).join(', ');
 
         let fullReadable = '';
@@ -1573,42 +1578,35 @@ export default function AttendanceModule({
 
   return (
     <div className="space-y-5 animate-in fade-in duration-300 pb-16 md:pb-6">
-      {/* Top Header Card */}
-      <div className="bg-white border border-slate-200 p-4 sm:p-6 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Top Header Card (Compact Corporate) */}
+      <div className="bg-white border border-slate-200 px-4 py-3.5 sm:px-5 rounded-2xl shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-[10px] font-bold uppercase tracking-widest text-emerald-600">Presensi & Kehadiran Lapangan</span>
-          </div>
-          <h2 className="text-xl font-black text-slate-800 tracking-tight mt-1 flex items-center gap-2">
-            <span>Absensi Mandiri</span>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-              {currentUser?.division || 'Divisi Ahli/Admin'}
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+              Absensi &amp; Presensi Lapangan
+            </h2>
+            <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+              {currentUser?.division || 'Operasional'}
             </span>
-          </h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Kamera depan live selfie + stempel resmi koordinat GPS & waktu terverifikasi.
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Verifikasi selfie langsung dengan stempel koordinat GPS &amp; waktu WIB resmi.
           </p>
         </div>
 
         {/* Realtime clock display + Admin-only sync dot + Rekap Tim Button */}
-        <div className="flex items-center gap-2.5 self-start md:self-auto flex-wrap">
-          {/* Tombol Rekap Presensi Tim — Khusus Otoritas Admin */}
+        <div className="flex items-center gap-2 self-start md:self-auto flex-wrap">
           {isAllowedRecapAdmin && (
             <button
               type="button"
               onClick={() => setShowRecapModal(true)}
-              className="flex items-center gap-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-bold text-xs px-3.5 py-2.5 rounded-xl shadow-md transition-all active:scale-95 cursor-pointer"
+              className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs px-3.5 py-2 rounded-xl shadow-2xs transition-colors active:scale-95 cursor-pointer"
             >
-              <TrendingUp className="h-4 w-4" />
-              <span>📊 Rekap Absensi Tim</span>
-              <span className="text-[10px] bg-white/20 text-white px-2 py-0.5 rounded-full font-semibold uppercase tracking-wider">
-                Otoritas Admin
-              </span>
+              <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Rekap Absensi Tim</span>
             </button>
           )}
 
-          {/* Titik sinkronisasi — hanya terlihat oleh IT/Manager, tanpa label */}
           {isPrivilegedManager && (
             <button
               type="button"
@@ -1617,8 +1615,8 @@ export default function AttendanceModule({
                 setGasTestResult(null);
                 setShowGasModal(true);
               }}
-              title={gasUrl ? 'Sinkronisasi aktif' : 'Konfigurasi sinkronisasi'}
-              className="p-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+              title={gasUrl ? 'Sinkronisasi Google Drive aktif' : 'Konfigurasi sinkronisasi'}
+              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 transition-colors cursor-pointer"
             >
               <span className={`block h-2 w-2 rounded-full ${
                 gasUrl ? 'bg-emerald-500' : 'bg-amber-400'
@@ -1626,13 +1624,13 @@ export default function AttendanceModule({
             </button>
           )}
 
-          <div className="flex items-center gap-3 bg-slate-50 border border-slate-200 px-4 py-2 rounded-xl">
-            <Clock className="h-5 w-5 text-emerald-600 animate-spin-slow shrink-0" />
+          <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200 px-3.5 py-1.5 rounded-xl">
+            <Clock className="h-4 w-4 text-emerald-600 shrink-0" />
             <div>
-              <div className="text-xs font-mono font-black text-slate-800 leading-none">
+              <div className="text-xs font-mono font-extrabold text-slate-900 leading-none">
                 {now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'Asia/Jakarta' }).replace(/\./g, ':')} WIB
               </div>
-              <div className="text-[10px] text-slate-400 font-medium mt-0.5">
+              <div className="text-[10px] text-slate-500 font-medium mt-0.5">
                 {now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })}
               </div>
             </div>
@@ -1867,23 +1865,26 @@ export default function AttendanceModule({
                   capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                 } ${
                   attendanceType === 'Masuk'
-                    ? 'border-emerald-500 bg-emerald-50 text-emerald-800 shadow-sm ring-2 ring-emerald-200'
+                    ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
                     : todayMasuk
                     ? `bg-slate-50 text-slate-500 ${masukStyle ? masukStyle.border : 'border-slate-200'}`
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span className="text-base">🟢</span>
-                  <span className="text-sm font-bold">Absen Masuk</span>
+                <div className="flex items-center gap-2">
+                  <span className={`h-2.5 w-2.5 rounded-full ${attendanceType === 'Masuk' ? 'bg-white' : 'bg-emerald-500'}`} />
+                  <span className="text-sm font-extrabold">Absen Masuk</span>
                 </div>
-                <span className="text-[10px] text-slate-400 font-normal">Target: 09:00 WIB</span>
+                <span className={`text-[10.5px] font-medium ${attendanceType === 'Masuk' ? 'text-emerald-100' : 'text-slate-400'}`}>
+                  Target: 09:00 WIB
+                </span>
                 {todayMasuk && (
-                  <span className={`text-[9px] font-semibold px-2 py-0.5 rounded border mt-0.5 flex items-center gap-1 ${
-                    masukStyle ? masukStyle.badge : 'bg-slate-100 text-slate-600 border-slate-200'
+                  <span className={`text-[9.5px] font-bold px-2 py-0.5 rounded border mt-0.5 flex items-center gap-1 ${
+                    attendanceType === 'Masuk'
+                      ? 'bg-white/15 text-white border-white/25'
+                      : masukStyle ? masukStyle.badge : 'bg-slate-100 text-slate-600 border-slate-200'
                   }`}>
-                    <span className={`h-1.5 w-1.5 rounded-full ${masukStyle ? masukStyle.dot : 'bg-slate-400'}`} />
-                    <span>✓ Selesai ({formatTimeOnly(todayMasuk.timestamp)})</span>
+                    <span>Selesai ({formatTimeOnly(todayMasuk.timestamp)})</span>
                   </span>
                 )}
               </button>
@@ -1901,23 +1902,26 @@ export default function AttendanceModule({
                   capturedImage ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                 } ${
                   attendanceType === 'Pulang'
-                    ? 'border-sky-500 bg-sky-50 text-sky-800 shadow-sm ring-2 ring-sky-200'
+                    ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
                     : todayPulang
                     ? `bg-slate-50 text-slate-500 ${pulangStyle ? pulangStyle.border : 'border-slate-200'}`
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span className="text-base">🔵</span>
-                  <span className="text-sm font-bold">Absen Pulang</span>
+                <div className="flex items-center gap-2">
+                  <span className={`h-2.5 w-2.5 rounded-full ${attendanceType === 'Pulang' ? 'bg-sky-400' : 'bg-sky-500'}`} />
+                  <span className="text-sm font-extrabold">Absen Pulang</span>
                 </div>
-                <span className="text-[10px] text-slate-400 font-normal">Target: {targetPulangLabel}</span>
+                <span className={`text-[10.5px] font-medium ${attendanceType === 'Pulang' ? 'text-slate-300' : 'text-slate-400'}`}>
+                  Target: {targetPulangLabel}
+                </span>
                 {todayPulang && (
-                  <span className={`text-[9px] font-semibold px-2 py-0.5 rounded border mt-0.5 flex items-center gap-1 ${
-                    pulangStyle ? pulangStyle.badge : 'bg-slate-100 text-slate-600 border-slate-200'
+                  <span className={`text-[9.5px] font-bold px-2 py-0.5 rounded border mt-0.5 flex items-center gap-1 ${
+                    attendanceType === 'Pulang'
+                      ? 'bg-white/15 text-white border-white/25'
+                      : pulangStyle ? pulangStyle.badge : 'bg-slate-100 text-slate-600 border-slate-200'
                   }`}>
-                    <span className={`h-1.5 w-1.5 rounded-full ${pulangStyle ? pulangStyle.dot : 'bg-slate-400'}`} />
-                    <span>✓ Selesai ({formatTimeOnly(todayPulang.timestamp)})</span>
+                    <span>Selesai ({formatTimeOnly(todayPulang.timestamp)})</span>
                   </span>
                 )}
               </button>
@@ -2002,7 +2006,7 @@ export default function AttendanceModule({
                       : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="text-xs">🏠</span>
+                  <Home className="h-3.5 w-3.5 text-sky-600" />
                   <span>WFH</span>
                 </button>
               </div>
@@ -2215,126 +2219,74 @@ export default function AttendanceModule({
             )}
 
             {coords ? (
-              <div className="space-y-2.5">
-                {/* Detected Building / Address Box */}
-                <div className="p-3 bg-emerald-50/70 border border-emerald-200/80 rounded-xl space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-1">
-                      <Building2 className="h-3 w-3 text-emerald-600" />
-                      <span>Gedung / Tempat Terverifikasi</span>
+              <div className="space-y-3">
+                {/* Clean Single-Summary GPS Detection Card (tanpa pengulangan alamat 3x) */}
+                <div className="p-3 bg-emerald-50/60 border border-emerald-200/80 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider inline-flex items-center gap-1">
+                      <Navigation className="h-3 w-3 text-emerald-600" />
+                      <span>Titik GPS Terdeteksi</span>
                     </span>
-                    {locationLoading && (
-                      <span className="text-[10px] text-emerald-600 font-medium animate-pulse flex items-center gap-1">
+                    {locationLoading ? (
+                      <span className="text-[10px] text-emerald-600 font-medium animate-pulse inline-flex items-center gap-1">
                         <RefreshCw className="h-2.5 w-2.5 animate-spin" />
                         <span>Mendeteksi...</span>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-mono font-bold text-emerald-700 bg-white/80 border border-emerald-200 px-1.5 py-0.5 rounded">
+                        ±{coords.accuracy}m
                       </span>
                     )}
                   </div>
                   <p className="text-xs font-bold text-slate-800 leading-snug">
-                    {locationInfo?.buildingName ? (
-                      <span className="text-emerald-900 font-black">{locationInfo.buildingName}</span>
-                    ) : locationInfo?.road ? (
-                      <span>{locationInfo.road}</span>
-                    ) : (
-                      <span className="text-slate-600">Mendeteksi titik gedung...</span>
-                    )}
+                    {locationInfo?.fullAddress || locationInfo?.buildingName || locationInfo?.road || 'Menunggu alamat jalan...'}
                   </p>
-                  {locationInfo?.fullAddress && (
-                    <p className="text-[11px] text-slate-600 leading-relaxed font-mono">
-                      📍 {locationInfo.fullAddress}
-                    </p>
-                  )}
+                  <p className="text-[10.5px] font-mono text-slate-500">
+                    {coords.latitude.toFixed(6)}, {coords.longitude.toFixed(6)}
+                  </p>
                 </div>
 
-                {/* Editable / Confirmable Location Name */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold text-slate-600 flex items-center justify-between">
-                    <span>Nama Gedung / Lokasi Absensi:</span>
-                    <span className="text-[9px] text-slate-400 font-normal">Dicetak pada watermark foto</span>
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      data-lpignore="true"
-                      disabled={Boolean(capturedImage)}
-                      value={customLocationName}
-                      onChange={(e) => {
-                        hasEditedLocationRef.current = true;
-                        setCustomLocationName(e.target.value);
-                      }}
-                      placeholder="cth: Kantor Pusat / Pabrik PT ABC / Site Proyek"
-                      className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed"
-                    />
+                {/* Single Editable Watermark Label (tanpa duplikasi tombol Kantor / Site Klien / WFH kedua) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-slate-700">
+                      Label Lokasi pada Stempel Foto
+                    </label>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                      Mode: {workLocationType}
+                    </span>
                   </div>
-                  {/* Quick Preset Chips */}
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(capturedImage)}
-                      onClick={() => {
-                        hasEditedLocationRef.current = true;
-                        setWorkLocationType('Kantor');
-                        setCustomLocationName('Kantor Pusat PT Aksara Riksa Perdana');
-                      }}
-                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                        capturedImage ? '' : 'cursor-pointer'
-                      } ${
-                        workLocationType === 'Kantor' ? 'bg-emerald-100 text-emerald-800 font-bold border border-emerald-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      🏢 Kantor Pusat
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(capturedImage)}
-                      onClick={() => {
-                        hasEditedLocationRef.current = true;
-                        setWorkLocationType('On Site');
-                        const isOfficeFallback = locationInfo?.buildingName === 'Kantor Pusat PT Aksara Riksa Perdana';
-                        const siteCandidate = !isOfficeFallback ? (locationInfo?.buildingName || locationInfo?.road) : '';
-                        setCustomLocationName(siteCandidate || 'Site Proyek Klien');
-                      }}
-                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                        capturedImage ? '' : 'cursor-pointer'
-                      } ${
-                        workLocationType === 'On Site' ? 'bg-amber-100 text-amber-800 font-bold border border-amber-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      🏭 Site Klien
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(capturedImage)}
-                      onClick={() => {
-                        hasEditedLocationRef.current = true;
-                        setWorkLocationType('WFH');
-                        setCustomLocationName('Kediaman Pribadi (WFH)');
-                      }}
-                      className={`text-[10px] px-2 py-0.5 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                        capturedImage ? '' : 'cursor-pointer'
-                      } ${
-                        workLocationType === 'WFH' ? 'bg-sky-100 text-sky-800 font-bold border border-sky-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      🏠 WFH
-                    </button>
-                  </div>
-                </div>
-
-                {/* Lat Lng & Accuracy */}
-                <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-[9px] text-slate-400 font-bold block uppercase">Latitude</span>
-                    <span className="font-mono font-semibold text-slate-800 text-[11px]">{coords.latitude.toFixed(6)}</span>
-                  </div>
-                  <div>
-                    <span className="text-[9px] text-slate-400 font-bold block uppercase">Longitude</span>
-                    <span className="font-mono font-semibold text-slate-800 text-[11px]">{coords.longitude.toFixed(6)}</span>
-                  </div>
-                  <div className="col-span-2 pt-1 border-t border-slate-200 flex items-center justify-between text-[10px]">
-                    <span className="text-slate-500 font-medium">Akurasi Satelit GPS:</span>
-                    <span className="font-mono font-bold text-emerald-600">±{coords.accuracy} meter</span>
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    disabled={Boolean(capturedImage)}
+                    value={customLocationName}
+                    onChange={(e) => {
+                      hasEditedLocationRef.current = true;
+                      setCustomLocationName(e.target.value);
+                    }}
+                    placeholder="cth: Kantor Pusat / Pabrik PT ABC / Site Proyek"
+                    className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span>Teks ini tercetak di watermark foto selfie</span>
+                    {locationInfo?.fullAddress && customLocationName !== locationInfo.fullAddress && !capturedImage && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasEditedLocationRef.current = true;
+                          setCustomLocationName(
+                            locationInfo.buildingName
+                              ? `${locationInfo.buildingName} (${locationInfo.road || locationInfo.city})`
+                              : locationInfo.fullAddress
+                          );
+                        }}
+                        className="text-emerald-700 hover:text-emerald-800 font-bold cursor-pointer"
+                      >
+                        Pakai alamat GPS
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

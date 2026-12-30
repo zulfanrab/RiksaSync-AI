@@ -32,6 +32,14 @@ const KELOMPOK_TITLES: Record<PnKelompok, { title: string; color: string; badge:
   tugas: { title: '4. Surat Tugas Lapangan', color: 'sky', badge: 'bg-sky-50 text-sky-800 border-sky-200' }
 };
 
+const BULAN_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+function formatShortIsoDate(iso?: string | null): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso || '-';
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  return `${d} ${BULAN_SHORT[(m || 1) - 1] || ''} ${y}`;
+}
+
 const BULAN_NAMES = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
@@ -640,29 +648,24 @@ export default function PenomoranModule() {
   return (
     <div className="space-y-5 animate-in fade-in duration-200">
 
-      {/* HEADER UTAMA MODUL */}
-      <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-6 shadow-xs">
+      {/* HEADER UTAMA MODUL (Compact Corporate) */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <div className="p-3 bg-slate-900 text-white rounded-2xl shadow-xs shrink-0">
-              <FileText className="h-6 w-6 text-emerald-400" />
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="p-2.5 bg-slate-900 text-white rounded-2xl shadow-2xs shrink-0">
+              <FileText className="h-5 w-5 text-emerald-400" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
-                  Penomoran Surat & Dokumen Resmi
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                  Penomoran Surat &amp; Dokumen Resmi
                 </h2>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                  isAdmin ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-slate-100 text-slate-600 border-slate-200'
-                }`}>
-                  {isAdmin ? '🛡️ Otoritas Admin' : '👤 Staf'}
-                </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  {visibleNomor.length} Nomor Terbit
+                <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  {visibleNomor.length} nomor terbit
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
-                Penerbitan nomor surat otomatis & atomik via database Supabase, rekapan data dengan filter rentang tanggal, dan sinkronisasi live mirror ke Google Sheets.
+              <p className="text-xs text-slate-500 mt-0.5 max-w-2xl leading-relaxed">
+                Penerbitan nomor surat otomatis &amp; atomik via database Supabase, rekapan rentang tanggal, dan sinkronisasi live ke Google Sheets.
               </p>
             </div>
           </div>
@@ -672,7 +675,7 @@ export default function PenomoranModule() {
             <button
               onClick={() => handleOpenAmbilNomor(undefined, true)}
               disabled={visibleJenis.length === 0}
-              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-2xs transition-colors active:scale-[0.98] cursor-pointer disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               <span>Ambil Nomor Baru</span>
@@ -682,7 +685,7 @@ export default function PenomoranModule() {
               <button
                 onClick={handleSyncAllSheets}
                 disabled={syncingSheets || loading}
-                className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-xl transition-all cursor-pointer disabled:opacity-50"
+                className="flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold text-xs px-3 py-2 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
                 title="Sinkronkan seluruh data ke Google Sheets"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingSheets ? 'animate-spin text-emerald-600' : ''}`} />
@@ -693,7 +696,7 @@ export default function PenomoranModule() {
             <button
               onClick={loadData}
               disabled={loading}
-              className="p-2.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl border border-slate-200 transition-all cursor-pointer"
+              className="p-2 bg-white hover:bg-slate-50 text-slate-600 rounded-xl border border-slate-200 transition-colors cursor-pointer"
               title="Muat ulang data dari server"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-emerald-600' : ''}`} />
@@ -874,7 +877,7 @@ export default function PenomoranModule() {
               {/* Tanggal Mulai */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  📅 Dari Tanggal (Mulai)
+                  Dari Tanggal (Mulai)
                 </label>
                 <input
                   type="date"
@@ -890,7 +893,7 @@ export default function PenomoranModule() {
               {/* Tanggal Selesai */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  📅 Sampai Tanggal (Selesai)
+                  Sampai Tanggal (Selesai)
                 </label>
                 <input
                   type="date"
@@ -906,7 +909,7 @@ export default function PenomoranModule() {
               {/* Pilihan Kelompok Dokumen */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  📁 Kelompok Dokumen
+                  Kelompok Dokumen
                 </label>
                 <select
                   value={recapKelompok}
@@ -930,7 +933,7 @@ export default function PenomoranModule() {
               {/* Pilihan Jenis Dokumen Spesifik */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  📜 Jenis Dokumen
+                  Jenis Dokumen
                 </label>
                 <select
                   value={recapJenisId}
@@ -954,7 +957,7 @@ export default function PenomoranModule() {
               {/* Status Dokumen */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  🏷️ Status Dokumen
+                  Status Dokumen
                 </label>
                 <select
                   value={recapStatus}
@@ -973,7 +976,7 @@ export default function PenomoranModule() {
               {/* Pembuat Dokumen */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  👤 Dibuat Oleh
+                  Dibuat Oleh
                 </label>
                 <select
                   value={recapPembuat}
@@ -993,7 +996,7 @@ export default function PenomoranModule() {
               {/* Pencarian Teks */}
               <div className="sm:col-span-2">
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  🔍 Pencarian Kata Kunci
+                  Pencarian Kata Kunci
                 </label>
                 <div className="relative">
                   <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
@@ -1387,29 +1390,38 @@ export default function PenomoranModule() {
               if (groupItems.length === 0) return null;
 
               return (
-              <div key={kelompokKey} className="bg-white border border-slate-200 rounded-3xl shadow-xs overflow-hidden">
+              <div key={kelompokKey} className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
                 {/* Header Kelompok */}
-                <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/60 flex items-center justify-between">
+                <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
                   <h3 className="text-xs sm:text-sm font-extrabold text-slate-800">
                     {groupConfig.title}
                   </h3>
                   <span className="text-[11px] text-slate-400 font-mono">
-                    {groupItems.length} Jenis Dokumen
+                    {groupItems.length} jenis
                   </span>
                 </div>
 
-                {/* Desktop Table View */}
+                {/* Desktop Table View — Proporsional & Mudah Dilacak Mata */}
                 <div className="hidden sm:block overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full table-fixed text-left text-xs">
+                    <colgroup>
+                      <col className="w-[34%]" />
+                      <col className="w-[12%]" />
+                      <col className="w-[14%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[11%]" />
+                      <col className="w-[8%]" />
+                    </colgroup>
                     <thead>
                       <tr className="border-b border-slate-100 text-slate-400 font-bold uppercase tracking-wider text-[10px] bg-slate-50/30">
-                        <th className="py-3 px-5">Jenis Dokumen</th>
-                        <th className="py-3 px-4 text-center">Nomor Terakhir</th>
-                        <th className="py-3 px-4 text-center font-bold text-emerald-700">Nomor Berikutnya</th>
-                        <th className="py-3 px-4 text-center">Terpakai</th>
-                        <th className="py-3 px-4 text-center">Bulan Ini</th>
-                        <th className="py-3 px-5 text-right">Tanggal Terakhir</th>
-                        <th className="py-3 px-4 text-center">Aksi</th>
+                        <th className="py-2.5 px-5">Jenis Dokumen</th>
+                        <th className="py-2.5 px-3 text-center">Nomor Terakhir</th>
+                        <th className="py-2.5 px-3 text-center font-bold text-emerald-700">Nomor Berikutnya</th>
+                        <th className="py-2.5 px-3 text-center">Terpakai</th>
+                        <th className="py-2.5 px-3 text-center">Bulan Ini</th>
+                        <th className="py-2.5 px-4 text-right">Terakhir Terbit</th>
+                        <th className="py-2.5 px-4 text-right">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
@@ -1423,45 +1435,45 @@ export default function PenomoranModule() {
                           <tr
                             key={item.jenis.id}
                             onClick={() => setActiveJenisKode(item.jenis.kode)}
-                            className="hover:bg-slate-50/80 transition-colors cursor-pointer group"
+                            className="hover:bg-emerald-50/40 transition-colors cursor-pointer group"
                           >
-                            <td className="py-3.5 px-5">
+                            <td className="py-3 px-5">
                               <div className="flex items-center gap-2">
-                                <span className="font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors">
+                                <span className="font-extrabold text-slate-900 group-hover:text-emerald-800 transition-colors">
                                   {item.jenis.nama}
                                 </span>
                                 {item.jenis.pad_digit && (
-                                  <span className="text-[9px] bg-slate-100 text-slate-500 font-mono px-1.5 py-0.5 rounded-sm">
+                                  <span className="text-[9px] bg-slate-100 text-slate-500 font-mono px-1.5 py-0.5 rounded">
                                     {item.jenis.pad_digit} digit
                                   </span>
                                 )}
                               </div>
                             </td>
-                            <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-600">
+                            <td className="py-3 px-3 text-center font-mono font-bold text-slate-600 tabular-nums">
                               {formattedLast}
                             </td>
-                            <td className="py-3.5 px-4 text-center">
-                              <span className="inline-block font-mono font-extrabold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200">
+                            <td className="py-3 px-3 text-center">
+                              <span className="inline-block font-mono font-extrabold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 tabular-nums">
                                 {formattedNext}
                               </span>
                             </td>
-                            <td className="py-3.5 px-4 text-center text-slate-600 font-semibold">
+                            <td className="py-3 px-3 text-center text-slate-600 font-mono font-semibold tabular-nums">
                               {item.jumlahTerpakai}
                             </td>
-                            <td className="py-3.5 px-4 text-center">
+                            <td className="py-3 px-3 text-center font-mono tabular-nums">
                               {item.bulanIni > 0 ? (
                                 <span className="font-bold text-emerald-600">+{item.bulanIni}</span>
                               ) : (
                                 <span className="text-slate-300">0</span>
                               )}
                             </td>
-                            <td className="py-3.5 px-5 text-right text-slate-500 font-mono text-[11px]">
-                              {item.tanggalTerakhir || '-'}
+                            <td className="py-3 px-4 text-right text-slate-500 text-[11px] whitespace-nowrap">
+                              {formatShortIsoDate(item.tanggalTerakhir)}
                             </td>
-                            <td className="py-3.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                            <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                               <button
                                 onClick={() => handleOpenAmbilNomor(item.jenis)}
-                                className="px-2.5 py-1 text-[11px] font-bold bg-slate-900 hover:bg-emerald-600 text-white rounded-lg transition-colors cursor-pointer active:scale-95"
+                                className="px-3 py-1 text-[11px] font-bold bg-slate-900 hover:bg-emerald-700 text-white rounded-lg transition-colors cursor-pointer active:scale-95"
                               >
                                 Ambil
                               </button>

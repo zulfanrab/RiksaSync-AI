@@ -47,9 +47,14 @@ const isArchived = (m: MonthlyMeeting) => m.status === 'completed' || (m.status 
 interface MonthlyMeetingModuleProps {
   isActive: boolean;
   onExit: () => void;
+  onLiveStageChange?: (isLive: boolean) => void;
 }
 
-const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, onExit }) => {
+const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({
+  isActive,
+  onExit,
+  onLiveStageChange,
+}) => {
   const isDesktop = useIsDesktop();
 
   const [repo, setRepo] = useState<MeetingRepository | null>(null);
@@ -70,6 +75,10 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
   const [toast, setToast] = useState<string | null>(null);
 
   const timer = useSessionTimer();
+
+  useEffect(() => {
+    onLiveStageChange?.(isActive && view === 'live');
+  }, [isActive, view, onLiveStageChange]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -359,70 +368,74 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  const isLiveStage = view === 'live';
+
   return (
-    <div className="min-h-screen bg-slate-100/80 flex flex-col">
-      {/* ── Dedicated Event Room Topbar ──────────────────────────────────── */}
-      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-slate-800 shadow-lg px-5 xl:px-8 py-3">
-        <div className="w-full flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onExit}
-              className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer shrink-0"
-              title="Kembali ke dashboard RiksaSync"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" /> Kembali
-            </button>
-            <div className="h-5 w-px bg-slate-700 shrink-0" />
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-8 w-8 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
-                <Mic className="h-4 w-4 text-emerald-400" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-400 leading-none">
-                  PT Aksara Riksa Perdana · Ruang Meeting
-                </p>
-                <p className="text-sm font-black text-white truncate mt-0.5">
-                  {selected ? selected.title : 'Monthly Meeting'}
-                </p>
+    <div className={isLiveStage ? 'min-h-screen bg-slate-100/80 flex flex-col' : 'flex flex-col'}>
+      {/* ── Topbar Hitam Khusus Saat Mode Panggung Acara (Live) Aktif ──────── */}
+      {isLiveStage && (
+        <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-slate-800 shadow-lg px-5 xl:px-8 py-3">
+          <div className="w-full flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setView('rundown')}
+                className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer shrink-0"
+                title="Kembali ke Daftar Rundown & Workspace"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> Tutup Panggung Live
+              </button>
+              <div className="h-5 w-px bg-slate-700 shrink-0" />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-8 w-8 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+                  <Presentation className="h-4 w-4 text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-400 leading-none">
+                    PT Aksara Riksa Perdana · Panggung Acara
+                  </p>
+                  <p className="text-sm font-black text-white truncate mt-0.5">
+                    {selected ? selected.title : 'Monthly Meeting'}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {timer.state.rundownId && (
-              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold ${
-                timer.state.remainingMs < 60_000
-                  ? 'bg-rose-600/20 border-rose-400/40 text-rose-200 animate-pulse'
-                  : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
-              }`}>
-                <Radio className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                <span className="max-w-[200px] truncate">{timer.state.label}</span>
-                <span className="font-mono font-black text-sm tabular-nums text-white">
-                  {formatClock(timer.state.remainingMs)}
-                </span>
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={openStandaloneTab}
-              className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
-              title="Buka Monthly Meeting di tab browser terpisah"
-            >
-              <ExternalLink className="h-3.5 w-3.5" /> Buka di Tab Baru
-            </button>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {timer.state.rundownId && (
+                <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold ${
+                  timer.state.remainingMs < 60_000
+                    ? 'bg-rose-600/20 border-rose-400/40 text-rose-200 animate-pulse'
+                    : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                }`}>
+                  <Radio className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  <span className="max-w-[200px] truncate">{timer.state.label}</span>
+                  <span className="font-mono font-black text-sm tabular-nums text-white">
+                    {formatClock(timer.state.remainingMs)}
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={openStandaloneTab}
+                className="flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
+                title="Buka Monthly Meeting di tab browser terpisah"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> Buka di Tab Baru
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
-      <div className="flex-1 w-full px-5 xl:px-8 py-5 flex gap-5 items-start">
+      <div className={isLiveStage ? 'flex-1 w-full px-5 xl:px-8 py-5 flex gap-5 items-start' : 'flex-1 w-full flex gap-4 items-start'}>
       {/* ── Sidebar Daftar Bulan ─────────────────────────────────────────── */}
       <aside className="w-56 shrink-0 sticky top-[72px] space-y-3">
         <button
           type="button"
           onClick={() => setShowCreate(true)}
           disabled={!repo}
-          className="w-full flex items-center justify-center gap-2 bg-[#D4AF37] hover:bg-[#B8860B] text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+          className="w-full flex items-center justify-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-2xs transition-colors active:scale-[0.98] cursor-pointer disabled:opacity-50"
         >
           <Plus className="h-4 w-4" /> Buat Monthly Baru
         </button>
@@ -480,7 +493,15 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({ isActive, o
                     <p className="text-xs text-slate-600 font-medium whitespace-pre-line leading-relaxed max-w-3xl">{selected.summary_agenda}</p>
                   )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openStandaloneTab}
+                    title="Buka di tab browser terpisah (cocok untuk layar proyektor)"
+                    className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setEditingMeeting(selected)}

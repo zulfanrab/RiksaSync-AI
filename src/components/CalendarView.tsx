@@ -748,66 +748,65 @@ export default function CalendarView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 relative">
       {/* Calendar Grid - Expand to 12 columns when Sidebar is closed */}
-      <div className={`${isSidebarOpen ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-sm transition-all duration-300`}>
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 mb-3 sm:mb-5">
-          <div className="flex items-center gap-2">
-            <div className="bg-emerald-50 p-1.5 sm:p-2 rounded-lg border border-emerald-100 text-emerald-600 shrink-0">
-              <CalendarIcon className="h-4 w-4" />
+      <div className={`${isSidebarOpen ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-3 sm:p-5 shadow-2xs transition-all duration-300`}>
+        {/* Clean Single-Row Calendar Toolbar */}
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 mb-3.5">
+          {/* Left: Period Heading + Inline Prev / Today / Next */}
+          <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="bg-emerald-50 p-1.5 rounded-lg border border-emerald-100 text-emerald-700 shrink-0">
+                <CalendarIcon className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-extrabold text-slate-900 text-sm sm:text-base tracking-tight leading-tight whitespace-nowrap">
+                  {viewMode === 'waiting'
+                    ? `Antrean PO · ${monthNames[currentMonth.getMonth()]} ${currentMonth.getFullYear()}`
+                    : viewMode === 'weekly'
+                      ? `${formatIndonesianShortDate(weekDays[0])} – ${formatIndonesianShortDate(weekDays[6])}`
+                      : `${monthNames[currentMonth.getMonth()]} ${currentMonth.getFullYear()}`}
+                </h3>
+              </div>
             </div>
-            <div>
-              <h3 className="font-extrabold text-slate-800 text-xs sm:text-sm tracking-tight flex items-center gap-2">
-                <span>Kalender Jadwal Riksa</span>
-                {!isSidebarOpen && (
-                  <span className="hidden sm:inline-block text-[9px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-extrabold uppercase border border-emerald-200">
-                    Mode Fullscreen / TV
-                  </span>
-                )}
-              </h3>
-              <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
-                {viewMode === 'monthly' ? (
-                  `${monthNames[currentMonth.getMonth()]} ${currentMonth.getFullYear()}`
-                ) : (
-                  `Minggu: ${formatIndonesianShortDate(weekDays[0])} - ${formatIndonesianShortDate(weekDays[6])}`
-                )}
-              </p>
-            </div>
+
+            {viewMode !== 'waiting' && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handlePrev}
+                  className="p-1.5 bg-white hover:bg-slate-50 text-slate-600 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                  title={viewMode === 'monthly' ? 'Bulan Sebelumnya' : 'Minggu Sebelumnya'}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={goToToday}
+                  className="text-[11px] bg-white hover:bg-slate-50 text-slate-700 px-2.5 py-1 rounded-lg border border-slate-200 transition-colors font-bold cursor-pointer"
+                >
+                  Hari Ini
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  className="p-1.5 bg-white hover:bg-slate-50 text-slate-600 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                  title={viewMode === 'monthly' ? 'Bulan Berikutnya' : 'Minggu Berikutnya'}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto justify-between sm:justify-start">
-            {/* Toggle Sidebar Button (Desktop only) */}
-            <button
-              type="button"
-              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              className={`hidden lg:flex text-[10px] sm:text-xs px-2.5 py-1.5 rounded-lg border font-bold items-center gap-1.5 transition-all cursor-pointer shadow-2xs active:scale-95 ${
-                isSidebarOpen
-                  ? 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300 ring-2 ring-emerald-500/20'
-              }`}
-              title={isSidebarOpen ? 'Sembunyikan Sidebar Riksa Aktif' : 'Tampilkan Sidebar Riksa Aktif'}
-            >
-              {isSidebarOpen ? (
-                <>
-                  <PanelRightClose className="h-3.5 w-3.5 text-slate-600" />
-                  <span>Sembunyikan Sidebar</span>
-                </>
-              ) : (
-                <>
-                  <PanelRightOpen className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Tampilkan Sidebar</span>
-                </>
-              )}
-            </button>
-
-            {/* Tampilan Toggle Buttons */}
-            <div data-tour="calendar-views" className="flex flex-wrap p-0.5 bg-slate-100 rounded-lg border border-slate-200 shrink-0">
+          {/* Right: View Switcher + PDF + Help + Sidebar Icon Toggle */}
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 shrink-0">
+            <div data-tour="calendar-views" className="flex flex-wrap p-0.5 bg-slate-100 rounded-xl border border-slate-200 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('monthly')}
-                className={`text-[10px] sm:text-xs font-extrabold px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-all cursor-pointer ${
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                   viewMode === 'monthly'
-                    ? 'bg-white text-slate-800 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-700'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 Bulanan
@@ -815,10 +814,10 @@ export default function CalendarView({
               <button
                 type="button"
                 onClick={() => setViewMode('weekly')}
-                className={`text-[10px] sm:text-xs font-extrabold px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-all cursor-pointer ${
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                   viewMode === 'weekly'
-                    ? 'bg-white text-slate-800 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-700'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 Mingguan
@@ -826,10 +825,10 @@ export default function CalendarView({
               <button
                 type="button"
                 onClick={() => setViewMode('agenda')}
-                className={`text-[10px] sm:text-xs font-extrabold px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 ${
                   viewMode === 'agenda'
-                    ? 'bg-white text-slate-800 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-700'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <List className="h-3 w-3" />
@@ -839,20 +838,20 @@ export default function CalendarView({
                 type="button"
                 data-tour="view-waiting-btn"
                 onClick={() => setViewMode('waiting')}
-                className={`text-[10px] sm:text-xs font-extrabold px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 ${
                   viewMode === 'waiting'
-                    ? 'bg-amber-500 text-white shadow-2xs'
-                    : 'text-amber-800 hover:bg-amber-100/70'
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Inbox className="h-3 w-3" />
                 <span>Waiting List</span>
                 {waitingStats.totalPending > 0 && (
                   <span
-                    className={`text-[9px] font-black px-1.5 py-0.2 rounded-full leading-tight ${
+                    className={`text-[9.5px] font-extrabold font-mono px-1.5 py-0.2 rounded-full leading-tight ${
                       viewMode === 'waiting'
-                        ? 'bg-white text-amber-700'
-                        : 'bg-rose-500 text-white'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-amber-100 text-amber-800'
                     }`}
                   >
                     {waitingStats.totalPending}
@@ -861,72 +860,76 @@ export default function CalendarView({
               </button>
             </div>
 
-            {/* Action buttons */}
-            <div className="flex items-center gap-1 justify-end shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportPDF}
+                className="text-[11px] bg-white hover:bg-slate-50 text-slate-700 px-2.5 py-1.5 rounded-lg border border-slate-200 transition-colors font-bold inline-flex items-center gap-1 cursor-pointer"
+                title="Ekspor Jadwal Operasional Aktif ke PDF"
+              >
+                <FileDown className="h-3.5 w-3.5 text-emerald-700" />
+                <span>PDF</span>
+              </button>
+
               {onStartTour && (
                 <button
                   type="button"
                   data-tour="calendar-help-btn"
                   onClick={() => onStartTour(viewMode === 'waiting' ? 'waiting' : 'calendar')}
-                  className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg border border-amber-200 transition-all cursor-pointer"
-                  title="Tur Praktik Interaktif (Ulangi panduan ala game)"
+                  className="p-1.5 bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-800 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                  title="Mulai Tur Praktik Interaktif"
                 >
-                  <HelpCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  <HelpCircle className="h-3.5 w-3.5" />
                 </button>
               )}
+
               <button
-                onClick={handleExportPDF}
-                className="text-[10px] sm:text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg border border-emerald-700 transition-all font-bold flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95"
-                title="Ekspor Jadwal Operasional Aktif ke PDF"
+                type="button"
+                onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+                className={`hidden lg:inline-flex text-[11px] px-2 py-1.5 rounded-lg border font-bold items-center gap-1.5 transition-colors cursor-pointer ${
+                  isSidebarOpen
+                    ? 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                }`}
+                title={isSidebarOpen ? 'Sembunyikan Panel Kanan (Mode Lebar)' : 'Tampilkan Panel Kanan'}
               >
-                <FileDown className="h-3.5 w-3.5" />
-                <span>PDF</span>
-              </button>
-              <button
-                onClick={goToToday}
-                className="text-[10px] sm:text-xs bg-slate-50 hover:bg-slate-100 text-slate-700 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200 transition-all font-bold cursor-pointer"
-              >
-                Hari Ini
-              </button>
-              <button
-                onClick={handlePrev}
-                className="p-1 sm:p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-lg border border-slate-200 transition-all cursor-pointer"
-                title={viewMode === 'monthly' ? 'Bulan Sebelumnya' : 'Minggu Sebelumnya'}
-              >
-                <ChevronLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-              </button>
-              <button
-                onClick={handleNext}
-                className="p-1 sm:p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-lg border border-slate-200 transition-all cursor-pointer"
-                title={viewMode === 'monthly' ? 'Bulan Berikutnya' : 'Minggu Berikutnya'}
-              >
-                <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                {isSidebarOpen ? (
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                ) : (
+                  <>
+                    <PanelRightOpen className="h-3.5 w-3.5" />
+                    <span>Panel Kanan</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
         </div>
 
-        {/* Status Legend */}
-        <div data-tour="calendar-legend" className="flex flex-wrap items-center gap-3 sm:gap-4 text-[9px] sm:text-[10px] mb-3 sm:mb-4 bg-slate-50 p-2 sm:p-2.5 rounded-lg border border-slate-200">
-          <span className="font-extrabold text-slate-500 uppercase tracking-wider">Status Jadwal:</span>
-          <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-slate-100 border border-slate-300 border-dashed"></span> Draft (Belum Pasti)</div>
-          <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-blue-50 border border-blue-300"></span> Scheduled (Fix)</div>
-          <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-50 border border-emerald-300"></span> Completed (Selesai)</div>
-          <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-rose-50 border border-rose-300"></span> Cancelled (Batal)</div>
-          <div className="flex items-center gap-1.5 ml-auto border-l border-slate-300 pl-3">
-            <span className="font-extrabold text-slate-500 uppercase tracking-wider mr-1">Prioritas:</span>
-            <span className="w-2 h-2 rounded-full bg-red-500" title="P1"></span> P1 
-            <span className="w-2 h-2 rounded-full bg-amber-500 ml-1" title="P2"></span> P2 
-            <span className="w-2 h-2 rounded-full bg-emerald-500 ml-1" title="P3"></span> P3
+        {/* Compact Status & Priority Legend */}
+        <div data-tour="calendar-legend" className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[10px] text-slate-600 mb-3 bg-slate-50/80 px-3 py-1.5 rounded-xl border border-slate-200/80">
+          <span className="font-bold text-slate-400 uppercase tracking-wider">Status:</span>
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-slate-100 border border-slate-300 border-dashed" /> Draft</span>
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-blue-50 border border-blue-300" /> Scheduled</span>
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-50 border border-emerald-300" /> Selesai</span>
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-xs bg-rose-50 border border-rose-300" /> Batal</span>
+          <div className="inline-flex items-center gap-2 ml-auto pl-3 border-l border-slate-200">
+            <span className="font-bold text-slate-400 uppercase tracking-wider">Prioritas:</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500" /> P1</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-500" /> P2</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> P3</span>
           </div>
         </div>
 
         {/* Strip pengingat ringkas jika ada Waiting List bulan ini yang belum masuk jadwal penuh */}
         {viewMode !== 'waiting' && waitingStats.monthPending > 0 && (
-          <div className="mb-3 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] font-bold text-amber-900">
-              📥 <strong>{waitingStats.monthPending} Klien Waiting List</strong> ({formatYearMonthId(currentMonthYm)}) belum terjadwal penuh
-              {waitingStats.monthPendingUnits > 0 ? ` • ${waitingStats.monthPendingUnits} unit menunggu` : ''}
+          <div className="mb-3 bg-amber-50/70 border border-amber-200/90 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold text-amber-900 inline-flex items-center gap-1.5">
+              <Inbox className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+              <span>
+                <strong>{waitingStats.monthPending} antrean PO</strong> ({formatYearMonthId(currentMonthYm)}) belum terjadwal penuh
+                {waitingStats.monthPendingUnits > 0 ? ` · ${waitingStats.monthPendingUnits} unit menunggu` : ''}
+              </span>
             </p>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -938,15 +941,15 @@ export default function CalendarView({
                     setViewMode('waiting');
                   }
                 }}
-                className="text-[10px] font-extrabold bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 rounded-lg cursor-pointer"
+                className="text-[10.5px] font-bold bg-white hover:bg-amber-100/70 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg cursor-pointer"
               >
-                Buka Panel Antrean
+                Lihat di Samping
               </button>
               {onAddWaitingItem && (
                 <button
                   type="button"
                   onClick={onAddWaitingItem}
-                  className="text-[10px] font-extrabold bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 rounded-lg cursor-pointer flex items-center gap-1"
+                  className="text-[10.5px] font-bold bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 rounded-lg cursor-pointer inline-flex items-center gap-1"
                 >
                   <Plus className="h-3 w-3" /> Antrean
                 </button>
@@ -1647,43 +1650,43 @@ export default function CalendarView({
 
       {/* Selected Day Projects List / Side-by-Side Waiting List - Right 4 columns (Collapsible) */}
       <div className={`${isSidebarOpen ? 'lg:col-span-4 flex flex-col gap-4 lg:relative lg:min-h-[620px]' : 'hidden'} transition-all duration-300`}>
-        <div data-tour="calendar-sidebar" className="bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-4 sm:p-5 shadow-sm flex-1 flex flex-col lg:absolute lg:inset-0 lg:overflow-hidden">
-          {/* Tab Switch Sidebar: Agenda Tanggal vs Waiting List Split-View */}
-          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-xl border border-slate-200 mb-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSidebarTab('day')}
-              className={`text-[10.5px] font-extrabold py-1.5 px-2 rounded-lg transition-all cursor-pointer truncate ${
-                sidebarTab === 'day'
-                  ? 'bg-white text-slate-800 shadow-2xs'
-                  : 'text-slate-500 hover:text-slate-700'
-              }`}
-            >
-              📅 Riksa ({selectedDaySchedules.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('waiting')}
-              className={`text-[10.5px] font-extrabold py-1.5 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 truncate ${
-                sidebarTab === 'waiting'
-                  ? 'bg-amber-500 text-white shadow-2xs'
-                  : 'text-amber-800 hover:bg-amber-100/70'
-              }`}
-            >
-              <span className="truncate">📥 Waiting List</span>
-              {waitingStats.totalPending > 0 && (
-                <span
-                  className={`text-[9px] font-black px-1.5 rounded-full leading-tight shrink-0 ${
-                    sidebarTab === 'waiting' ? 'bg-white text-amber-700' : 'bg-rose-500 text-white'
-                  }`}
-                >
-                  {waitingStats.totalPending}
-                </span>
-              )}
-            </button>
-          </div>
+        <div data-tour="calendar-sidebar" className="bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-4 shadow-2xs flex-1 flex flex-col lg:absolute lg:inset-0 lg:overflow-hidden">
+          {/* Tab Switch Sidebar — Hanya tampil bila panel kiri bukan mode Waiting List penuh (cegah duplikasi tab kembar) */}
+          {viewMode !== 'waiting' && (
+            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-xl border border-slate-200 mb-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('day')}
+                className={`text-[11px] font-bold py-1.5 px-2 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
+                  sidebarTab === 'day'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <CalendarIcon className="h-3 w-3 shrink-0 text-emerald-700" />
+                <span className="truncate">Agenda ({selectedDaySchedules.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('waiting')}
+                className={`text-[11px] font-bold py-1.5 px-2 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
+                  sidebarTab === 'waiting'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Inbox className="h-3 w-3 shrink-0 text-amber-600" />
+                <span className="truncate">Antrean PO</span>
+                {waitingStats.totalPending > 0 && (
+                  <span className="text-[9.5px] font-extrabold font-mono px-1.5 rounded-full leading-tight shrink-0 bg-amber-100 text-amber-800">
+                    {waitingStats.totalPending}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
 
-          {sidebarTab === 'waiting' ? (
+          {viewMode !== 'waiting' && sidebarTab === 'waiting' ? (
             <div className="flex-1 min-h-0 flex flex-col">
               <WaitingListPanel
                 items={waitingListItems}
@@ -1705,41 +1708,49 @@ export default function CalendarView({
             </div>
           ) : (
           <>
-          <div className="mb-3 sm:mb-4 flex items-center justify-between shrink-0">
+          <div className="mb-3 flex items-center justify-between gap-2 shrink-0">
             {(() => {
-              const isSunday = parseLocalDate(selectedDate).getDay() === 0;
+              const dt = parseLocalDate(selectedDate);
+              const isSunday = dt.getDay() === 0;
+              const dayNamesIndo = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+              const formattedSelectedDate = `${dayNamesIndo[dt.getDay()]}, ${formatIndonesianShortDate(dt)} ${dt.getFullYear()}`;
               return (
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h4 className="font-bold text-slate-800 text-xs tracking-wider uppercase">Daftar Riksa Aktif</h4>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h4 className="font-extrabold text-slate-900 text-xs tracking-tight">
+                      {formattedSelectedDate}
+                    </h4>
                     {isSunday && (
-                      <span className="text-[9px] font-extrabold bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded border border-rose-200">
-                        🔴 Hari Minggu
+                      <span className="text-[9px] font-bold bg-rose-50 text-rose-700 px-1.5 py-0.5 rounded border border-rose-200">
+                        Hari Minggu
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    Inspeksi untuk tanggal <span className={`font-mono font-semibold ${isSunday ? 'text-rose-600' : 'text-emerald-600'}`}>{selectedDate}</span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {selectedDaySchedules.length > 0
+                      ? `${selectedDaySchedules.length} agenda terjadwal`
+                      : 'Belum ada agenda pada tanggal ini'}
                   </p>
                 </div>
               );
             })()}
             <button
+              type="button"
               onClick={() => openDateDetail(selectedDate)}
-              className="text-[9px] bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 px-2 py-1 rounded-lg font-bold flex items-center gap-1 transition-all cursor-pointer"
-              title="Buka rincian dalam kotak baru"
+              className="text-[10.5px] bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-lg font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+              title="Buka rincian lengkap tanggal ini"
             >
-              <Eye className="h-3 w-3" />
-              <span>Modal</span>
+              <Eye className="h-3 w-3 text-slate-500" />
+              <span>Rincian</span>
             </button>
           </div>
 
-          <div className="space-y-3 overflow-y-auto flex-1 min-h-0 max-h-[420px] lg:max-h-none pr-1">
+          <div className="space-y-2.5 overflow-y-auto flex-1 min-h-0 max-h-[420px] lg:max-h-none pr-1">
             {selectedDaySchedules.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 text-center bg-slate-50/50 rounded-xl border border-slate-200 border-dashed h-full">
-                <AlertCircle className="h-8 w-8 text-slate-400 mb-2" />
-                <p className="text-xs text-slate-500 font-medium">Tidak ada agenda inspeksi</p>
-                <p className="text-[10px] text-slate-400 mt-1">Gunakan tombol 'Tambah Plotting' untuk membuat jadwal baru</p>
+              <div className="flex flex-col items-center justify-center py-10 text-center bg-slate-50/50 rounded-xl border border-slate-200 border-dashed h-full px-4">
+                <AlertCircle className="h-7 w-7 text-slate-300 mb-2" />
+                <p className="text-xs text-slate-600 font-semibold">Tidak ada agenda terjadwal</p>
+                <p className="text-[10.5px] text-slate-400 mt-1">Klik &ldquo;Tambah Plotting Baru&rdquo; untuk menambahkan jadwal</p>
               </div>
             ) : (
               selectedDaySchedules.map((s) => {
@@ -1751,139 +1762,140 @@ export default function CalendarView({
                 return (
                   <div
                     key={s.id}
-                    className="p-3 bg-slate-50/30 rounded-xl border border-slate-200 hover:bg-slate-50/60 hover:border-slate-300 transition-all space-y-2 relative"
+                    className="p-3 bg-white rounded-xl border border-slate-200 hover:border-slate-300 transition-colors space-y-2 relative"
                   >
                     {/* Priority Bar Indicator */}
-                    <div className={`absolute top-0 bottom-0 left-0 w-1 rounded-l-xl ${getPriorityDot(s.priority)}`} />
+                    <div className={`absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r ${getPriorityDot(s.priority)}`} />
 
-                    <div className="pl-2.5">
+                    <div className="pl-2">
                       <div className="flex items-start justify-between gap-1.5">
                         <button
                           type="button"
                           onClick={() => openDateDetail(selectedDate, s.id)}
-                          className="font-bold text-slate-800 hover:text-emerald-700 text-xs text-left leading-snug line-clamp-2 cursor-pointer transition-colors"
+                          className="font-extrabold text-slate-900 hover:text-emerald-700 text-xs text-left leading-snug line-clamp-2 cursor-pointer transition-colors"
                           title={`${s.client_name} — Klik untuk lihat rincian lengkap`}
                         >
                           {s.client_name}
                         </button>
-                        <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded shrink-0 border ${getPriorityColor(s.priority)}`}>
-                          {s.priority}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${getPriorityColor(s.priority)}`}>
+                            {s.priority}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSchedule(s.id)}
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Hapus jadwal ini"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
 
-                      {/* Agenda Type & Until Finished Badges */}
+                      {/* Agenda Type & Report Badges */}
                       <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                        <span className={`text-[8px] font-extrabold uppercase border px-1.5 py-0.5 rounded-md truncate max-w-[140px] ${badge.cls}`} title={badge.label}>
-                          {badge.icon} {badge.label}
+                        <span className={`text-[9px] font-bold uppercase border px-1.5 py-0.5 rounded-md truncate max-w-[220px] ${badge.cls}`} title={badge.label}>
+                          {badge.label}
                         </span>
-                        
-                        {s.is_until_finished && (
-                          <span className="text-[8px] font-extrabold uppercase bg-rose-50 border border-rose-100 text-rose-600 px-1.5 py-0.5 rounded-md">
-                            🔄 Sampai Selesai
-                          </span>
-                        )}
                         {renderReportBadge(s)}
                       </div>
-                      
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[10px] text-slate-500">
-                        <div className="flex items-center gap-1">
+
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1.5 text-[10.5px] text-slate-500">
+                        <div className="inline-flex items-center gap-1 min-w-0">
                           <Tag className="h-3 w-3 text-slate-400 shrink-0" />
                           <span className="truncate font-medium">{s.pic_name || 'Tanpa PIC'}</span>
                         </div>
                         {(s.start_time || s.end_time || s.is_until_finished) && (
-                          <div className="flex items-center gap-1 text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold shrink-0">
-                            <span>🕒 {s.is_until_finished || !s.end_time
-                              ? (s.start_time ? `${s.start_time} WIB - Selesai` : 'Sampai Selesai')
-                              : `${s.start_time || '09:00'} - ${s.end_time} WIB`}</span>
+                          <div className="inline-flex items-center gap-1 text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded font-mono text-[9.5px] font-semibold shrink-0">
+                            <Clock className="h-2.5 w-2.5 text-slate-400" />
+                            <span>
+                              {s.is_until_finished || !s.end_time
+                                ? (s.start_time ? `${s.start_time} – Selesai` : 'Sampai Selesai')
+                                : `${s.start_time || '09:00'} – ${s.end_time} WIB`}
+                            </span>
                           </div>
                         )}
                       </div>
 
-                      {/* Rincian Unit Ringkas dengan Tag Kategori K3 Singkat (PTP, PAA, PUBT, E&E, Listrik, Petir, dll.) */}
+                      {/* Rincian Unit Ringkas dengan Tag Kategori K3 Singkat */}
                       {renderCompactUnitSection(s, 'sidebar')}
 
-                      {/* Staff Plot */}
-                      <div className="mt-2 pt-2 border-t border-slate-100 space-y-1">
+                      {/* Compact Staff Plot (tanpa ruang kosong jauh di tengah) */}
+                      <div className="mt-2 pt-2 border-t border-slate-100 space-y-0.5 text-[10.5px]">
                         {showLead && (
-                          <div className="flex justify-between gap-2 text-[10px]">
-                            <span className="text-slate-400 font-sans font-medium shrink-0">Lead Expert:</span>
-                            <span className="text-slate-800 font-bold text-right">{leadExpertName}</span>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-slate-400 font-medium shrink-0">Lead:</span>
+                            <span className="text-slate-800 font-bold break-words">{leadExpertName}</span>
                           </div>
                         )}
-                        <div className="flex justify-between gap-2 text-[10px]">
-                          <span className="text-slate-400 font-sans font-medium shrink-0">{showLead ? 'Support:' : 'Tim Pelaksana:'}</span>
-                          <span className="text-slate-600 font-medium text-right leading-snug break-words" title={supportNames}>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-slate-400 font-medium shrink-0">{showLead ? 'Support:' : 'Tim:'}</span>
+                          <span className="text-slate-700 font-semibold leading-snug break-words" title={supportNames}>
                             {supportNames}
                           </span>
                         </div>
                       </div>
 
-
                       {/* Log creator/updater */}
                       {(s.created_by || s.updated_by) && (
-                        <div className="mt-2 text-[9px] text-slate-400 font-sans italic flex flex-wrap justify-between items-center gap-1.5 border-t border-slate-100/50 pt-1.5">
+                        <div className="mt-1.5 text-[9.5px] text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                           {s.created_by && (
-                            <span>Oleh: <span className="font-semibold text-slate-500">{s.created_by}</span></span>
+                            <span>Input: <strong className="font-semibold text-slate-500">{s.created_by}</strong></span>
                           )}
-                          {s.updated_by && (
-                            <span>Edit: <span className="font-semibold text-slate-500">{s.updated_by}</span></span>
+                          {s.updated_by && s.updated_by !== s.created_by && (
+                            <span>Edit: <strong className="font-semibold text-slate-500">{s.updated_by}</strong></span>
                           )}
                         </div>
                       )}
 
-                      {/* Quick Status Selector & Reschedule Option */}
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
+                      {/* Quick Status Selector & Clean Action Row (Tanpa tombol Hapus merah di bar bawah) */}
+                      <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
                         {onUpdateScheduleStatus ? (
-                          <div className="flex items-center gap-1 text-[9px]">
-                            <span className="text-slate-400 font-bold">Status:</span>
-                            <select
-                              value={s.status}
-                              onChange={(e) => {
-                                e.stopPropagation();
-                                onUpdateScheduleStatus(s.id, e.target.value as Schedule['status']);
-                              }}
-                              onClick={(e) => e.stopPropagation()}
-                              className={`text-[9px] font-bold py-0.5 px-1.5 rounded border cursor-pointer focus:outline-none transition-all ${getStatusColor(s.status)}`}
-                            >
-                              <option value="Draft">Draft</option>
-                              <option value="Scheduled">Scheduled</option>
-                              <option value="Completed">Completed</option>
-                              <option value="Cancelled">Cancelled</option>
-                            </select>
-                          </div>
+                          <select
+                            value={s.status}
+                            onChange={(e) => {
+                              e.stopPropagation();
+                              onUpdateScheduleStatus(s.id, e.target.value as Schedule['status']);
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            className={`text-[10px] font-bold py-0.5 px-2 rounded-md border cursor-pointer focus:outline-none transition-colors ${getStatusColor(s.status)}`}
+                          >
+                            <option value="Draft">Draft</option>
+                            <option value="Scheduled">Scheduled</option>
+                            <option value="Completed">Completed</option>
+                            <option value="Cancelled">Cancelled</option>
+                          </select>
                         ) : <div />}
 
-                        <div className="flex items-center gap-1.5 flex-wrap">
+                        <div className="flex items-center gap-1 flex-wrap">
                           {onSaveInspectionReport && (
                             <button
+                              type="button"
                               onClick={() => setReportModalSchedule(s)}
-                              className="text-[9px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded border border-emerald-200 transition-all cursor-pointer flex items-center gap-1"
+                              className="text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 bg-emerald-50 px-2 py-1 rounded-md border border-emerald-200 transition-colors cursor-pointer inline-flex items-center gap-1"
                               title="Catat hasil kegiatan & pengondisian"
                             >
                               <ClipboardCheck className="h-3 w-3" />
-                              {getReportUiConfig(s.agenda_type).buttonLabel}
+                              <span>{getReportUiConfig(s.agenda_type).buttonLabel}</span>
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => setSuratTugasModalSchedule(s)}
-                            className="text-[9px] font-bold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded border border-blue-200 transition-all cursor-pointer flex items-center gap-1"
+                            className="text-[10px] font-bold text-slate-700 hover:bg-slate-100 bg-slate-50 px-2 py-1 rounded-md border border-slate-200 transition-colors cursor-pointer inline-flex items-center gap-1"
                             title="Konfigurasi & Cetak Surat Tugas & SPPD"
                           >
-                            <FileDown className="h-3 w-3" />
-                            ST & SPPD
+                            <FileDown className="h-3 w-3 text-slate-500" />
+                            <span>ST/SPPD</span>
                           </button>
                           <button
+                            type="button"
                             onClick={() => onEditSchedule(s)}
-                            className="text-[9px] font-bold text-slate-600 hover:text-amber-700 bg-slate-50 hover:bg-slate-100 px-2 py-1 rounded border border-slate-200 transition-all cursor-pointer"
+                            className="text-[10px] font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-100 bg-white px-2 py-1 rounded-md border border-slate-200 transition-colors cursor-pointer inline-flex items-center gap-1"
                             title="Reschedule / Edit Detail Jadwal"
                           >
-                            Reschedule / Edit
-                          </button>
-                          <button
-                            onClick={() => onDeleteSchedule(s.id)}
-                            className="text-[9px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2 py-1 rounded border border-rose-200 transition-all cursor-pointer"
-                          >
-                            Hapus
+                            <Edit className="h-2.5 w-2.5" />
+                            <span>Edit</span>
                           </button>
                         </div>
                       </div>

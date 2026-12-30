@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw, ScanLine } from 'lucide-react';
+import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw, ScanLine, Presentation, CloudSun } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Navbar from './components/Navbar';
 import SummaryWidget from './components/SummaryWidget';
@@ -207,6 +207,7 @@ export default function App() {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [clients, setClients] = useState<{ id: string; client_name: string; pic_name: string; pic_phone: string; client_address?: string }[]>([]);
   const [absences, setAbsences] = useState<ManpowerAbsence[]>([]);
+  const [isMeetingLiveStage, setIsMeetingLiveStage] = useState(false);
   const [storedKendalaMap, setStoredKendalaMap] = useState<Record<string, KendalaRecord>>(() => readLocalKendalaMap());
   const [storedWaitingListMap, setStoredWaitingListMap] = useState<Record<string, WaitingListItem>>(() => readLocalWaitingListMap());
   const [quickLinks, setQuickLinks] = useState<QuickLink[]>(() => {
@@ -2175,7 +2176,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     );
   }
 
-  const isMeetingFocus = activeTab === 'meeting';
+  // Mode fokus layar penuh HANYA aktif saat Panggung Acara (Live) dibuka untuk proyektor/TV
+  const isMeetingFocus = activeTab === 'meeting' && isMeetingLiveStage;
 
   return (
     <div className="min-h-screen bg-[#F8FAFB] text-slate-800 flex flex-col font-sans">
@@ -2195,17 +2197,14 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         />
       )}
 
-      {/* MONTHLY MEETING FOCUS WORKSPACE (Full-screen event mode, keep-alive agar timer tetap berjalan) */}
-      {visitedTabs.has('meeting') && (
-        <div className={isMeetingFocus ? 'flex-1' : 'hidden'}>
-          <Suspense fallback={<TabLoadingFallback />}>
-            <MonthlyMeetingModule isActive={isMeetingFocus} onExit={() => setActiveTab('calendar')} />
-          </Suspense>
-        </div>
-      )}
-
-      {/* Main Container */}
-      <main className={isMeetingFocus ? 'hidden' : 'flex-1 max-w-7xl w-full mx-auto px-3 py-3 sm:px-6 sm:py-6 space-y-4 sm:space-y-6 pb-24 md:pb-6'}>
+      {/* Main Container (tetap satu pohon DOM supaya Monthly Meeting timer & PiP tidak pernah unmount) */}
+      <main
+        className={
+          isMeetingFocus
+            ? 'flex-1 w-full'
+            : 'flex-1 max-w-7xl w-full mx-auto px-3 py-3 sm:px-6 sm:py-5 space-y-4 pb-24 md:pb-6'
+        }
+      >
 
         {/* New user welcome and guide recommendation banner */}
         {showWelcomeBanner && (
@@ -2290,262 +2289,242 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           </div>
         )}
         
-        {/* Welcome Section (disembunyikan khusus di tab Scanner agar layar arsip langsung lega) */}
-        {activeTab !== 'scanner' && (
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 bg-white border border-slate-200 p-4 sm:p-6 rounded-2xl shadow-sm">
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              <p className="text-[10px] text-emerald-600 uppercase font-bold tracking-widest">Ruang Kerja Penjadwalan</p>
-            </div>
-            <h2 className="text-lg sm:text-xl font-bold font-sans tracking-tight text-slate-800 mt-1">
-              Selamat Datang kembali, <span className="text-emerald-600">{activeUser}</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Kelola penugasan ahli (SKP), support staff, dan hindari bentrok jadwal operasional perusahaan riksa uji Anda secara instan.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-            {/* Tombol Absensi & Penomoran cepat khusus desktop (di HP sudah ada di Bottom Dock) */}
-            <button
-              onClick={() => setActiveTab('attendance')}
-              className={`hidden md:flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
-                activeTab === 'attendance'
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-emerald-500/20'
-                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-            >
-              <MapPin className={`h-4 w-4 ${activeTab === 'attendance' ? 'text-white' : 'text-emerald-600 animate-pulse'}`} />
-              <span>Absensi</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('penomoran')}
-              className={`hidden md:flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
-                activeTab === 'penomoran'
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-emerald-500/20'
-                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-            >
-              <FileText className={`h-4 w-4 ${activeTab === 'penomoran' ? 'text-white' : 'text-emerald-600'}`} />
-              <span>Penomoran Surat</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('scanner')}
-              className={`hidden md:flex items-center justify-center gap-2 font-bold text-xs px-4 py-2.5 rounded-xl border shadow-sm transition-all active:scale-95 cursor-pointer ${
-                activeTab === 'scanner'
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-emerald-500/20'
-                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-            >
-              <ScanLine className={`h-4 w-4 ${activeTab === 'scanner' ? 'text-white' : 'text-emerald-600'}`} />
-              <span>Scan Dokumen</span>
-            </button>
-
-            <button
-              data-tour="add-plotting-btn"
-              onClick={() => {
-                setEditingSchedule(null);
-                pendingPlotRef.current = null;
-                setIsFormOpen(true);
-              }}
-              className="w-full md:w-auto flex items-center justify-center gap-2 bg-[#D4AF37] hover:bg-[#B8860B] text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 cursor-pointer"
-            >
-              <Plus className="h-4 w-4 text-white" />
-              Tambah Plotting Baru
-            </button>
-          </div>
-        </div>
-        )}
-
-        {/* Desktop Tab Bar (Di HP navigasi utama menggunakan Bottom Navigation Dock agar layar lebih lega) */}
-        <div className="hidden md:flex items-center gap-1.5 border-b border-slate-200 pb-px overflow-x-auto scrollbar-none">
+        {/* Desktop Tab Bar — Posisi tetap di paling atas semua modul (sembunyi hanya saat Panggung Acara Live) */}
+        {!isMeetingFocus && (
+        <div className="hidden md:flex items-center gap-1 border-b border-slate-200 pb-px overflow-x-auto scrollbar-none">
           <button
+            type="button"
             onClick={() => setActiveTab('calendar')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'calendar'
-                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            🗓️ Kalender &amp; Plotting
+            <CalendarDays className={`h-3.5 w-3.5 ${activeTab === 'calendar' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Kalender &amp; Plotting</span>
           </button>
+
           <button
+            type="button"
             data-tour="tab-kendala"
             onClick={() => setActiveTab('kendala')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap flex items-center gap-1.5 ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'kendala'
-                ? 'border-amber-600 bg-white text-amber-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            <span>⚠️ Kendala &amp; Revisi</span>
+            <AlertTriangle className={`h-3.5 w-3.5 ${activeTab === 'kendala' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Kendala &amp; Revisi</span>
             {activeKendalaCount > 0 && (
-              <span className="text-[10px] font-extrabold bg-rose-500 text-white px-1.5 py-0.2 rounded-full leading-tight">
+              <span className="text-[10px] font-extrabold font-mono bg-rose-600 text-white px-1.5 py-0.5 rounded-full leading-none">
                 {activeKendalaCount}
               </span>
             )}
           </button>
+
           <button
+            type="button"
             data-tour="tab-links"
             onClick={() => setActiveTab('links')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'links'
-                ? 'border-indigo-600 bg-white text-indigo-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            🔗 Akses Cepat Divisi
+            <Link2 className={`h-3.5 w-3.5 ${activeTab === 'links' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Akses Cepat Divisi</span>
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('attendance')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'attendance'
-                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            📍 Absensi
+            <MapPin className={`h-3.5 w-3.5 ${activeTab === 'attendance' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Absensi</span>
+            {!hasAttendedToday && (
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" title="Belum absen hari ini" />
+            )}
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('penomoran')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'penomoran'
-                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            📜 Penomoran Surat
+            <FileText className={`h-3.5 w-3.5 ${activeTab === 'penomoran' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Penomoran Surat</span>
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('scanner')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'scanner'
-                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            📷 Scan &amp; Arsip
+            <ScanLine className={`h-3.5 w-3.5 ${activeTab === 'scanner' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Scan &amp; Arsip</span>
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('meeting')}
-            className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
               activeTab === 'meeting'
-                ? 'border-emerald-600 bg-white text-emerald-700 shadow-xs'
-                : 'border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
             }`}
           >
-            🎤 Monthly Meeting
+            <Presentation className={`h-3.5 w-3.5 ${activeTab === 'meeting' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Monthly Meeting</span>
           </button>
         </div>
+        )}
 
-                {/* VIEW ROUTING (Preserved in DOM to prevent unmounting & data disappearing on tab switch) */}
-        <div className={activeTab === 'calendar' ? 'space-y-6' : 'hidden'}>
-          {/* Dashboard Analytics & Summary Bento Row */}
-          <div className="space-y-4">
-            {/* Quick Stats Grid - Full 4 Columns on desktop, 2 columns on mobile */}
-            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              {/* Stat 1: Agenda Hari Ini */}
-              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between shadow-sm relative overflow-hidden">
-                <div className="flex items-center gap-2">
-                  <div className="bg-emerald-50 border border-emerald-100 p-1.5 rounded-lg text-emerald-600">
-                    <CalendarDays className="h-4 w-4" />
-                  </div>
-                  <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Agenda Hari Ini</span>
+        {/* VIEW ROUTING (Preserved in DOM to prevent unmounting & data disappearing on tab switch) */}
+        <div className={activeTab === 'calendar' ? 'space-y-4' : 'hidden'}>
+          {/* Compact Workspace Header + KPI Strip (Khusus tab Kalender & Plotting, hemat ruang vertikal) */}
+          <div className="space-y-3">
+            <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                    Jadwal &amp; Plotting Operasional
+                  </h2>
+                  <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200/80 px-2.5 py-0.5 rounded-full">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+                    Halo, {activeUser}
+                  </span>
                 </div>
-                <div className="mt-2">
-                  <p className="text-2xl font-black font-mono text-slate-800 tracking-tight leading-none">
-                    {stats.todayCount} <span className="text-xs font-sans text-slate-500 font-normal">Job</span>
-                  </p>
-                  <p className="text-[9px] text-emerald-600 font-medium mt-1 truncate">
-                    {stats.todayCount > 0 ? '● Aktif di lapangan' : 'Tidak ada agenda hari ini'}
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Kelola penugasan ahli K3, support tim, dan antrean PO klien tanpa bentrok jadwal.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsAiChatOpen(true)}
+                  className="hidden sm:inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                  title="Cek prakiraan cuaca lapangan & sintesis jadwal AI (Ctrl+J)"
+                >
+                  <CloudSun className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Cuaca &amp; Ringkasan</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-tour="add-plotting-btn"
+                  onClick={() => {
+                    setEditingSchedule(null);
+                    pendingPlotRef.current = null;
+                    setIsFormOpen(true);
+                  }}
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs px-4 py-2 rounded-xl shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+                >
+                  <Plus className="h-4 w-4 text-white" />
+                  <span>Tambah Plotting Baru</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Clean Executive KPI Strip (Seragam dengan gaya Kendala & Revisi) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Stat 1: Agenda Hari Ini */}
+              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-slate-500 font-bold uppercase tracking-wider">Agenda Hari Ini</span>
+                  <CalendarDays className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                </div>
+                <div className="mt-1.5">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-2xl font-black font-mono tabular-nums text-slate-900 leading-none">
+                      {stats.todayCount}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">jadwal aktif</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-2 truncate">
+                    {stats.todayCount > 0 ? (
+                      <span className="text-emerald-700 font-semibold">Berjalan di lapangan hari ini</span>
+                    ) : (
+                      'Tidak ada agenda terjadwal hari ini'
+                    )}
                   </p>
                 </div>
               </div>
 
-              {/* Stat 2: Agenda Bulan Ini & Progress % */}
-              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between shadow-sm">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="bg-sky-50 border border-sky-100 p-1.5 rounded-lg text-sky-600">
-                      <CheckCircle2 className="h-4 w-4" />
-                    </div>
-                    <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Bulan Ini</span>
-                  </div>
-                  <span className="text-[10px] font-bold text-sky-600 font-mono">{stats.monthProgressPct}%</span>
+              {/* Stat 2: Progres Bulan Ini */}
+              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-slate-500 font-bold uppercase tracking-wider">Realisasi Bulan Ini</span>
+                  <span className="text-[11px] font-bold text-slate-400 font-mono">{stats.monthCompleted}/{stats.monthTotal}</span>
                 </div>
-                <div className="mt-2 space-y-1.5">
-                  <p className="text-xl font-black font-mono text-slate-800 tracking-tight leading-none">
-                    {stats.monthCompleted}<span className="text-xs font-normal text-slate-400">/{stats.monthTotal} Selesai</span>
-                  </p>
-                  <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                    <div className="bg-sky-500 h-full rounded-full transition-all duration-500" style={{ width: `${stats.monthProgressPct}%` }} />
+                <div className="mt-1.5">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-2xl font-black font-mono tabular-nums text-emerald-700 leading-none">
+                      {stats.monthProgressPct}%
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">selesai</span>
+                  </div>
+                  <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden mt-2.5">
+                    <div
+                      className="bg-emerald-600 h-full rounded-full transition-all duration-500"
+                      style={{ width: `${stats.monthProgressPct}%` }}
+                    />
                   </div>
                 </div>
               </div>
 
               {/* Stat 3: Prioritas P1 Active */}
-              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between shadow-sm">
-                <div className="flex items-center gap-2">
-                  <div className="bg-rose-50 border border-rose-100 p-1.5 rounded-lg text-rose-600">
-                    <Shield className="h-4 w-4" />
-                  </div>
-                  <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Prioritas P1</span>
+              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-slate-500 font-bold uppercase tracking-wider">Prioritas P1</span>
+                  <span className={`h-2 w-2 rounded-full ${stats.p1Count > 0 ? 'bg-rose-500' : 'bg-slate-300'}`} />
                 </div>
-                <div className="mt-2">
-                  <p className="text-2xl font-black font-mono text-rose-600 tracking-tight leading-none">{stats.p1Count}</p>
-                  <p className="text-[9px] text-slate-400 font-medium mt-1">Job mendesak aktif</p>
-                </div>
-              </div>
-
-              {/* Stat 4: Personil On-Site Hari Ini */}
-              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between shadow-sm">
-                <div className="flex items-center gap-2">
-                  <div className="bg-amber-50 border border-amber-100 p-1.5 rounded-lg text-amber-600">
-                    <Users className="h-4 w-4" />
-                  </div>
-                  <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Personil Lapangan</span>
-                </div>
-                <div className="mt-2">
-                  <p className="text-2xl font-black font-mono text-amber-600 tracking-tight leading-none">{stats.activeManpowerTodayCount}</p>
-                  <p className="text-[9px] text-slate-400 font-medium mt-1">Bertugas hari ini</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Compact AI Assistant & Weather Trigger Strip (Slim & Clean) */}
-            <div className="bg-gradient-to-r from-emerald-950 via-slate-900 to-emerald-950 text-white rounded-2xl p-3 sm:p-3.5 border border-emerald-800/60 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all hover:border-emerald-600/50">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-emerald-900/80 rounded-xl border border-emerald-700/60 text-emerald-300 shrink-0 shadow-inner">
-                  <Sparkles className="h-4 w-4 animate-pulse text-emerald-400" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h4 className="font-extrabold text-xs sm:text-sm text-emerald-50 tracking-tight">
-                      AksaraSync AI Assistant & Live Cuaca K3
-                    </h4>
-                    <span className="text-[9px] bg-emerald-500/20 text-emerald-300 font-mono font-bold px-2 py-0.5 rounded-full border border-emerald-500/30">
-                      Opsional / Siap Digunakan
+                <div className="mt-1.5">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className={`text-2xl font-black font-mono tabular-nums leading-none ${stats.p1Count > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
+                      {stats.p1Count}
                     </span>
+                    <span className="text-[11px] font-medium text-slate-500">agenda kritis</span>
                   </div>
-                  <p className="text-[11px] text-emerald-300/80 font-medium line-clamp-1 mt-0.5">
-                    Sintesis jadwal otomatis, prakiraan cuaca lapangan, dan tanya jawab ketersediaan personil.
+                  <p className="text-[11px] text-slate-500 mt-2 truncate">
+                    {stats.p1Count > 0 ? 'Prioritas tinggi aktif' : 'Tidak ada agenda P1 tertahan'}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsAiChatOpen(true)}
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all shadow-md active:scale-95 cursor-pointer flex items-center gap-1.5 border border-emerald-400/30"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-emerald-200" />
-                  <span>Buka Asisten AI</span>
-                  <span className="hidden md:inline text-[10px] text-emerald-200/80 font-mono bg-emerald-700/60 px-1 rounded ml-1">Ctrl+J</span>
-                </button>
+              {/* Stat 4: Personil On-Site Hari Ini */}
+              <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-slate-500 font-bold uppercase tracking-wider">Personel Bertugas</span>
+                  <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                </div>
+                <div className="mt-1.5">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-2xl font-black font-mono tabular-nums text-slate-900 leading-none">
+                      {stats.activeManpowerTodayCount}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">orang hari ini</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-2 truncate">
+                    Terplot pada agenda aktif
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -2685,6 +2664,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               <DocumentScannerModule
                 isActive={activeTab === 'scanner'}
                 clientSuggestions={scannerClientSuggestions}
+              />
+            </Suspense>
+          </div>
+        )}
+
+        {/* MONTHLY MEETING VIEW (Menyatu di workspace normal; masuk mode panggung penuh hanya saat Live Stage) */}
+        {visitedTabs.has('meeting') && (
+          <div className={activeTab === 'meeting' ? 'h-full flex-1' : 'hidden'}>
+            <Suspense fallback={<TabLoadingFallback />}>
+              <MonthlyMeetingModule
+                isActive={activeTab === 'meeting'}
+                onExit={() => setActiveTab('calendar')}
+                onLiveStageChange={setIsMeetingLiveStage}
               />
             </Suspense>
           </div>
@@ -2864,26 +2856,9 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
       {/* Footer */}
       {!isMeetingFocus && (
-        <footer className="border-t border-slate-200 bg-white py-5 text-center text-[10px] text-slate-400 font-medium tracking-wide mt-auto pb-20 md:pb-5">
-          <p>© {new Date().getFullYear()} AksaraSync AI. Hak Cipta Dilindungi Undang-Undang.</p>
-          <p className="mt-1 text-slate-500">Dikembangkan khusus sebagai Solusi Manajemen Sumber Daya PJK3</p>
+        <footer className="border-t border-slate-200 bg-white py-4 text-center text-[10.5px] text-slate-400 font-medium tracking-wide mt-auto pb-20 md:pb-4">
+          <p>© {new Date().getFullYear()} PT Aksara Riksa Perdana · AksaraSync Operational Workspace</p>
         </footer>
-      )}
-
-      {/* Floating AI Assistant Action Button (FAB) - Khusus Desktop (>= md agar tidak menumpuk dengan Mobile Bottom Nav) */}
-      {!isMeetingFocus && !isAiChatOpen && (
-        <button
-          onClick={() => setIsAiChatOpen(true)}
-          className="hidden md:flex fixed bottom-6 right-6 z-40 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs px-4 py-3 rounded-full shadow-xl hover:shadow-2xl border-2 border-emerald-300/40 items-center gap-2 transition-all duration-200 active:scale-90 group cursor-pointer"
-          title="Buka AksaraSync AI Assistant (Ctrl+J)"
-        >
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-200 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-100"></span>
-          </span>
-          <Sparkles className="h-4 w-4 text-emerald-100 group-hover:rotate-12 transition-transform" />
-          <span className="font-sans tracking-wide">Tanya AI</span>
-        </button>
       )}
 
       {/* AI Assistant Modal (Mobile: Bottom Sheet / Desktop: Floating Window) */}
@@ -2972,14 +2947,14 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         <button
           data-tour-mobile="tab-kendala"
           onClick={() => setActiveTab('kendala')}
-          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
-            activeTab === 'kendala' ? 'text-amber-700 bg-amber-50/90' : 'text-slate-500'
+          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
+            activeTab === 'kendala' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
           }`}
         >
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span className="truncate w-full text-center">Kendala</span>
           {activeKendalaCount > 0 && (
-            <span className="absolute -top-0.5 right-1 min-w-[15px] h-3.5 px-1 flex items-center justify-center rounded-full bg-rose-500 text-white text-[8.5px] font-black leading-none border border-white">
+            <span className="absolute -top-0.5 right-1 min-w-[15px] h-3.5 px-1 flex items-center justify-center rounded-full bg-rose-600 text-white text-[8.5px] font-black leading-none border border-white">
               {activeKendalaCount}
             </span>
           )}
@@ -2988,10 +2963,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         {/* Highlighted Attendance Button (dengan dot pengingat halus bila belum absen hari ini) */}
         <button
           onClick={() => setActiveTab('attendance')}
-          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-2xl text-[9.5px] font-black transition-all cursor-pointer -mt-2.5 shadow-md min-w-0 ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-2xl text-[9.5px] font-black transition-all cursor-pointer -mt-2.5 shadow-sm min-w-0 focus:outline-none ${
             activeTab === 'attendance'
-              ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white ring-2 ring-emerald-300 scale-105'
-              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+              ? 'bg-emerald-700 text-white ring-2 ring-emerald-200'
+              : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
           }`}
         >
           {!hasAttendedToday && activeTab !== 'attendance' && (
@@ -3000,13 +2975,13 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500 border-2 border-white" />
             </span>
           )}
-          <span className="text-sm leading-none">📍</span>
+          <MapPin className="h-4 w-4 shrink-0" />
           <span className="truncate w-full text-center">Absensi</span>
         </button>
 
         <button
           onClick={() => setActiveTab('scanner')}
-          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
             activeTab === 'scanner' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
           }`}
         >
@@ -3017,8 +2992,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         <button
           data-tour-mobile="tab-links"
           onClick={() => setActiveTab('links')}
-          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
-            activeTab === 'links' ? 'text-indigo-600 bg-indigo-50/80' : 'text-slate-500'
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
+            activeTab === 'links' ? 'text-emerald-700 bg-emerald-50/80 font-black' : 'text-slate-500'
           }`}
         >
           <Link2 className="h-4 w-4 shrink-0" />

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Clock, User, Play, Trash2, StickyNote, Radio, ArrowUp, ArrowDown } from 'lucide-react';
+import { Clock, User, Play, Trash2, StickyNote, Radio, ArrowUp, ArrowDown, ChevronUp } from 'lucide-react';
 import type { MeetingRundown } from '../../types/meeting';
 import MaterialLinksManager from './MaterialLinksManager';
 
@@ -34,6 +34,7 @@ const RundownCard: React.FC<RundownCardProps> = ({
 }) => {
   const [notes, setNotes] = useState(rundown.session_notes || '');
   const [notesState, setNotesState] = useState<SaveState>('idle');
+  const [notesOpen, setNotesOpen] = useState(() => Boolean((rundown.session_notes || '').trim()));
   const [draft, setDraft] = useState({
     time_range: rundown.time_range || '',
     agenda_title: rundown.agenda_title,
@@ -67,6 +68,7 @@ const RundownCard: React.FC<RundownCardProps> = ({
   // Sinkron saat data berganti (misal pindah bulan)
   useEffect(() => {
     setNotes(rundown.session_notes || '');
+    setNotesOpen(Boolean((rundown.session_notes || '').trim()));
     notesRef.current = rundown.session_notes || '';
     lastSavedNotes.current = rundown.session_notes || '';
     setNotesState('idle');
@@ -241,37 +243,62 @@ const RundownCard: React.FC<RundownCardProps> = ({
         )}
       </div>
 
-      {/* Body: Multi-Link Materi & Catatan */}
+      {/* Body: Compact Materi Chips & Collapsible Catatan Sesi (tanpa 23 textarea kosong terbuka) */}
       {!editMode && (
-        <div className="px-4 pb-4 space-y-3">
-          <MaterialLinksManager
-            materialUrl={rundown.material_url}
-            sessionTitle={rundown.agenda_title}
-            variant="card"
-            onSaveMaterialUrl={serialized => onUpdate(rundown.id, { material_url: serialized })}
-          />
-
-          {/* Catatan Sesi */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                <StickyNote className="h-3 w-3" /> Catatan Sesi
-              </label>
-              <span className="text-[10px] font-semibold text-slate-400">
-                {notesState === 'saving' && 'Menyimpan...'}
-                {notesState === 'saved' && '✓ Tersimpan otomatis'}
-                {notesState === 'error' && <span className="text-rose-600">Gagal menyimpan</span>}
-              </span>
-            </div>
-            <textarea
-              rows={2}
-              value={notes}
-              onChange={e => setNotes(e.target.value)}
-              onBlur={() => flushNotes().catch(() => {})}
-              placeholder="Poin penting, keputusan, atau tindak lanjut dari sesi ini..."
-              className={`${inputCls} resize-y`}
+        <div className="px-4 pb-3.5 pt-0.5 space-y-2.5 border-t border-slate-100/80">
+          <div className="flex items-center justify-between gap-2 flex-wrap pt-2">
+            <MaterialLinksManager
+              materialUrl={rundown.material_url}
+              sessionTitle={rundown.agenda_title}
+              variant="card"
+              onSaveMaterialUrl={serialized => onUpdate(rundown.id, { material_url: serialized })}
             />
+
+            {!notesOpen && !isTimerActive && !notes.trim() && (
+              <button
+                type="button"
+                onClick={() => setNotesOpen(true)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg cursor-pointer shrink-0"
+              >
+                <StickyNote className="h-3 w-3 text-slate-400" />
+                <span>+ Catatan Sesi</span>
+              </button>
+            )}
           </div>
+
+          {(notesOpen || isTimerActive || Boolean(notes.trim())) && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                  <StickyNote className="h-3 w-3" /> Catatan Sesi
+                </label>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    {notesState === 'saving' && 'Menyimpan...'}
+                    {notesState === 'saved' && '✓ Tersimpan otomatis'}
+                    {notesState === 'error' && <span className="text-rose-600">Gagal menyimpan</span>}
+                  </span>
+                  {!notes.trim() && !isTimerActive && (
+                    <button
+                      type="button"
+                      onClick={() => setNotesOpen(false)}
+                      className="text-[10px] font-bold text-slate-400 hover:text-slate-700 inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <ChevronUp className="h-3 w-3" /> Tutup
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                onBlur={() => flushNotes().catch(() => {})}
+                placeholder="Poin penting, keputusan, atau tindak lanjut dari sesi ini..."
+                className={`${inputCls} resize-y`}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

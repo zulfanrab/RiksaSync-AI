@@ -1353,42 +1353,47 @@ export default function DocumentScannerModule({
                       </div>
                     </div>
 
-                    <div className="pt-2.5 border-t border-slate-100 flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenQuickExport(doc.id)}
-                        className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer active:scale-95"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>Kirim WA</span>
-                      </button>
+                    <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenQuickExport(doc.id)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer active:scale-95"
+                        >
+                          <Send className="h-3 w-3" />
+                          <span>Kirim WA</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleInstantDownloadPdf(doc.id)}
-                        className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95"
-                        title="Unduh PDF"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleInstantDownloadPdf(doc.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer active:scale-95"
+                          title="Unduh PDF"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>PDF</span>
+                        </button>
+                      </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleReopenArchiveForEdit(doc.id)}
-                        className="px-2.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95"
-                        title="Edit"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleReopenArchiveForEdit(doc.id)}
+                          className="p-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 text-slate-600 hover:text-emerald-700 cursor-pointer active:scale-95"
+                          title="Edit dokumen"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteArchive(doc)}
-                        className="p-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 text-slate-400 hover:text-rose-600 cursor-pointer active:scale-95"
-                        title="Hapus"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteArchive(doc)}
+                          className="p-1.5 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 text-slate-400 hover:text-rose-600 cursor-pointer active:scale-95"
+                          title="Hapus dokumen"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
