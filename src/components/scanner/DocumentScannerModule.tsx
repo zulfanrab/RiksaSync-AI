@@ -22,6 +22,7 @@ import {
   Scissors,
   Search,
   Send,
+  Smartphone,
   Trash2,
   Upload,
   X,
@@ -136,8 +137,50 @@ export default function DocumentScannerModule({
 
   // Flow State
   const [stage, setStage] = useState<ScannerStage>('archive');
-  const [captureInitialMode, setCaptureInitialMode] = useState<'camera' | 'import'>('camera');
+  const [captureInitialMode, setCaptureInitialMode] = useState<'native' | 'camera' | 'import'>('camera');
   const [captureReturnStage, setCaptureReturnStage] = useState<'archive' | 'review'>('archive');
+  const [isTouchMobile, setIsTouchMobile] = useState(false);
+  const [pendingNativeBatch, setPendingNativeBatch] = useState<{ seq: number; blobs: Blob[] } | null>(null);
+  const directNativeCamInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeBatchSeqRef = useRef(0);
+
+  useEffect(() => {
+    const checkMobile = () => {
+      if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+      const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+      const mobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+        navigator.userAgent || ''
+      );
+      const touchMac =
+        typeof navigator.platform === 'string' &&
+        /Mac/i.test(navigator.platform) &&
+        (navigator.maxTouchPoints || 0) > 1;
+      return coarse || mobileUa || touchMac;
+    };
+    setIsTouchMobile(checkMobile());
+  }, []);
+
+  const launchPrimaryScan = useCallback((returnTo: 'archive' | 'review') => {
+    setPendingNativeBatch(null);
+    setCaptureReturnStage(returnTo);
+    const useNativePrimary =
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      ((window.matchMedia?.('(pointer: coarse)')?.matches ?? false) ||
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '') ||
+        (typeof navigator.platform === 'string' &&
+          /Mac/i.test(navigator.platform) &&
+          (navigator.maxTouchPoints || 0) > 1));
+
+    if (useNativePrimary) {
+      setCaptureInitialMode('native');
+      setStage('capture');
+      directNativeCamInputRef.current?.click();
+    } else {
+      setCaptureInitialMode('camera');
+      setStage('capture');
+    }
+  }, []);
   const [cropTargetIndex, setCropTargetIndex] = useState(0);
 
   // Active Working Session
@@ -939,13 +982,38 @@ export default function DocumentScannerModule({
         </div>
       )}
 
+      <input
+        ref={directNativeCamInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            const picked = Array.from(e.target.files);
+            nativeBatchSeqRef.current += 1;
+            setPendingNativeBatch({ seq: nativeBatchSeqRef.current, blobs: picked });
+          }
+          e.target.value = '';
+        }}
+      />
+
       {stage === 'capture' && (
         <CaptureSheet
           isActive={isActive && stage === 'capture'}
           existingPageCount={captureReturnStage === 'review' ? workingPages.length : 0}
           initialMode={captureInitialMode}
-          onFinishFiles={(blobs) => handleIngestNewBlobs(blobs, captureReturnStage === 'review')}
-          onCancel={() => setStage(captureReturnStage)}
+          externalNativeBatch={pendingNativeBatch}
+          isMobilePrimary={isTouchMobile}
+          onRequestNativeCamera={() => directNativeCamInputRef.current?.click()}
+          onFinishFiles={(blobs) => {
+            setPendingNativeBatch(null);
+            handleIngestNewBlobs(blobs, captureReturnStage === 'review');
+          }}
+          onCancel={() => {
+            setPendingNativeBatch(null);
+            setStage(captureReturnStage);
+          }}
         />
       )}
 
@@ -981,9 +1049,14 @@ export default function DocumentScannerModule({
             const isPdfSession =
               workingPages.length > 0 &&
               workingPages.every((p) => p.filter === 'original' && !p.shadowRemoval);
-            setCaptureInitialMode(isPdfSession ? 'import' : 'camera');
-            setCaptureReturnStage('review');
-            setStage('capture');
+            if (isPdfSession) {
+              setPendingNativeBatch(null);
+              setCaptureInitialMode('import');
+              setCaptureReturnStage('review');
+              setStage('capture');
+            } else {
+              launchPrimaryScan('review');
+            }
           }}
           onReorderPage={handleReorderPage}
           onDeletePage={handleDeletePage}
@@ -1034,19 +1107,21 @@ export default function DocumentScannerModule({
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setCaptureInitialMode('camera');
-                    setCaptureReturnStage('archive');
-                    setStage('capture');
-                  }}
+                  onClick={() => launchPrimaryScan('archive')}
                   className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl shadow-xs cursor-pointer active:scale-95"
+                  title={
+                    isTouchMobile
+                      ? 'Langsung buka Kamera Asli HP (HDR + Autofokus Optik)'
+                      : 'Buka Kamera Scanner'
+                  }
                 >
-                  <Camera className="h-4 w-4" />
-                  <span>Scan Baru</span>
+                  {isTouchMobile ? <Smartphone className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
+                  <span>{isTouchMobile ? 'Scan (Kamera HP)' : 'Scan Baru'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
+                    setPendingNativeBatch(null);
                     setCaptureInitialMode('import');
                     setCaptureReturnStage('archive');
                     setStage('capture');
