@@ -7,6 +7,7 @@ import {
   detectDocumentCorners,
   enhanceWarpedDocumentInPlace,
   processDocumentPipeline,
+  refineAiQuadWithEdges,
   warpAndRotateDocument,
   type CornerDetectionResult,
   type EnhanceOnlyOptions,
@@ -122,26 +123,34 @@ workerSelf.onmessage = async (ev: MessageEvent<CvWorkerRequest>) => {
       let aiResult: CornerDetectionResult | null = null;
 
       if (msg.preferAi) {
-        // Jepretan kamera / impor galeri: tunggu model AI maks 2.5 detik jika masih mengunduh pertama kali,
-        // lalu langsung pakai AI DocAligner (<90ms saat sudah di cache) sebelum fallback ke Oblique Hough v6.
+        // Jepretan kamera / impor galeri: tunggu model AI maks 8 detik jika masih mengunduh pertama kali
+        // (langsung instan <90ms setelah masuk Cache API!), lalu jalankan Dual-Pass AI + Sub-Pixel Edge Snap!
         if (isAiCornerDetectorReady()) {
-          aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false);
+          aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false, true);
         } else {
           const warmedInTime = await Promise.race<boolean>([
             warmupAiCornerDetector(),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
           ]);
           if (warmedInTime) {
-            aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false);
+            aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false, true);
           }
         }
       } else if (canUseAiForLivePreview()) {
-        // Live viewfinder: pakai AI hanya bila sudah di RAM & cukup cepat (<280ms) agar 0 lag di Android!
-        aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false);
+        // Live viewfinder: 1 pass cepat (edge-clamp letterbox) hanya bila sudah di RAM & <280ms -> 0 lag di Android!
+        aiResult = await detectDocumentCornersWithAi(rgba, msg.width, msg.height, false, false);
       }
 
       if (aiResult && aiResult.detected) {
-        workerSelf.postMessage({ id: msg.id, ok: true, type: 'detect', result: aiResult });
+        const refined = msg.preferAi
+          ? refineAiQuadWithEdges(rgba, msg.width, msg.height, aiResult.corners)
+          : aiResult.corners;
+        workerSelf.postMessage({
+          id: msg.id,
+          ok: true,
+          type: 'detect',
+          result: { ...aiResult, corners: refined },
+        });
         return;
       }
 

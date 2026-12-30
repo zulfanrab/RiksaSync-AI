@@ -373,7 +373,15 @@ export default function DocumentScannerModule({
         setBusyOverlayLabel(`${label} (${pct}%)`);
       });
       downloadBlobFile(res.blob, res.fileName);
-      if (res.mode === 'editable-text') {
+      if (res.mode === 'cloud-pro') {
+        showToast('ok', `Word (.docx) presisi tinggi siap: ${res.fileName}`);
+      } else if (res.mode === 'editable-visual') {
+        const extras: string[] = [];
+        if (res.tablesCount && res.tablesCount > 0) extras.push(`${res.tablesCount} tabel`);
+        if (res.graphicsCount && res.graphicsCount > 0) extras.push(`${res.graphicsCount} kop/grafis`);
+        const suffix = extras.length > 0 ? ` · ${extras.join(', ')}` : '';
+        showToast('ok', `Word (.docx) siap diedit: ${res.fileName} (${res.pageCount} hal${suffix})`);
+      } else if (res.mode === 'editable-text') {
         showToast('ok', `Word (.docx) siap diedit: ${res.fileName} (${res.pageCount} hal)`);
       } else {
         showToast('ok', `PDF hasil scan diubah ke Word: ${res.fileName} (${res.pageCount} hal)`);
@@ -1150,7 +1158,7 @@ export default function DocumentScannerModule({
                     PDF → Word
                   </span>
                   <span className="text-[10px] text-slate-500 block mt-0.5 leading-snug">
-                    Ubah dokumen PDF ke file .docx
+                    Pertahankan kop, tabel, &amp; teks .docx
                   </span>
                 </div>
               </button>

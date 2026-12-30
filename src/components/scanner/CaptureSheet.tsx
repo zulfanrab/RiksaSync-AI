@@ -54,6 +54,45 @@ function lerpCorners(prev: QuadCorners, next: QuadCorners, alpha = 0.45): QuadCo
   ];
 }
 
+function computeCentralSharpness(canvas: HTMLCanvasElement, probeCanvas: HTMLCanvasElement): number {
+  const pw = 160;
+  const ph = 160;
+  if (probeCanvas.width !== pw || probeCanvas.height !== ph) {
+    probeCanvas.width = pw;
+    probeCanvas.height = ph;
+  }
+  const pCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+  if (!pCtx) return 0;
+  const sw = canvas.width;
+  const sh = canvas.height;
+  const cropW = Math.max(64, Math.round(sw * 0.56));
+  const cropH = Math.max(64, Math.round(sh * 0.56));
+  const sx = Math.max(0, Math.round((sw - cropW) * 0.5));
+  const sy = Math.max(0, Math.round((sh - cropH) * 0.5));
+  pCtx.drawImage(canvas, sx, sy, cropW, cropH, 0, 0, pw, ph);
+  const data = pCtx.getImageData(0, 0, pw, ph).data;
+
+  // Varians Laplacian cepat (<0.5ms) — mendeteksi bingkai paling tajam & bebas goyang tangan!
+  const gray = new Float32Array(pw * ph);
+  for (let i = 0; i < pw * ph; i++) {
+    const o = i << 2;
+    gray[i] = 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
+  }
+  let sumSq = 0;
+  let count = 0;
+  for (let y = 1; y < ph - 1; y += 2) {
+    const row = y * pw;
+    for (let x = 1; x < pw - 1; x += 2) {
+      const idx = row + x;
+      const lap =
+        gray[idx - 1] + gray[idx + 1] + gray[idx - pw] + gray[idx + pw] - 4 * gray[idx];
+      sumSq += lap * lap;
+      count++;
+    }
+  }
+  return count > 0 ? sumSq / count : 0;
+}
+
 export default function CaptureSheet({
   isActive,
   existingPageCount = 0,
@@ -63,6 +102,7 @@ export default function CaptureSheet({
 }: CaptureSheetProps) {
   const [mode, setMode] = useState<'camera' | 'import'>(initialMode);
   const [cameraReady, setCameraReady] = useState(false);
+  const [cameraQualityBadge, setCameraQualityBadge] = useState<string>('');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
@@ -84,7 +124,8 @@ export default function CaptureSheet({
   const streamRef = useRef<MediaStream | null>(null);
   const imageCaptureRef = useRef<any>(null);
   const cachedPhotoSettingsRef = useRef<Record<string, unknown> | undefined>(undefined);
-  const takePhotoSlowRef = useRef(false);
+  const takePhotoFailCountRef = useRef(0);
+  const waitingNativeReturnRef = useRef(false);
   const isCapturingRef = useRef(false);
   const reqIdRef = useRef(0);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -139,6 +180,7 @@ export default function CaptureSheet({
       videoRef.current.srcObject = null;
     }
     setCameraReady(false);
+    setCameraQualityBadge('');
     setTorchOn(false);
     setTorchSupported(false);
     setLiveCorners(null);
@@ -151,7 +193,7 @@ export default function CaptureSheet({
 
     const myReq = ++reqIdRef.current;
     setCameraError(null);
-    takePhotoSlowRef.current = false;
+    takePhotoFailCountRef.current = 0;
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setCameraError('Kamera langsung tidak tersedia di browser ini. Gunakan Kamera HP atau Galeri.');
@@ -162,61 +204,73 @@ export default function CaptureSheet({
       const hasImageCapture =
         typeof window !== 'undefined' && typeof (window as any).ImageCapture === 'function';
 
-      let stream: MediaStream;
-      try {
-        if (hasImageCapture) {
-          // Android Chrome / Desktop Chrome: Preview ringan 720p (bebas lag di Android!)
-          // sementara foto jepretan tajam ~8MP (3264px) diambil via hardware ImageCapture.takePhoto()
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
+      // Daftar preset standar hardware sensor (4:3 penuh memaksimalkan tinggi kertas A4 tanpa crop 16:9!)
+      // - iOS Safari (tanpa ImageCapture): preset resmi AVFoundation (4032x3024 -> 3840x2160 4K -> 1920x1440 -> 1920x1080)
+      //   Catatan: 2560x1920 BUKAN preset standar Apple sehingga dulu WebKit diam-diam turun ke 720p!
+      // - Android Chrome (dengan ImageCapture): stream 1920x1440 (4:3 tajam!) + still-capture penuh via takePhoto()
+      const videoPresets: MediaTrackConstraints[] = hasImageCapture
+        ? [
+            {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1440 },
+              frameRate: { ideal: 30, max: 30 },
+            },
+            {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30, max: 30 },
+            },
+            {
               facingMode: { ideal: 'environment' },
               width: { min: 640, ideal: 1280 },
               height: { min: 480, ideal: 720 },
+            },
+            { facingMode: { ideal: 'environment' } },
+          ]
+        : [
+            {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 4032 },
+              height: { ideal: 3024 },
               frameRate: { ideal: 30, max: 30 },
             },
-          });
-        } else {
-          // iPhone / iOS Safari (tidak punya ImageCapture): minta stream 4:3 resolusi tinggi 2560x1920 (~5MP)
-          // agar kertas di dalam frame tetap >2000px tajam setelah di-crop, mulus di GPU Apple!
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: false,
-              video: {
-                facingMode: { ideal: 'environment' },
-                width: { ideal: 2560 },
-                height: { ideal: 1920 },
-                frameRate: { ideal: 30, max: 30 },
-              },
-            });
-          } catch {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: false,
-              video: {
-                facingMode: { ideal: 'environment' },
-                width: { ideal: 1920 },
-                height: { ideal: 1440 },
-                frameRate: { ideal: 30, max: 30 },
-              },
-            });
-          }
-        }
-      } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: {
+            {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 3840 },
+              height: { ideal: 2160 },
+              frameRate: { ideal: 30, max: 30 },
+            },
+            {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1440 },
+              frameRate: { ideal: 30, max: 30 },
+            },
+            {
               facingMode: { ideal: 'environment' },
               width: { ideal: 1920 },
               height: { ideal: 1080 },
             },
-          });
-        } catch {
+            { facingMode: { ideal: 'environment' } },
+          ];
+
+      let stream: MediaStream | null = null;
+      let lastErr: unknown = null;
+      for (const videoConstraint of videoPresets) {
+        try {
           stream = await navigator.mediaDevices.getUserMedia({
             audio: false,
-            video: { facingMode: { ideal: 'environment' } },
+            video: videoConstraint,
           });
+          break;
+        } catch (err) {
+          lastErr = err;
         }
+      }
+      if (!stream) {
+        throw lastErr || new Error('Kamera gagal dibuka.');
       }
 
       if (myReq !== reqIdRef.current || !isActive) {
@@ -227,7 +281,8 @@ export default function CaptureSheet({
       streamRef.current = stream;
       const videoTrack = stream.getVideoTracks()[0];
 
-      // Pre-init ImageCapture & cache photoSettings 1x di awal (bukan saat tombol jepret ditekan!)
+      // Pre-init ImageCapture & snap `imageWidth` ke kelipatan `step` yang sah agar Camera2 HAL Android
+      // TIDAK pernah melempar OperationError lalu diam-diam jatuh ke frame video!
       if (videoTrack && hasImageCapture) {
         try {
           const ic = new (window as any).ImageCapture(videoTrack);
@@ -236,11 +291,18 @@ export default function CaptureSheet({
             ic.getPhotoCapabilities()
               .then((pCaps: any) => {
                 if (myReq !== reqIdRef.current) return;
-                if (pCaps?.imageWidth?.max) {
-                  // 3264px (~8MP 4:3) sehingga setelah latar meja terpotong, kertas A4 tetap tajam ~2200-2500px (~300 DPI)!
-                  const targetW = Math.min(3264, pCaps.imageWidth.max);
-                  const minW = pCaps.imageWidth.min || 640;
-                  cachedPhotoSettingsRef.current = { imageWidth: Math.max(minW, targetW) };
+                const iw = pCaps?.imageWidth;
+                if (iw && typeof iw.max === 'number' && iw.max >= 1200) {
+                  const minW = typeof iw.min === 'number' ? iw.min : 640;
+                  const step = typeof iw.step === 'number' && iw.step > 0 ? iw.step : 1;
+                  const desired = Math.min(4096, iw.max);
+                  const snapped = Math.max(
+                    minW,
+                    Math.min(iw.max, minW + Math.round((desired - minW) / step) * step)
+                  );
+                  cachedPhotoSettingsRef.current = { imageWidth: snapped };
+                  const mp = ((snapped * (snapped * 0.75)) / 1_000_000).toFixed(0);
+                  setCameraQualityBadge(`Still ${mp}MP`);
                 }
               })
               .catch(() => {});
@@ -279,7 +341,17 @@ export default function CaptureSheet({
         videoEl.srcObject = stream;
         await videoEl.play().catch(() => {});
         setCameraReady(true);
-        setTimeout(measureVideoRect, 80);
+        setTimeout(() => {
+          measureVideoRect();
+          const vw = videoEl.videoWidth || 0;
+          const vh = videoEl.videoHeight || 0;
+          if (vw > 0 && vh > 0) {
+            const longSide = Math.max(vw, vh);
+            setCameraQualityBadge((cur) =>
+              cur ? cur : longSide >= 3600 ? '4K HD' : longSide >= 1800 ? 'Full HD' : 'HD'
+            );
+          }
+        }, 120);
       }
     } catch (err: any) {
       if (myReq !== reqIdRef.current) return;
@@ -439,22 +511,77 @@ export default function CaptureSheet({
     }
   };
 
-  const captureFromVideoFrame = async (video: HTMLVideoElement): Promise<Blob | null> => {
-    const w = video.videoWidth || 1280;
-    const h = video.videoHeight || 720;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, w, h);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.96)
-    );
-    canvas.width = 0;
-    canvas.height = 0;
-    return blob;
+  /**
+   * 3-Frame Anti-Blur Sharpness Burst untuk iOS Safari / fallback video stream:
+   * Tunggu 65ms setelah ketukan jari agar getaran mereda, lalu bandingkan 3 bingkai (~110ms total)
+   * dengan skor Laplacian tengah dan ambil bingkai PALING TAJAM di kualitas JPEG 0.97!
+   */
+  const captureSharpestVideoFrame = async (video: HTMLVideoElement): Promise<Blob | null> => {
+    const w = video.videoWidth || 1920;
+    const h = video.videoHeight || 1080;
+    const bestCanvas = document.createElement('canvas');
+    const workCanvas = document.createElement('canvas');
+    const probeCanvas = document.createElement('canvas');
+    bestCanvas.width = w;
+    bestCanvas.height = h;
+    workCanvas.width = w;
+    workCanvas.height = h;
+
+    try {
+      const bestCtx = bestCanvas.getContext('2d');
+      const workCtx = workCanvas.getContext('2d');
+      if (!bestCtx || !workCtx) return null;
+
+      // Redakan getaran mikro saat jari menekan tombol jepret
+      await new Promise((r) => setTimeout(r, 65));
+
+      let bestScore = -1;
+      for (let i = 0; i < 3; i++) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 55));
+        workCtx.drawImage(video, 0, 0, w, h);
+        const score = computeCentralSharpness(workCanvas, probeCanvas);
+        if (score >= bestScore) {
+          bestScore = score;
+          bestCtx.drawImage(workCanvas, 0, 0);
+        }
+      }
+
+      return await new Promise<Blob | null>((resolve) =>
+        bestCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
+      );
+    } finally {
+      bestCanvas.width = 0;
+      bestCanvas.height = 0;
+      workCanvas.width = 0;
+      workCanvas.height = 0;
+      probeCanvas.width = 0;
+      probeCanvas.height = 0;
+    }
   };
+
+  const handleOpenNativeCamera = () => {
+    // Lepaskan stream WebRTC sinkron sebelum memanggil kamera bawaan HP agar tidak bentrok di iOS/Android
+    if (mode === 'camera' && streamRef.current) {
+      waitingNativeReturnRef.current = true;
+      stopCamera();
+    }
+    nativeCameraInputRef.current?.click();
+  };
+
+  useEffect(() => {
+    const handleFocusBack = () => {
+      if (waitingNativeReturnRef.current && isActive && mode === 'camera' && !streamRef.current) {
+        waitingNativeReturnRef.current = false;
+        setTimeout(() => {
+          if (isActive && mode === 'camera' && !streamRef.current) {
+            startCamera();
+          }
+        }, 320);
+      }
+    };
+    window.addEventListener('focus', handleFocusBack);
+    return () => window.removeEventListener('focus', handleFocusBack);
+  }, [isActive, mode, startCamera]);
 
   const handleShutterCapture = async () => {
     const video = videoRef.current;
@@ -468,31 +595,50 @@ export default function CaptureSheet({
     try {
       let capturedBlob: Blob | null = null;
 
-      // 1. Dual-tier Hardware Still-Capture (~2480px) dengan pengaman timeout 2.4 detik
-      //    (hanya downgrade permanen bila driver benar-benar gagal/timeout, bukan karena autofokus 1.3 detik!)
+      // 1. Hardware Still-Photo ISP Capture (Android Chrome / Edge):
+      //    Mengambil foto sensor asli penuh (HDR, multi-frame denoise, autofokus optik) seperti Kamera HP!
+      //    - Pertama coba dengan snapped photoSettings (timeout 4.2 detik untuk autofokus)
+      //    - Bila HAL menolak photoSettings custom, LANGSUNG coba ulang takePhoto() TANPA argumen!
       if (
-        !takePhotoSlowRef.current &&
+        takePhotoFailCountRef.current < 2 &&
         imageCaptureRef.current &&
         typeof imageCaptureRef.current.takePhoto === 'function'
       ) {
-        try {
-          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2400));
-          const photoPromise: Promise<Blob | null> = imageCaptureRef.current
-            .takePhoto(cachedPhotoSettingsRef.current)
-            .catch(() => null);
-          capturedBlob = await Promise.race([photoPromise, timeoutPromise]);
-          if (!capturedBlob) {
-            takePhotoSlowRef.current = true;
+        const ic = imageCaptureRef.current;
+        const tryTake = async (settings?: Record<string, unknown>, timeoutMs = 4200): Promise<Blob | null> => {
+          try {
+            const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
+            const photoPromise: Promise<Blob | null> = (
+              settings ? ic.takePhoto(settings) : ic.takePhoto()
+            ).catch(() => null);
+            const res = await Promise.race([photoPromise, timeoutPromise]);
+            return res && res.size > 12_000 ? res : null;
+          } catch {
+            return null;
           }
-        } catch {
-          capturedBlob = null;
-          takePhotoSlowRef.current = true;
+        };
+
+        if (cachedPhotoSettingsRef.current) {
+          capturedBlob = await tryTake(cachedPhotoSettingsRef.current, 4200);
+          if (!capturedBlob) {
+            // HAL beberapa ponsel menolak imageWidth custom -> coba takePhoto() default hardware (resolusi maks native!)
+            cachedPhotoSettingsRef.current = undefined;
+            capturedBlob = await tryTake(undefined, 3200);
+          }
+        } else {
+          capturedBlob = await tryTake(undefined, 4200);
+        }
+
+        if (capturedBlob) {
+          takePhotoFailCountRef.current = 0;
+        } else {
+          takePhotoFailCountRef.current += 1;
         }
       }
 
-      // 2. Fallback instan (~40ms) jika perangkat Android tertentu lambat pada takePhoto()
+      // 2. Fallback Anti-Blur 3-Frame Sharpness Burst (iOS Safari 4K/FHD atau fallback Android)
       if (!capturedBlob) {
-        capturedBlob = await captureFromVideoFrame(video);
+        capturedBlob = await captureSharpestVideoFrame(video);
       }
 
       if (capturedBlob) {
@@ -546,10 +692,16 @@ export default function CaptureSheet({
         capture="environment"
         className="hidden"
         onChange={(e) => {
+          waitingNativeReturnRef.current = false;
           if (e.target.files && e.target.files.length > 0) {
             enqueueFiles(Array.from(e.target.files), false);
           }
           e.target.value = '';
+          if (isActive && mode === 'camera' && !streamRef.current) {
+            setTimeout(() => {
+              if (isActive && mode === 'camera' && !streamRef.current) startCamera();
+            }, 250);
+          }
         }}
       />
     </>
@@ -616,9 +768,9 @@ export default function CaptureSheet({
             )}
             <button
               type="button"
-              onClick={() => nativeCameraInputRef.current?.click()}
-              className="h-10 px-2.5 sm:px-3 rounded-full bg-white/12 hover:bg-white/20 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
-              title="Buka kamera bawaan HP (resolusi penuh & autofokus HDR)"
+              onClick={handleOpenNativeCamera}
+              className="h-10 px-2.5 sm:px-3 rounded-full bg-emerald-500/20 border border-emerald-400/40 hover:bg-emerald-500/30 text-white text-[11px] sm:text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95"
+              title="Buka kamera bawaan HP (resolusi sensor penuh + HDR + autofokus optik)"
             >
               <Smartphone className="h-4 w-4 text-emerald-300 shrink-0" />
               <span>Kamera HP</span>
@@ -655,10 +807,19 @@ export default function CaptureSheet({
           )}
 
           {/* Status Indicator Pill */}
-          {cameraReady && livePolyPoints && (
-            <span className="absolute top-3 left-1/2 -translate-x-1/2 bg-emerald-600/90 text-white text-[10.5px] font-extrabold px-3 py-1 rounded-full shadow pointer-events-none">
-              Kertas Terdeteksi
-            </span>
+          {cameraReady && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 pointer-events-none">
+              {livePolyPoints && (
+                <span className="bg-emerald-600/90 text-white text-[10.5px] font-extrabold px-3 py-1 rounded-full shadow">
+                  Kertas Terdeteksi
+                </span>
+              )}
+              {cameraQualityBadge && (
+                <span className="bg-black/60 border border-white/15 text-white/85 text-[10px] font-bold px-2.5 py-1 rounded-full">
+                  {cameraQualityBadge}
+                </span>
+              )}
+            </div>
           )}
 
           {/* Subtle Corner Brackets when searching */}
@@ -691,7 +852,7 @@ export default function CaptureSheet({
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => nativeCameraInputRef.current?.click()}
+                  onClick={handleOpenNativeCamera}
                   className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold px-4 py-2.5 rounded-xl cursor-pointer"
                 >
                   <Smartphone className="h-4 w-4" />

@@ -1451,6 +1451,181 @@ app.post('/api/convert-pdf', async (req, res) => {
   }
 });
 
+// ── PDF to DOCX High-Fidelity Proxy (ConvertAPI / CloudConvert / Custom pdf2docx API) ──
+function assertValidDocxBuffer(buf: Buffer, source: string): Buffer {
+  if (!buf || buf.length < 200 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+    throw new Error(`${source} tidak mengembalikan file Word (.docx) yang valid.`);
+  }
+  return buf;
+}
+
+async function convertPdfToDocxViaCustomApi(
+  pdfBuffer: Buffer,
+  fileName: string,
+  apiUrl: string
+): Promise<Buffer> {
+  const formData = new FormData();
+  const safeName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+  formData.append('file', new Blob([new Uint8Array(pdfBuffer)], { type: 'application/pdf' }), safeName);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const res = await fetch(apiUrl.trim(), { method: 'POST', body: formData, signal: controller.signal });
+    if (!res.ok) throw new Error(`Custom PDF2DOCX HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+    return assertValidDocxBuffer(Buffer.from(await res.arrayBuffer()), 'PDF2DOCX API');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function convertPdfToDocxViaConvertApi(
+  pdfBuffer: Buffer,
+  fileName: string,
+  secret: string
+): Promise<Buffer> {
+  const formData = new FormData();
+  const safeName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+  formData.append('File', new Blob([new Uint8Array(pdfBuffer)], { type: 'application/pdf' }), safeName);
+  formData.append('StoreFile', 'false');
+
+  const res = await fetch(
+    `https://v2.convertapi.com/convert/pdf/to/docx?Secret=${encodeURIComponent(secret)}`,
+    { method: 'POST', body: formData }
+  );
+  if (!res.ok) {
+    throw new Error(`ConvertAPI PDF->DOCX (${res.status}): ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  }
+  const result: any = await res.json();
+  const fileItem = result?.Files?.[0];
+  if (fileItem?.FileData) {
+    return assertValidDocxBuffer(Buffer.from(fileItem.FileData, 'base64'), 'ConvertAPI');
+  }
+  if (fileItem?.Url) {
+    const dl = await fetch(fileItem.Url);
+    if (!dl.ok) throw new Error(`Gagal mengunduh DOCX ConvertAPI (HTTP ${dl.status}).`);
+    return assertValidDocxBuffer(Buffer.from(await dl.arrayBuffer()), 'ConvertAPI');
+  }
+  throw new Error('ConvertAPI tidak mengembalikan file DOCX.');
+}
+
+async function convertPdfToDocxViaCloudConvert(
+  pdfBuffer: Buffer,
+  fileName: string,
+  apiKey: string
+): Promise<Buffer> {
+  const safeName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+  const createRes = await fetch('https://api.cloudconvert.com/v2/jobs', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      tasks: {
+        'import-pdf': { operation: 'import/upload' },
+        'convert-docx': {
+          operation: 'convert',
+          input: 'import-pdf',
+          input_format: 'pdf',
+          output_format: 'docx',
+        },
+        'export-docx': { operation: 'export/url', input: 'convert-docx' },
+      },
+    }),
+  });
+  if (!createRes.ok) {
+    throw new Error(`CloudConvert job HTTP ${createRes.status}: ${(await createRes.text().catch(() => '')).slice(0, 200)}`);
+  }
+  const created: any = await createRes.json();
+  const jobId = created?.data?.id;
+  const uploadTask = (created?.data?.tasks || []).find((t: any) => t.name === 'import-pdf');
+  const formUrl = uploadTask?.result?.form?.url;
+  const formParams = uploadTask?.result?.form?.parameters || {};
+  if (!jobId || !formUrl) throw new Error('CloudConvert tidak mengembalikan form upload.');
+
+  const uploadForm = new FormData();
+  for (const [k, v] of Object.entries(formParams)) uploadForm.append(k, String(v));
+  uploadForm.append('file', new Blob([new Uint8Array(pdfBuffer)], { type: 'application/pdf' }), safeName);
+
+  const upRes = await fetch(formUrl, { method: 'POST', body: uploadForm });
+  if (!upRes.ok) throw new Error(`CloudConvert upload HTTP ${upRes.status}`);
+
+  const waitRes = await fetch(`https://sync.api.cloudconvert.com/v2/jobs/${encodeURIComponent(jobId)}`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!waitRes.ok) throw new Error(`CloudConvert wait HTTP ${waitRes.status}`);
+  const waited: any = await waitRes.json();
+  const exportTask = (waited?.data?.tasks || []).find((t: any) => t.name === 'export-docx');
+  const exportUrl = exportTask?.result?.files?.[0]?.url;
+  if (!exportUrl) throw new Error('CloudConvert gagal menghasilkan URL DOCX.');
+
+  const fileRes = await fetch(exportUrl);
+  if (!fileRes.ok) throw new Error(`Gagal mengunduh DOCX CloudConvert (HTTP ${fileRes.status}).`);
+  return assertValidDocxBuffer(Buffer.from(await fileRes.arrayBuffer()), 'CloudConvert');
+}
+
+app.post('/api/convert-docx', async (req, res) => {
+  try {
+    const { pdfBase64, fileName } = req.body || {};
+    if (!pdfBase64) {
+      return res.status(400).json({ error: 'Missing pdfBase64 payload' });
+    }
+
+    const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+    const safeName = fileName || 'document.pdf';
+    const providers: Array<{ name: string; run: () => Promise<Buffer> }> = [];
+
+    const customPdf2DocxUrl = (process.env.PDF_TO_DOCX_API_URL || '').trim();
+    if (customPdf2DocxUrl) {
+      providers.push({
+        name: 'PDF2DOCX',
+        run: () => convertPdfToDocxViaCustomApi(pdfBuffer, safeName, customPdf2DocxUrl),
+      });
+    }
+
+    const convertApiSecret = (
+      process.env.CONVERTAPI_SECRET ||
+      process.env.VITE_CONVERTAPI_SECRET ||
+      ''
+    ).trim();
+    if (convertApiSecret) {
+      providers.push({
+        name: 'ConvertAPI',
+        run: () => convertPdfToDocxViaConvertApi(pdfBuffer, safeName, convertApiSecret),
+      });
+    }
+
+    const cloudConvertKey = (process.env.CLOUDCONVERT_API_KEY || '').trim();
+    if (cloudConvertKey) {
+      providers.push({
+        name: 'CloudConvert',
+        run: () => convertPdfToDocxViaCloudConvert(pdfBuffer, safeName, cloudConvertKey),
+      });
+    }
+
+    if (providers.length === 0) {
+      return res.status(503).json({ error: 'Provider cloud PDF->DOCX belum dikonfigurasi; gunakan mesin lokal.' });
+    }
+
+    const errors: string[] = [];
+    for (const p of providers) {
+      try {
+        const docxBuffer = await p.run();
+        return res.json({
+          docxBase64: docxBuffer.toString('base64'),
+          provider: p.name,
+        });
+      } catch (err: any) {
+        errors.push(`${p.name}: ${err?.message || String(err)}`);
+      }
+    }
+
+    return res.status(502).json({ error: `Konversi cloud gagal (${errors.join(' | ')})` });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Internal error' });
+  }
+});
+
 // AI Daily/Weekly Summary endpoint (maintained for compatibility, upgraded to utilize full analytical power)
 app.get('/api/ai-summary', async (req, res) => {
   try {

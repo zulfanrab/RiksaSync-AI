@@ -396,12 +396,35 @@ function buildImageDrawingParagraphXml(
   return `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${docPrId}" name="Halaman ${docPrId}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="page_${docPrId}.jpeg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 }
 
+async function blobToBase64Pure(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file PDF.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function base64ToDocxBlob(base64: string): Blob {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+}
+
 /**
- * Mengonversi file PDF ke dokumen Microsoft Word (.docx) secara lokal di browser:
- * - Jika PDF memiliki lapisan teks digital -> mengekstrak seluruh teks, spasi kolom, paragraf, bold/italic,
- *   dan pemisah halaman menjadi dokumen Word yang 100% bisa langsung diedit!
- * - Jika PDF berupa hasil scan gambar (tanpa lapisan teks) -> otomatis merender halaman tajam ke dalam
- *   halaman A4 Word (.docx) supaya tidak pernah menghasilkan file Word kosong.
+ * Mengonversi file PDF ke dokumen Microsoft Word (.docx) dengan presisi layout tinggi:
+ * 1) Jalur Cloud Server (/api/convert-docx: PDF2DOCX / ConvertAPI / CloudConvert) bila aktif di server
+ * 2) Jalur Lokal Visual-Layout v2 (`pdfToDocxEngine.ts`): mempertahankan Kop Surat, Logo, Watermark,
+ *    Tabel asli ber-border & berwarna shading, TTD/Stempel, Footer, font asli, dan tab titik dua presisi!
  */
 export async function convertPdfToEditableDocx(
   pdfBlob: Blob,
@@ -410,13 +433,63 @@ export async function convertPdfToEditableDocx(
 ): Promise<{
   blob: Blob;
   fileName: string;
-  mode: 'editable-text' | 'image-pages';
+  mode: 'cloud-pro' | 'editable-visual' | 'editable-text' | 'image-pages';
   pageCount: number;
   extractedChars: number;
+  tablesCount?: number;
+  graphicsCount?: number;
+  provider?: string;
 }> {
   const safeBase = originalFileName.replace(/\.pdf$/i, '').trim() || 'Dokumen';
   const outFileName = `${safeBase}.docx`;
 
+  // 1. Coba jalur server presisi tinggi (/api/convert-docx) untuk file <= 3.5 MB (bila dikonfigurasi)
+  if (typeof fetch === 'function' && typeof window !== 'undefined' && pdfBlob.size <= 3.5 * 1024 * 1024) {
+    try {
+      onProgress?.(6, 'Memeriksa mesin konversi presisi tinggi...');
+      const pdfBase64 = await blobToBase64Pure(pdfBlob);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 32000);
+      try {
+        const res = await fetch('/api/convert-docx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pdfBase64, fileName: originalFileName }),
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.docxBase64) {
+            onProgress?.(100, 'Selesai.');
+            return {
+              blob: base64ToDocxBlob(data.docxBase64),
+              fileName: outFileName,
+              mode: 'cloud-pro',
+              pageCount: 0,
+              extractedChars: 1,
+              provider: data.provider || 'Cloud',
+            };
+          }
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      // Server belum pakai provider cloud atau offline -> langsung lanjut mesin Visual-Layout v2 lokal!
+    }
+  }
+
+  // 2. Jalur Utama Lokal: Mesin Visual-Layout v2 (Kop, Tabel Asli + Shading, Watermark, TTD, Footer, Tab Presisi!)
+  if (typeof document !== 'undefined') {
+    try {
+      const { convertPdfToDocxVisualLocal } = await import('./pdfToDocxEngine');
+      return await convertPdfToDocxVisualLocal(pdfBlob, originalFileName, onProgress);
+    } catch (err) {
+      console.warn('[PDF->DOCX Visual Local] Fallback ke ekstraksi teks:', err);
+    }
+  }
+
+  // 3. Fallback darurat (lingkungan headless tanpa Canvas DOM)
   const pdfjs = await getPdfJs();
   const data = new Uint8Array(await pdfBlob.arrayBuffer());
 
@@ -465,7 +538,6 @@ export async function convertPdfToEditableDocx(
           });
         }
 
-        // Urutkan atas->bawah lalu kelompokkan menjadi baris visual berdasarkan toleransi koordinat Y
         runs.sort((a, b) => (Math.abs(b.y - a.y) > 2 ? b.y - a.y : a.x - b.x));
         const lines: VisualLine[] = [];
         for (const r of runs) {
@@ -510,7 +582,6 @@ export async function convertPdfToEditableDocx(
       };
     }
 
-    // Fallback ramah: PDF hasil scan gambar (tanpa lapisan teks) -> sematkan tiap halaman tajam ke A4 Word (.docx)
     await pdfDoc.destroy().catch(() => {});
     pdfDoc = null;
 

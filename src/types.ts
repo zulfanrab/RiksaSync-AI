@@ -99,6 +99,16 @@ export type KendalaFollowupType =
   | 'Menghadap Spesialis'
   | 'Koordinasi & Penawaran';
 
+export type KendalaPriority = 'Tinggi' | 'Normal';
+
+export interface KendalaChecklistStep {
+  id: string;
+  text: string;
+  done: boolean;
+  done_at?: string;
+  done_by?: string;
+}
+
 export interface KendalaUpdateLog {
   date: string; // YYYY-MM-DD atau ISO
   status: KendalaStatus;
@@ -120,6 +130,14 @@ export interface KendalaRecord {
   issue_description: string;
   progress_note: string;
   status: KendalaStatus;
+  /** Prioritas penanganan (opsional, default Normal) */
+  priority?: KendalaPriority;
+  /** Target tanggal penyelesaian YYYY-MM-DD (opsional) */
+  target_date?: string;
+  /** Langkah aksi konkret berikutnya yang akan dijalani (opsional) */
+  next_action?: string;
+  /** Daftar tahapan progres yang bisa dicentang satu per satu (opsional) */
+  action_checklist?: KendalaChecklistStep[];
   /** ID personel Manpower internal (eksternal dilarang masuk) */
   pic_ids?: string[];
   /** Tautan ke jadwal asal (Hasil Riksa / Hasil Kegiatan) */

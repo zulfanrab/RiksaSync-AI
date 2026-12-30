@@ -1,4 +1,5 @@
 import type {
+  KendalaChecklistStep,
   KendalaFollowupType,
   KendalaObjectCode,
   KendalaRecord,
@@ -956,6 +957,174 @@ export function formatShortIndoDate(isoOrDate?: string | null): string {
   return `${Number(d)} ${months[Number(m) - 1] || m} ${y}`;
 }
 
+export function formatLongIndoDate(isoOrDate?: string | null): string {
+  if (!isoOrDate) return '-';
+  const match = String(isoOrDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return isoOrDate;
+  const [, y, m, d] = match;
+  const months = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+  ];
+  return `${Number(d)} ${months[Number(m) - 1] || m} ${y}`;
+}
+
+/**
+ * Template tahapan kerja standar PJK3 berdasarkan jenis tindak lanjut,
+ * memudahkan tim melacak progres kendala secara konkret langkah demi langkah.
+ */
+export const KENDALA_STAGE_TEMPLATES: Record<KendalaFollowupType, string[]> = {
+  'Perbaikan Teknis': [
+    'Konfirmasi temuan & kirim rekomendasi perbaikan ke klien',
+    'Klien / vendor melaksanakan perbaikan teknis di lokasi',
+    'Verifikasi bukti perbaikan / pengecekan ulang lapangan',
+    'Finalisasi laporan & penerbitan dokumen K3',
+  ],
+  'Data & Laporan': [
+    'Permintaan kelengkapan data / nameplate / dokumen ke klien',
+    'Verifikasi kesesuaian data teknis & spesifikasi alat',
+    'Penyusunan revisi laporan / BAP / keterangan hasil riksa',
+    'Penyerahan laporan final & arsip dokumen',
+  ],
+  'Uji / Ukur Ulang': [
+    'Koordinasi kesiapan unit & izin akses lokasi uji ulang',
+    'Penjadwalan tim & penugasan inspektor di kalender',
+    'Pelaksanaan pengujian / pengukuran ulang (load test / ukur)',
+    'Input hasil uji ulang & finalisasi laporan K3',
+  ],
+  'Menghadap Spesialis': [
+    'Penyiapan berkas laporan, BAP, & dokumentasi teknis lengkap',
+    'Penjadwalan pertemuan dengan Pengawas Spesialis Disnaker',
+    'Pelaksanaan asistensi / pemaparan bersama Pengawas Spesialis',
+    'Tindak lanjut catatan spesialis & penerbitan suket/sertifikat',
+  ],
+  'Koordinasi & Penawaran': [
+    'Penyampaian temuan & estimasi ruang lingkup tindak lanjut',
+    'Pengiriman penawaran / koordinasi persetujuan pihak klien',
+    'Konfirmasi jadwal & PIC pelaksana dari pihak klien',
+    'Pelaksanaan tindak lanjut & penutupan kendala',
+  ],
+};
+
+export function createChecklistFromTemplate(
+  followupType: KendalaFollowupType,
+  initialStatus: KendalaStatus = 'Belum'
+): KendalaChecklistStep[] {
+  const steps = KENDALA_STAGE_TEMPLATES[followupType] || KENDALA_STAGE_TEMPLATES['Koordinasi & Penawaran'];
+  return steps.map((text, idx) => ({
+    id: `chk-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+    text,
+    done: initialStatus === 'Selesai' ? true : initialStatus === 'Proses' && idx === 0,
+  }));
+}
+
+export interface KendalaProgressInfo {
+  pct: number;
+  doneSteps: number;
+  totalSteps: number;
+  hasChecklist: boolean;
+  nextPendingStep: string | null;
+}
+
+export function computeKendalaProgress(record: KendalaRecord): KendalaProgressInfo {
+  const list = Array.isArray(record.action_checklist) ? record.action_checklist : [];
+  if (list.length > 0) {
+    const doneSteps = list.filter(s => s.done).length;
+    const pct = record.status === 'Selesai' ? 100 : Math.round((doneSteps / list.length) * 100);
+    const nextPending = list.find(s => !s.done)?.text || null;
+    return {
+      pct,
+      doneSteps: record.status === 'Selesai' ? list.length : doneSteps,
+      totalSteps: list.length,
+      hasChecklist: true,
+      nextPendingStep: record.status === 'Selesai' ? null : nextPending,
+    };
+  }
+  const pct = record.status === 'Selesai' ? 100 : record.status === 'Proses' ? 50 : 0;
+  return {
+    pct,
+    doneSteps: 0,
+    totalSteps: 0,
+    hasChecklist: false,
+    nextPendingStep: null,
+  };
+}
+
+export interface KendalaAgingInfo {
+  /** Umur sejak tercatat (hari) */
+  openDays: number;
+  /** Lama hari sejak update progres terakhir */
+  staleDays: number;
+  /** True bila masih aktif dan belum ada update >= 7 hari */
+  needsFollowup: boolean;
+  /** Selisih hari menuju target_date (negatif = lewat target) */
+  targetDeltaDays: number | null;
+  isOverdue: boolean;
+}
+
+function parseIsoDayMs(isoOrDate?: string | null): number | null {
+  if (!isoOrDate) return null;
+  const m = String(isoOrDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+export function computeKendalaAging(
+  record: KendalaRecord,
+  todayIso?: string
+): KendalaAgingInfo {
+  const now = new Date();
+  const refIso =
+    todayIso ||
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const todayMs = parseIsoDayMs(refIso) ?? Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const dayMs = 86_400_000;
+
+  const createdMs =
+    parseIsoDayMs(record.created_at) ??
+    parseIsoDayMs(record.schedule_date) ??
+    parseIsoDayMs(record.updated_at) ??
+    todayMs;
+  const updatedMs = parseIsoDayMs(record.updated_at) ?? createdMs;
+
+  const openDays = Math.max(0, Math.floor((todayMs - createdMs) / dayMs));
+  const staleDays = Math.max(0, Math.floor((todayMs - updatedMs) / dayMs));
+  const isActive = record.status !== 'Selesai';
+
+  const targetMs = parseIsoDayMs(record.target_date);
+  const targetDeltaDays = targetMs !== null ? Math.round((targetMs - todayMs) / dayMs) : null;
+  const isOverdue = Boolean(isActive && targetDeltaDays !== null && targetDeltaDays < 0);
+  const needsFollowup = Boolean(isActive && (staleDays >= 7 || isOverdue));
+
+  return {
+    openDays,
+    staleDays,
+    needsFollowup,
+    targetDeltaDays,
+    isOverdue,
+  };
+}
+
+export function buildFollowupBreakdown(records: KendalaRecord[]): {
+  type: KendalaFollowupType;
+  shortLabel: string;
+  total: number;
+  aktif: number;
+  selesai: number;
+}[] {
+  return KENDALA_FOLLOWUP_OPTIONS.map(opt => {
+    const matched = records.filter(r => r.followup_type === opt.type);
+    const selesai = matched.filter(r => r.status === 'Selesai').length;
+    return {
+      type: opt.type,
+      shortLabel: opt.shortLabel,
+      total: matched.length,
+      aktif: matched.length - selesai,
+      selesai,
+    };
+  }).filter(item => item.total > 0);
+}
+
 export function formatKendalaUnitPill(record: Pick<KendalaRecord, 'unit_label' | 'affected_units' | 'total_units'>): string | null {
   const parts: string[] = [];
   if (record.unit_label?.trim()) parts.push(record.unit_label.trim());
@@ -983,38 +1152,47 @@ export function formatKendalaWhatsappRecap(
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
-  let text = `*REKAP KENDALA & REVISI KLIEN*\n`;
-  text += `📅 Per ${formatShortIndoDate(todayIso)}`;
-  if (filterLabel) text += ` · ${filterLabel}`;
-  text += `\n━━━━━━━━━━━━━━━━━━\n`;
-  text += `📊 *Total: ${records.length} Item*  (🔴 ${belum} Belum | 🟡 ${proses} Proses | 🟢 ${selesai} Selesai)\n\n`;
+  let text = `*LAPORAN PROGRES KENDALA & REVISI KLIEN*\n`;
+  text += `PT Aksara Riksa Perdana · Per ${formatShortIndoDate(todayIso)}`;
+  if (filterLabel) text += ` (${filterLabel})`;
+  text += `\n-----------------------------------\n`;
+  text += `Ringkasan: *${records.length} Item* (Belum: ${belum} | Proses: ${proses} | Selesai: ${selesai})\n\n`;
 
   if (records.length === 0) {
-    text += `✅ Tidak ada data kendala pada filter ini.\n\n_dibuat oleh: AksaraSyncAI_`;
+    text += `Tidak ada data kendala pada filter ini.`;
     return text;
   }
 
   records.forEach((r, idx) => {
-    const icon = r.status === 'Selesai' ? '🟢' : r.status === 'Proses' ? '🟡' : '🔴';
+    const statusTag = r.status === 'Selesai' ? '[SELESAI]' : r.status === 'Proses' ? '[PROSES]' : '[BELUM]';
     const unitInfo = formatKendalaUnitPill(r);
     const picNames = (r.pic_ids || []).map(id => mpById.get(id)).filter(Boolean).join(', ');
     const cleanIssue = r.issue_description.trim().replace(/\n+/g, '; ');
     const cleanProg = r.progress_note.trim().replace(/\n+/g, '; ');
+    const progInfo = computeKendalaProgress(r);
+    const nextStep = r.next_action?.trim() || progInfo.nextPendingStep;
 
-    text += `*${idx + 1}. ${icon} ${r.client_name}* (${r.object_category}${unitInfo ? ` · ${unitInfo}` : ''})\n`;
-    text += `   ↳ Status: *${r.status}* · ${r.followup_type}\n`;
-    text += `   ↳ Kendala: ${cleanIssue}\n`;
+    text += `*${idx + 1}. ${r.client_name}* ${statusTag}${r.priority === 'Tinggi' ? ' [PRIORITAS]' : ''}\n`;
+    text += `   Objek: ${r.object_category}${unitInfo ? ` · ${unitInfo}` : ''} | ${r.followup_type}\n`;
+    text += `   Temuan: ${cleanIssue}\n`;
     if (cleanProg) {
-      text += `   ↳ Progres: ${cleanProg}\n`;
+      text += `   Progres: ${cleanProg}${progInfo.hasChecklist ? ` (${progInfo.doneSteps}/${progInfo.totalSteps} tahap)` : ''}\n`;
+    } else if (progInfo.hasChecklist) {
+      text += `   Tahapan: ${progInfo.doneSteps}/${progInfo.totalSteps} selesai (${progInfo.pct}%)\n`;
+    }
+    if (nextStep && r.status !== 'Selesai') {
+      text += `   Langkah Berikutnya: ${nextStep}\n`;
+    }
+    if (r.target_date) {
+      text += `   Target Selesai: ${formatShortIndoDate(r.target_date)}\n`;
     }
     if (picNames) {
-      text += `   ↳ PIC: ${picNames}\n`;
+      text += `   PIC: ${picNames}\n`;
     }
     text += `\n`;
   });
 
-  text += `_dibuat oleh: AksaraSyncAI_`;
-  return text;
+  return text.trim();
 }
 
 /**
