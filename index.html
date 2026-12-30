@@ -27,8 +27,28 @@
     <!-- Register Service Worker & Auto Update -->
     <script>
       if ('serviceWorker' in navigator) {
+        const emitSwState = (state) => {
+          try {
+            window.dispatchEvent(new CustomEvent('aksarasync:sw-state', { detail: { state } }));
+          } catch (e) {}
+        };
+
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
+          navigator.serviceWorker.register('/sw.js').then((reg) => {
+            if (reg.waiting) {
+              emitSwState('ready');
+            }
+            reg.addEventListener('updatefound', () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              emitSwState('installing');
+              installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                  emitSwState('ready');
+                }
+              });
+            });
+          }).catch(() => {});
         });
 
         // Automatically reload app when a new Service Worker (app update) takes over
@@ -41,6 +61,7 @@
           }
           if (!refreshing) {
             refreshing = true;
+            try { sessionStorage.setItem('aksarasync_sw_reloaded', '1'); } catch (e) {}
             window.location.reload();
           }
         });

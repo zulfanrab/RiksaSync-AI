@@ -13,11 +13,15 @@ import ManpowerGrid from './components/ManpowerGrid';
 import ScheduleForm from './components/ScheduleForm';
 import ManpowerManagement from './components/ManpowerManagement';
 import WhatsappDispatcher from './components/WhatsappDispatcher';
-import { Manpower, Unit, Schedule, ManpowerAbsence, QuickLink, InspectionReport, KendalaRecord } from './types';
+import { Manpower, Unit, Schedule, ManpowerAbsence, QuickLink, InspectionReport, KendalaRecord, WaitingListItem } from './types';
 import { useUser } from './context/UserContext';
 import LoginScreen from './components/LoginScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import GuideModal from './components/GuideModal';
+import WaitingListFormModal from './components/WaitingListFormModal';
+import PlotWaitingItemModal from './components/PlotWaitingItemModal';
+import AppUpdateNotifier from './components/AppUpdateNotifier';
+import InteractiveTour, { type TourChapterId } from './components/InteractiveTour';
 
 import { lazyWithRetry } from './lib/lazyWithRetry';
 
@@ -56,6 +60,15 @@ import {
   writeLocalKendalaMap,
   writeLocalKendalaRecord
 } from './lib/kendalaEngine';
+import {
+  WAITING_LIST_META_URL_PREFIX,
+  buildScheduleDraftFromWaitingItem,
+  markWaitingItemsScheduled,
+  mergeWaitingListItems,
+  readLocalWaitingListMap,
+  writeLocalWaitingListItem,
+  writeLocalWaitingListMap
+} from './lib/waitingListEngine';
 
 const INITIAL_MANPOWER: Manpower[] = [
   { id: 'm1',  name: 'Angga',    role: 'Leader & Ahli Utama', status: 'internal', skp: ['PTP', 'PAA', 'Elevator', 'Eskalator'] },
@@ -195,6 +208,7 @@ export default function App() {
   const [clients, setClients] = useState<{ id: string; client_name: string; pic_name: string; pic_phone: string; client_address?: string }[]>([]);
   const [absences, setAbsences] = useState<ManpowerAbsence[]>([]);
   const [storedKendalaMap, setStoredKendalaMap] = useState<Record<string, KendalaRecord>>(() => readLocalKendalaMap());
+  const [storedWaitingListMap, setStoredWaitingListMap] = useState<Record<string, WaitingListItem>>(() => readLocalWaitingListMap());
   const [quickLinks, setQuickLinks] = useState<QuickLink[]>(() => {
     try {
       const cached = localStorage.getItem('cached_quick_links');
@@ -596,9 +610,34 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [summaryTrigger, setSummaryTrigger] = useState(0);
 
+  // Waiting List & Tur Panduan Interaktif state
+  const [isWaitingFormOpen, setIsWaitingFormOpen] = useState(false);
+  const [editingWaitingItem, setEditingWaitingItem] = useState<WaitingListItem | null>(null);
+  const [plottingWaitingItem, setPlottingWaitingItem] = useState<WaitingListItem | null>(null);
+  const pendingPlotRef = useRef<{ waitingItemId: string; unitItemIds: string[] } | null>(null);
+  const [forcedCalendarView, setForcedCalendarView] = useState<{ mode: 'monthly' | 'weekly' | 'agenda' | 'waiting'; seq: number } | null>(null);
+  const [activeTour, setActiveTour] = useState<{ open: boolean; initialChapter: TourChapterId }>({
+    open: false,
+    initialChapter: 'waiting'
+  });
+
+  const handleStartTour = (chapterId?: string) => {
+    const validChapter: TourChapterId =
+      chapterId === 'waiting' ||
+      chapterId === 'calendar' ||
+      chapterId === 'surat_tugas' ||
+      chapterId === 'kendala' ||
+      chapterId === 'lainnya'
+        ? chapterId
+        : 'waiting';
+    setActiveTab('calendar');
+    setActiveTour({ open: true, initialChapter: validChapter });
+  };
+
   const scheduleFormBackdrop = useBackdropDismiss(() => {
     setIsFormOpen(false);
     setEditingSchedule(null);
+    pendingPlotRef.current = null;
   }, isFormOpen);
   const manpowerBackdrop = useBackdropDismiss(
     () => setIsManpowerMgmtOpen(false),
@@ -827,6 +866,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
       let cloudScheduleMetaMap: Record<string, ScheduleMetaFallback> = {};
       const cloudKendalaMap: Record<string, KendalaRecord> = {};
+      const cloudWaitingListMap: Record<string, WaitingListItem> = {};
       if (quickLinksFetchOk) {
         quickLinksData = [...quickLinksRes.data];
         const localLinksStr = localStorage.getItem('local_quick_links');
@@ -884,6 +924,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               const existing = cloudKendalaMap[kid];
               if (!existing || (ts && ts >= String(existing.updated_at || ''))) {
                 cloudKendalaMap[kid] = { ...parsed, id: kid };
+              }
+            } catch (e) {}
+          } else if (typeof l.url === 'string' && l.url.startsWith(WAITING_LIST_META_URL_PREFIX) && l.created_by) {
+            const wid = l.url.slice(WAITING_LIST_META_URL_PREFIX.length);
+            if (!wid) return;
+            try {
+              const parsed = JSON.parse(l.created_by) as WaitingListItem;
+              if (!parsed || typeof parsed !== 'object') return;
+              const ts = String(parsed.updated_at || l.created_at || '');
+              const existing = cloudWaitingListMap[wid];
+              if (!existing || (ts && ts >= String(existing.updated_at || ''))) {
+                cloudWaitingListMap[wid] = { ...parsed, id: wid };
               }
             } catch (e) {}
           }
@@ -977,6 +1029,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         writeLocalKendalaMap(mergedKendalaMap);
       }
 
+      // Gabungkan cache waiting list lokal + cloud (revisi updated_at terbaru menang)
+      const localWaitingListMap = readLocalWaitingListMap();
+      const mergedWaitingListMap: Record<string, WaitingListItem> = { ...localWaitingListMap };
+      for (const [wid, cloudItem] of Object.entries(cloudWaitingListMap)) {
+        const localItem = mergedWaitingListMap[wid];
+        if (!localItem || String(cloudItem.updated_at || '') >= String(localItem.updated_at || '')) {
+          mergedWaitingListMap[wid] = cloudItem;
+        }
+      }
+      if (quickLinksFetchOk) {
+        writeLocalWaitingListMap(mergedWaitingListMap);
+      }
+
       const localMetaMap = readLocalScheduleMetaMap();
       const enrichedSchedules = ((schedulesRes.data as Schedule[]) || []).map(s => {
         const fallbackMeta = cloudScheduleMetaMap[s.id] || localMetaMap[s.id];
@@ -994,6 +1059,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setClients(clientsData);
       setAbsences(absencesData as ManpowerAbsence[]);
       setStoredKendalaMap(mergedKendalaMap);
+      setStoredWaitingListMap(mergedWaitingListMap);
       if (quickLinksFetchOk) {
         setQuickLinks(quickLinksData);
         try {
@@ -1027,6 +1093,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setSchedules(getLocalSchedules());
       setClients(INITIAL_CLIENTS);
       setStoredKendalaMap(readLocalKendalaMap());
+      setStoredWaitingListMap(readLocalWaitingListMap());
       // Keep existing quickLinks or recover from persistent cache (NEVER wipe out with [])
       setQuickLinks(prev => {
         if (prev && prev.length > 0) return prev;
@@ -1071,6 +1138,12 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       setClients([]);
       setAbsences([]);
       setStoredKendalaMap({});
+      setStoredWaitingListMap({});
+      setIsWaitingFormOpen(false);
+      setEditingWaitingItem(null);
+      setPlottingWaitingItem(null);
+      setActiveTour({ open: false, initialChapter: 'waiting' });
+      pendingPlotRef.current = null;
       setQuickLinks([]);
       return;
     }
@@ -1297,6 +1370,118 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     setIsFormOpen(true);
   };
 
+  // Sinkronkan item Waiting List ke cloud lewat 4 kolom inti quick_links (zero SQL breaking change!)
+  const syncWaitingListItemCloud = async (item: WaitingListItem) => {
+    if (!item?.id) return;
+    writeLocalWaitingListItem(item);
+    setStoredWaitingListMap(prev => ({ ...prev, [item.id]: item }));
+
+    if (!isSupabaseConfigured || !supabase || item.id.startsWith('local-')) {
+      return;
+    }
+
+    const url = `${WAITING_LIST_META_URL_PREFIX}${item.id}`;
+    const serialized = JSON.stringify(item);
+    const minimalPayload = {
+      title: `SYS_WL_${item.id}`,
+      url,
+      emoji: '📥',
+      created_by: serialized,
+    };
+
+    const { data: existingRows, error: fetchErr } = await supabase
+      .from('quick_links')
+      .select('id')
+      .eq('url', url);
+
+    if (fetchErr) {
+      throw new Error(`Gagal sinkronisasi Waiting List ke cloud: ${fetchErr.message}`);
+    }
+
+    if (existingRows && existingRows.length > 0) {
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from('quick_links')
+        .update({ created_by: serialized })
+        .eq('id', existingRows[0].id)
+        .select('id');
+
+      if (updateErr || !updatedRows || updatedRows.length === 0) {
+        await supabase.from('quick_links').delete().eq('url', url);
+        const { error: reinsertErr } = await supabase
+          .from('quick_links')
+          .insert([minimalPayload])
+          .select('id');
+        if (reinsertErr) {
+          throw new Error(`Gagal memperbarui Waiting List di cloud: ${reinsertErr.message}`);
+        }
+      }
+    } else {
+      const { error: insertErr } = await supabase
+        .from('quick_links')
+        .insert([minimalPayload])
+        .select('id');
+      if (insertErr) {
+        throw new Error(`Gagal menyimpan Waiting List baru ke cloud: ${insertErr.message}`);
+      }
+    }
+  };
+
+  const handleUpsertWaitingList = async (item: WaitingListItem) => {
+    await syncWaitingListItemCloud(item);
+  };
+
+  const handleDeleteWaitingList = async (item: WaitingListItem) => {
+    if (!confirm(`Hapus antrean Waiting List "${item.client_name}"?`)) return;
+    const tombstone: WaitingListItem = {
+      ...item,
+      deleted: true,
+      updated_at: new Date().toISOString(),
+      updated_by: activeUser || item.updated_by,
+    };
+    await syncWaitingListItemCloud(tombstone).catch(err => {
+      console.warn('[WaitingList Delete Sync Warning]', err);
+    });
+  };
+
+  const handleConfirmPlotWaitingItem = (payload: {
+    item: WaitingListItem;
+    selectedUnitItemIds: string[];
+    targetStatus: 'Draft' | 'Scheduled';
+    startDate: string;
+  }) => {
+    pendingPlotRef.current = {
+      waitingItemId: payload.item.id,
+      unitItemIds: payload.selectedUnitItemIds,
+    };
+    const draft = buildScheduleDraftFromWaitingItem(
+      payload.item,
+      payload.selectedUnitItemIds,
+      payload.targetStatus,
+      payload.startDate,
+      units
+    );
+    setPlottingWaitingItem(null);
+    setSelectedDate(payload.startDate);
+    setEditingSchedule(draft);
+    setIsFormOpen(true);
+  };
+
+  const handleLinkWaitingToSchedule = async (item: WaitingListItem, schedule: Schedule) => {
+    const unitIdsToLink = (item.unit_items || [])
+      .filter(u => !u.scheduled_schedule_id)
+      .map(u => u.id);
+    const updated = markWaitingItemsScheduled(
+      item,
+      unitIdsToLink,
+      schedule.id,
+      schedule.start_date,
+      activeUser || undefined
+    );
+    await syncWaitingListItemCloud(updated).catch(err => {
+      console.warn('[WaitingList Link Warning]', err);
+    });
+  };
+
   // Handle saving a schedule directly on Supabase
   const handleSaveSchedule = async (scheduleData: Omit<Schedule, 'id'> & { id?: string }) => {
     try {
@@ -1441,6 +1626,25 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           });
         }
 
+        // Tautkan otomatis unit yang baru di-plot dari Waiting List ke jadwal yang baru tersimpan
+        if (newId && pendingPlotRef.current) {
+          const pending = pendingPlotRef.current;
+          pendingPlotRef.current = null;
+          const wlItem = storedWaitingListMap[pending.waitingItemId];
+          if (wlItem) {
+            const updatedWl = markWaitingItemsScheduled(
+              wlItem,
+              pending.unitItemIds,
+              newId,
+              scheduleData.start_date,
+              activeUser || undefined
+            );
+            await syncWaitingListItemCloud(updatedWl).catch(wlErr => {
+              console.warn('[WaitingList Auto-Link Warning]', wlErr);
+            });
+          }
+        }
+
         await loadAllData();
         setSummaryTrigger(p => p + 1); // trigger AI Summary recalculation
         setIsFormOpen(false);
@@ -1492,6 +1696,23 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           const updated = [newLocalSchedule, ...localSchedules];
           saveLocalSchedules(updated);
           setSchedules(updated);
+
+          if (pendingPlotRef.current) {
+            const pending = pendingPlotRef.current;
+            pendingPlotRef.current = null;
+            const wlItem = storedWaitingListMap[pending.waitingItemId];
+            if (wlItem) {
+              const updatedWl = markWaitingItemsScheduled(
+                wlItem,
+                pending.unitItemIds,
+                newLocalSchedule.id,
+                newLocalSchedule.start_date,
+                activeUser || undefined
+              );
+              writeLocalWaitingListItem(updatedWl);
+              setStoredWaitingListMap(prev => ({ ...prev, [updatedWl.id]: updatedWl }));
+            }
+          }
         }
         setActionError(`Penyimpanan ke Supabase gagal (${exceptionMsg}). Namun jangan khawatir, jadwal Anda TELAH BERHASIL DISIMPAN SECARA LOKAL di browser Anda sehingga data Anda aman! Untuk memperbaiki sinkronisasi Supabase secara permanen, silakan salin dan jalankan script migrasi SQL melalui tombol "Perbaiki Struktur Supabase" di bawah.`);
         setIsFormOpen(false);
@@ -1846,6 +2067,12 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
     [kendalaRecords]
   );
 
+  // Daftar Waiting List aktif (diurutkan overdue → belum terjadwal → bulan target → prioritas)
+  const waitingListItems = useMemo(
+    () => mergeWaitingListItems(storedWaitingListMap, schedules),
+    [storedWaitingListMap, schedules]
+  );
+
   // Saran otomatis nama perusahaan/klien untuk modul Document Scanner & Arsip Kantor
   const scannerClientSuggestions = useMemo(() => {
     const names = new Set<string>();
@@ -1959,6 +2186,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           onRefreshAll={loadAllData}
           isRefreshing={isRefreshing}
           onOpenGuide={() => setIsGuideOpen(true)}
+          onStartTour={() => handleStartTour('waiting')}
           onToggleAi={() => setIsAiChatOpen(prev => !prev)}
           manpowerList={manpowerList}
           units={units}
@@ -2117,8 +2345,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </button>
 
             <button
+              data-tour="add-plotting-btn"
               onClick={() => {
                 setEditingSchedule(null);
+                pendingPlotRef.current = null;
                 setIsFormOpen(true);
               }}
               className="w-full md:w-auto flex items-center justify-center gap-2 bg-[#D4AF37] hover:bg-[#B8860B] text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md transition-all active:scale-95 cursor-pointer"
@@ -2143,6 +2373,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             🗓️ Kalender &amp; Plotting
           </button>
           <button
+            data-tour="tab-kendala"
             onClick={() => setActiveTab('kendala')}
             className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap flex items-center gap-1.5 ${
               activeTab === 'kendala'
@@ -2158,6 +2389,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             )}
           </button>
           <button
+            data-tour="tab-links"
             onClick={() => setActiveTab('links')}
             className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${
               activeTab === 'links'
@@ -2344,6 +2576,20 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 onUpdateScheduleStatus={handleUpdateScheduleStatus}
                 onSaveInspectionReport={handleSaveInspectionReport}
                 onCreateContinuationSchedule={handleCreateContinuationSchedule}
+                waitingListItems={waitingListItems}
+                onAddWaitingItem={() => {
+                  setEditingWaitingItem(null);
+                  setIsWaitingFormOpen(true);
+                }}
+                onEditWaitingItem={(item) => {
+                  setEditingWaitingItem(item);
+                  setIsWaitingFormOpen(true);
+                }}
+                onDeleteWaitingItem={handleDeleteWaitingList}
+                onPlotWaitingItem={(item) => setPlottingWaitingItem(item)}
+                onLinkWaitingToSchedule={handleLinkWaitingToSchedule}
+                onStartTour={handleStartTour}
+                forcedViewMode={forcedCalendarView}
               />
 
               {/* Manpower & WhatsApp Dispatcher Row */}
@@ -2385,6 +2631,20 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 onScheduleFollowup={handleScheduleKendalaFollowup}
                 onSaveInspectionReport={handleSaveInspectionReport}
                 onCreateContinuationSchedule={handleCreateContinuationSchedule}
+                waitingListItems={waitingListItems}
+                onAddWaitingItem={() => {
+                  setEditingWaitingItem(null);
+                  setIsWaitingFormOpen(true);
+                }}
+                onEditWaitingItem={(item) => {
+                  setEditingWaitingItem(item);
+                  setIsWaitingFormOpen(true);
+                }}
+                onDeleteWaitingItem={handleDeleteWaitingList}
+                onPlotWaitingItem={(item) => setPlottingWaitingItem(item)}
+                onLinkWaitingToSchedule={handleLinkWaitingToSchedule}
+                onStartTour={handleStartTour}
+                forcedViewMode={forcedCalendarView}
               />
             </Suspense>
           </div>
@@ -2443,7 +2703,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       {/* Modal Slideover for Creating/Modifying Plotting */}
       <AnimatePresence>
         {isGuideOpen && (
-          <GuideModal onClose={() => setIsGuideOpen(false)} />
+          <GuideModal
+            onClose={() => setIsGuideOpen(false)}
+            onStartTour={(chapter) => handleStartTour(chapter)}
+          />
         )}
         {isFormOpen && (
           <div
@@ -2468,6 +2731,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
                 onCancel={() => {
                   setIsFormOpen(false);
                   setEditingSchedule(null);
+                  pendingPlotRef.current = null;
                 }}
               />
             </motion.div>
@@ -2715,6 +2979,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
 
         <button
+          data-tour-mobile="tab-kendala"
           onClick={() => setActiveTab('kendala')}
           className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
             activeTab === 'kendala' ? 'text-amber-700 bg-amber-50/90' : 'text-slate-500'
@@ -2759,6 +3024,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
 
         <button
+          data-tour-mobile="tab-links"
           onClick={() => setActiveTab('links')}
           className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
             activeTab === 'links' ? 'text-indigo-600 bg-indigo-50/80' : 'text-slate-500'
@@ -2779,6 +3045,49 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
       </nav>
       )}
+
+      {/* Waiting List Modals */}
+      <WaitingListFormModal
+        isOpen={isWaitingFormOpen}
+        initialItem={editingWaitingItem}
+        clients={clients}
+        schedules={schedules}
+        units={units}
+        activeUser={activeUser}
+        defaultTargetMonth={selectedDate ? selectedDate.slice(0, 7) : undefined}
+        onSave={handleUpsertWaitingList}
+        onClose={() => {
+          setIsWaitingFormOpen(false);
+          setEditingWaitingItem(null);
+        }}
+      />
+
+      <PlotWaitingItemModal
+        item={plottingWaitingItem}
+        schedules={schedules}
+        units={units}
+        selectedDate={selectedDate}
+        onConfirm={handleConfirmPlotWaitingItem}
+        onClose={() => setPlottingWaitingItem(null)}
+      />
+
+      {/* Notifikasi Update Aplikasi & Kartu Sambutan Pasca-Update */}
+      <AppUpdateNotifier
+        activeUser={activeUser}
+        onStartTour={(chapter) => handleStartTour(chapter)}
+        onOpenGuide={() => setIsGuideOpen(true)}
+      />
+
+      {/* Tur Panduan Praktik Interaktif Ala Game */}
+      <InteractiveTour
+        isOpen={activeTour.open}
+        initialChapter={activeTour.initialChapter}
+        onEnsureTab={(tab) => setActiveTab(tab)}
+        onEnsureCalendarView={(mode) =>
+          setForcedCalendarView(prev => ({ mode, seq: (prev?.seq || 0) + 1 }))
+        }
+        onClose={() => setActiveTour(prev => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

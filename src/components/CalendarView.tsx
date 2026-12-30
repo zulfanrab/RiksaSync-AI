@@ -26,13 +26,20 @@ import {
   ClipboardCheck,
   Search,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Inbox,
+  HelpCircle
 } from 'lucide-react';
-import { Schedule, Unit, Manpower, ManpowerAbsence, TeamTask, InspectionReport } from '../types';
+import { Schedule, Unit, Manpower, ManpowerAbsence, TeamTask, InspectionReport, WaitingListItem } from '../types';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import SuratTugasModal from './SuratTugasModal';
 import InspectionReportModal from './InspectionReportModal';
+import WaitingListPanel from './WaitingListPanel';
+import {
+  computeWaitingListProgress,
+  formatYearMonthId,
+} from '../lib/waitingListEngine';
 import {
   getInspectionProgress,
   getReportUiConfig,
@@ -69,6 +76,14 @@ interface CalendarViewProps {
     report: InspectionReport,
     remainingDescriptions: string[]
   ) => void;
+  waitingListItems?: WaitingListItem[];
+  onAddWaitingItem?: () => void;
+  onEditWaitingItem?: (item: WaitingListItem) => void;
+  onDeleteWaitingItem?: (item: WaitingListItem) => void;
+  onPlotWaitingItem?: (item: WaitingListItem) => void;
+  onLinkWaitingToSchedule?: (item: WaitingListItem, schedule: Schedule) => void;
+  onStartTour?: (chapterId?: 'waiting' | 'calendar' | 'surat_tugas' | 'kendala' | 'lainnya') => void;
+  forcedViewMode?: { mode: 'monthly' | 'weekly' | 'agenda' | 'waiting'; seq: number } | null;
 }
 
 export default function CalendarView({
@@ -85,7 +100,15 @@ export default function CalendarView({
   onQuickAddSchedule,
   onUpdateScheduleStatus,
   onSaveInspectionReport,
-  onCreateContinuationSchedule
+  onCreateContinuationSchedule,
+  waitingListItems = [],
+  onAddWaitingItem,
+  onEditWaitingItem,
+  onDeleteWaitingItem,
+  onPlotWaitingItem,
+  onLinkWaitingToSchedule,
+  onStartTour,
+  forcedViewMode
 }: CalendarViewProps) {
   const parseLocalDate = (dateStr?: string): Date => {
     if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
@@ -108,8 +131,33 @@ export default function CalendarView({
         : new Date(target.getFullYear(), target.getMonth(), 1)
     );
   }, [selectedDate]);
-  const [viewMode, setViewMode] = useState<'monthly' | 'weekly' | 'agenda'>('monthly');
+  const [viewMode, setViewMode] = useState<'monthly' | 'weekly' | 'agenda' | 'waiting'>('monthly');
+  const [sidebarTab, setSidebarTab] = useState<'day' | 'waiting'>('day');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (forcedViewMode) {
+      setViewMode(forcedViewMode.mode);
+    }
+  }, [forcedViewMode?.seq]);
+
+  const currentMonthYm = `${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}`;
+  const waitingStats = React.useMemo(() => {
+    let totalPending = 0;
+    let monthPending = 0;
+    let monthPendingUnits = 0;
+    for (const item of waitingListItems) {
+      const p = computeWaitingListProgress(item, schedules);
+      if (p.needsAction) {
+        totalPending++;
+        if (item.target_month === currentMonthYm) {
+          monthPending++;
+          monthPendingUnits += p.unscheduledUnits;
+        }
+      }
+    }
+    return { totalPending, monthPending, monthPendingUnits };
+  }, [waitingListItems, schedules, currentMonthYm]);
   const [activeModalDate, setActiveModalDate] = useState<string | null>(null);
   const [selectedModalScheduleId, setSelectedModalScheduleId] = useState<string | null>(null);
   const [modalSearchQuery, setModalSearchQuery] = useState<string>('');
@@ -749,7 +797,7 @@ export default function CalendarView({
             </button>
 
             {/* Tampilan Toggle Buttons */}
-            <div className="flex p-0.5 bg-slate-100 rounded-lg border border-slate-200 shrink-0">
+            <div data-tour="calendar-views" className="flex flex-wrap p-0.5 bg-slate-100 rounded-lg border border-slate-200 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('monthly')}
@@ -784,10 +832,45 @@ export default function CalendarView({
                 <List className="h-3 w-3" />
                 <span>Agenda</span>
               </button>
+              <button
+                type="button"
+                data-tour="view-waiting-btn"
+                onClick={() => setViewMode('waiting')}
+                className={`text-[10px] sm:text-xs font-extrabold px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                  viewMode === 'waiting'
+                    ? 'bg-amber-500 text-white shadow-2xs'
+                    : 'text-amber-800 hover:bg-amber-100/70'
+                }`}
+              >
+                <Inbox className="h-3 w-3" />
+                <span>Waiting List</span>
+                {waitingStats.totalPending > 0 && (
+                  <span
+                    className={`text-[9px] font-black px-1.5 py-0.2 rounded-full leading-tight ${
+                      viewMode === 'waiting'
+                        ? 'bg-white text-amber-700'
+                        : 'bg-rose-500 text-white'
+                    }`}
+                  >
+                    {waitingStats.totalPending}
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* Action buttons */}
             <div className="flex items-center gap-1 justify-end shrink-0">
+              {onStartTour && (
+                <button
+                  type="button"
+                  data-tour="calendar-help-btn"
+                  onClick={() => onStartTour(viewMode === 'waiting' ? 'waiting' : 'calendar')}
+                  className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg border border-amber-200 transition-all cursor-pointer"
+                  title="Tur Praktik Interaktif (Ulangi panduan ala game)"
+                >
+                  <HelpCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                </button>
+              )}
               <button
                 onClick={handleExportPDF}
                 className="text-[10px] sm:text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg border border-emerald-700 transition-all font-bold flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95"
@@ -821,7 +904,7 @@ export default function CalendarView({
         </div>
 
         {/* Status Legend */}
-        <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-[9px] sm:text-[10px] mb-3 sm:mb-4 bg-slate-50 p-2 sm:p-2.5 rounded-lg border border-slate-200">
+        <div data-tour="calendar-legend" className="flex flex-wrap items-center gap-3 sm:gap-4 text-[9px] sm:text-[10px] mb-3 sm:mb-4 bg-slate-50 p-2 sm:p-2.5 rounded-lg border border-slate-200">
           <span className="font-extrabold text-slate-500 uppercase tracking-wider">Status Jadwal:</span>
           <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-slate-100 border border-slate-300 border-dashed"></span> Draft (Belum Pasti)</div>
           <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-blue-50 border border-blue-300"></span> Scheduled (Fix)</div>
@@ -835,7 +918,60 @@ export default function CalendarView({
           </div>
         </div>
 
-        {viewMode === 'monthly' ? (
+        {/* Strip pengingat ringkas jika ada Waiting List bulan ini yang belum masuk jadwal penuh */}
+        {viewMode !== 'waiting' && waitingStats.monthPending > 0 && (
+          <div className="mb-3 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-bold text-amber-900">
+              📥 <strong>{waitingStats.monthPending} Klien Waiting List</strong> ({formatYearMonthId(currentMonthYm)}) belum terjadwal penuh
+              {waitingStats.monthPendingUnits > 0 ? ` • ${waitingStats.monthPendingUnits} unit menunggu` : ''}
+            </p>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.innerWidth >= 1024 && isSidebarOpen) {
+                    setSidebarTab('waiting');
+                  } else {
+                    setViewMode('waiting');
+                  }
+                }}
+                className="text-[10px] font-extrabold bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 rounded-lg cursor-pointer"
+              >
+                Buka Panel Antrean
+              </button>
+              {onAddWaitingItem && (
+                <button
+                  type="button"
+                  onClick={onAddWaitingItem}
+                  className="text-[10px] font-extrabold bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 rounded-lg cursor-pointer flex items-center gap-1"
+                >
+                  <Plus className="h-3 w-3" /> Antrean
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {viewMode === 'waiting' ? (
+          <WaitingListPanel
+            items={waitingListItems}
+            schedules={schedules}
+            units={units}
+            variant="full"
+            activeCalendarMonth={currentMonthYm}
+            onAdd={() => onAddWaitingItem?.()}
+            onEdit={(item) => onEditWaitingItem?.(item)}
+            onDelete={(item) => onDeleteWaitingItem?.(item)}
+            onPlot={(item) => onPlotWaitingItem?.(item)}
+            onLinkExistingSchedule={(item, s) => onLinkWaitingToSchedule?.(item, s)}
+            onJumpToDate={(dateStr) => {
+              setViewMode('monthly');
+              onSelectDate(dateStr);
+              openDateDetail(dateStr);
+            }}
+            onStartTour={onStartTour ? () => onStartTour('waiting') : undefined}
+          />
+        ) : viewMode === 'monthly' ? (
           <>
             {/* Day labels */}
             <div className="grid grid-cols-7 gap-1 sm:gap-1.5 mb-1.5 text-center">
@@ -1506,9 +1642,66 @@ export default function CalendarView({
         )}
       </div>
 
-      {/* Selected Day Projects List - Right 4 columns (Collapsible) */}
+      {/* Selected Day Projects List / Side-by-Side Waiting List - Right 4 columns (Collapsible) */}
       <div className={`${isSidebarOpen ? 'lg:col-span-4 flex flex-col gap-4 lg:relative lg:min-h-[620px]' : 'hidden'} transition-all duration-300`}>
-        <div className="bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-4 sm:p-5 shadow-sm flex-1 flex flex-col lg:absolute lg:inset-0 lg:overflow-hidden">
+        <div data-tour="calendar-sidebar" className="bg-white border border-slate-200 rounded-xl sm:rounded-2xl p-4 sm:p-5 shadow-sm flex-1 flex flex-col lg:absolute lg:inset-0 lg:overflow-hidden">
+          {/* Tab Switch Sidebar: Agenda Tanggal vs Waiting List Split-View */}
+          <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-xl border border-slate-200 mb-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSidebarTab('day')}
+              className={`text-[10.5px] font-extrabold py-1.5 px-2 rounded-lg transition-all cursor-pointer truncate ${
+                sidebarTab === 'day'
+                  ? 'bg-white text-slate-800 shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              📅 Riksa ({selectedDaySchedules.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab('waiting')}
+              className={`text-[10.5px] font-extrabold py-1.5 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 truncate ${
+                sidebarTab === 'waiting'
+                  ? 'bg-amber-500 text-white shadow-2xs'
+                  : 'text-amber-800 hover:bg-amber-100/70'
+              }`}
+            >
+              <span className="truncate">📥 Waiting List</span>
+              {waitingStats.totalPending > 0 && (
+                <span
+                  className={`text-[9px] font-black px-1.5 rounded-full leading-tight shrink-0 ${
+                    sidebarTab === 'waiting' ? 'bg-white text-amber-700' : 'bg-rose-500 text-white'
+                  }`}
+                >
+                  {waitingStats.totalPending}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {sidebarTab === 'waiting' ? (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <WaitingListPanel
+                items={waitingListItems}
+                schedules={schedules}
+                units={units}
+                variant="sidebar"
+                activeCalendarMonth={currentMonthYm}
+                onAdd={() => onAddWaitingItem?.()}
+                onEdit={(item) => onEditWaitingItem?.(item)}
+                onDelete={(item) => onDeleteWaitingItem?.(item)}
+                onPlot={(item) => onPlotWaitingItem?.(item)}
+                onLinkExistingSchedule={(item, s) => onLinkWaitingToSchedule?.(item, s)}
+                onJumpToDate={(dateStr) => {
+                  onSelectDate(dateStr);
+                  setSidebarTab('day');
+                }}
+                onStartTour={onStartTour ? () => onStartTour('waiting') : undefined}
+              />
+            </div>
+          ) : (
+          <>
           <div className="mb-3 sm:mb-4 flex items-center justify-between shrink-0">
             {(() => {
               const isSunday = parseLocalDate(selectedDate).getDay() === 0;
@@ -1777,6 +1970,8 @@ export default function CalendarView({
               </div>
             );
           })()}
+          </>
+          )}
         </div>
       </div>
 

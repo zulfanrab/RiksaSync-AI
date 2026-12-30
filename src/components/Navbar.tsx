@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { HelpCircle, RefreshCw, LogOut, Sparkles, Users } from 'lucide-react';
+import { HelpCircle, RefreshCw, LogOut, Sparkles, Users, Play } from 'lucide-react';
 import Logo from './Logo';
 import { useUser } from '../context/UserContext';
 import NotificationCenter from './NotificationCenter';
@@ -16,6 +16,7 @@ interface NavbarProps {
   onRefreshAll: () => void;
   isRefreshing: boolean;
   onOpenGuide: () => void;
+  onStartTour?: () => void;
   onToggleAi?: () => void;
   manpowerList?: Manpower[];
   units?: Unit[];
@@ -29,6 +30,7 @@ export default function Navbar({
   onRefreshAll,
   isRefreshing,
   onOpenGuide,
+  onStartTour,
   onToggleAi,
   manpowerList,
   units,
@@ -84,6 +86,18 @@ export default function Navbar({
             >
               <Sparkles className="h-3.5 w-3.5 text-emerald-200 animate-pulse" />
               <span className="hidden sm:inline">AI Chat</span>
+            </button>
+          )}
+
+          {/* Tur Praktik Interaktif (Ikon kecil kompak) */}
+          {onStartTour && (
+            <button
+              onClick={onStartTour}
+              className="hidden sm:flex items-center gap-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px] sm:text-xs px-2 py-1.5 rounded-lg border border-amber-200 transition-all cursor-pointer shadow-2xs active:scale-95"
+              title="Mulai Tur Praktik Interaktif Ala Game"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              <span className="hidden lg:inline">Tur</span>
             </button>
           )}
 

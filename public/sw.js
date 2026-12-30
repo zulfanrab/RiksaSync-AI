@@ -1,5 +1,5 @@
-// AksaraSync AI - Service Worker v11 (Safe Chunk Cache Guard, Network-Only /api/*, Preserve AI Model Cache)
-const CACHE_NAME = 'aksarasync-v11';
+// AksaraSync AI - Service Worker v12 (Safe Chunk Cache Guard, Network-Only /api/* & /version.json, Preserve AI Model Cache)
+const CACHE_NAME = 'aksarasync-v12';
 const PRESERVED_CACHES = new Set([CACHE_NAME, 'aksarasync-scanner-models-v1']);
 const STATIC_ASSETS = ['/', '/index.html', '/logo-AksaraSyncAI.png', '/custom-notification.mp3'];
 
@@ -35,8 +35,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // NEVER cache API requests or the service worker script itself
-  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
+  // NEVER cache API requests, version check manifest, or the service worker script itself
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js' || url.pathname === '/version.json') return;
 
   // Network-First for HTML/Navigation requests to ensure app gets latest version
   if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {

@@ -268,6 +268,63 @@ export interface DBState {
 }
 
 // ============================================================
+// MODULE: Waiting List (Antrean Jadwal / PO Masuk)
+// ============================================================
+
+export type WaitingListReadiness =
+  | 'PO Masuk / Siap Plot'
+  | 'Follow-up Klien'
+  | 'Menunggu PO';
+
+export type WaitingListWeekSlot =
+  | 'Fleksibel'
+  | 'Minggu 1'
+  | 'Minggu 2'
+  | 'Minggu 3'
+  | 'Minggu 4';
+
+export type WaitingListDerivedStatus =
+  | 'Belum Dijadwalkan'
+  | 'Terjadwal Sebagian'
+  | 'Di Draft'
+  | 'Terjadwal Penuh'
+  | 'Selesai';
+
+export interface WaitingListUnitItem {
+  id: string;
+  name: string;
+  qty: number;
+  unit_id?: string;
+  scheduled_schedule_id?: string;
+  scheduled_date?: string;
+}
+
+export interface WaitingListItem {
+  id: string;
+  client_name: string;
+  client_address?: string;
+  pic_name?: string;
+  pic_phone?: string;
+  agenda_type: string;
+  manual_agenda?: string;
+  target_month: string; // YYYY-MM
+  target_week?: WaitingListWeekSlot;
+  preferred_date?: string; // YYYY-MM-DD (optional)
+  readiness: WaitingListReadiness;
+  priority: 'P1' | 'P2' | 'P3';
+  po_number?: string;
+  notes?: string;
+  unit_ids?: string[];
+  unit_items: WaitingListUnitItem[];
+  linked_schedule_ids?: string[];
+  created_at: string;
+  created_by?: string;
+  updated_at: string;
+  updated_by?: string;
+  deleted?: boolean;
+}
+
+// ============================================================
 // MODULE: Absensi (Attendance)
 // ============================================================
 
