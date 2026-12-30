@@ -14,7 +14,9 @@ import {
   CalendarPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   Copy,
@@ -147,6 +149,11 @@ export default function KendalaModule({
 
   // Detail & Progress Slide-Over Drawer
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [expandedTextIds, setExpandedTextIds] = useState<Record<string, boolean>>({});
+  const toggleRowText = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setExpandedTextIds(prev => ({ ...prev, [id]: !prev[id] }));
+  };
 
   // Buka InspectionReportModal langsung dari drawer/baris kendala
   const [reportModalSchedule, setReportModalSchedule] = useState<Schedule | null>(null);
@@ -1362,6 +1369,16 @@ export default function KendalaModule({
                         .filter(Boolean) as string[];
                       const linkedSchedule = rec.schedule_id ? scheduleById.get(rec.schedule_id) : undefined;
                       const isSelected = selectedRecordId === rec.id;
+                      const isTextExpanded = Boolean(expandedTextIds[rec.id]);
+                      const issueText = (rec.issue_description || '').trim();
+                      const progressText = (rec.progress_note || '').trim();
+                      const isLongIssue = issueText.length > 90 || issueText.includes('\n');
+                      const isLongNext = Boolean(
+                        nextStep && rec.status !== 'Selesai' && (nextStep.length > 52 || nextStep.includes('\n'))
+                      );
+                      const isLongProgress = progressText.length > 62 || progressText.includes('\n');
+                      const showToggleInTemuan = isLongIssue || isLongNext;
+                      const showToggleInProgress = !showToggleInTemuan && isLongProgress;
 
                       return (
                         <tr
@@ -1370,7 +1387,9 @@ export default function KendalaModule({
                           className={`group transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-emerald-50/50'
-                              : 'hover:bg-slate-50/90'
+                              : isTextExpanded
+                                ? 'bg-slate-50/75'
+                                : 'hover:bg-slate-50/90'
                           }`}
                         >
                           {/* Col 1: Perusahaan & Objek */}
@@ -1409,26 +1428,82 @@ export default function KendalaModule({
                             </div>
                           </td>
 
-                          {/* Col 2: Temuan & Langkah Berikutnya (lebar, tampil penuh tanpa terpotong) */}
-                          <td className="py-3.5 px-3 align-top space-y-2">
-                            <p className="text-xs text-slate-800 font-medium leading-relaxed whitespace-pre-line break-words">
+                          {/* Col 2: Temuan & Langkah Berikutnya (ringkas default, teks penuh via dropdown) */}
+                          <td className="py-3.5 px-3 align-top space-y-1.5">
+                            <p
+                              className={`text-xs text-slate-800 font-medium leading-relaxed whitespace-pre-line break-words ${
+                                isTextExpanded ? '' : 'line-clamp-2'
+                              }`}
+                            >
                               {rec.issue_description}
                             </p>
                             {nextStep && rec.status !== 'Selesai' && (
                               <div className="inline-flex items-start gap-1.5 text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200/70 rounded-lg px-2 py-1 max-w-full">
                                 <ArrowRight className="h-3 w-3 shrink-0 mt-0.5 text-emerald-700" />
-                                <span className="font-semibold leading-snug break-words">{nextStep}</span>
+                                <span
+                                  className={`font-semibold leading-snug break-words ${
+                                    isTextExpanded ? 'whitespace-pre-line' : 'line-clamp-1'
+                                  }`}
+                                >
+                                  {nextStep}
+                                </span>
+                              </div>
+                            )}
+                            {showToggleInTemuan && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={e => toggleRowText(rec.id, e)}
+                                  className="inline-flex items-center gap-1 text-[10.5px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50/60 hover:bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                                >
+                                  {isTextExpanded ? (
+                                    <>
+                                      <ChevronUp className="h-3 w-3" />
+                                      <span>Ringkas</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ChevronDown className="h-3 w-3" />
+                                      <span>Lihat teks penuh</span>
+                                    </>
+                                  )}
+                                </button>
                               </div>
                             )}
                           </td>
 
-                          {/* Col 3: Progres & Tahapan (tampil penuh tanpa terpotong) */}
+                          {/* Col 3: Progres & Tahapan (ringkas default, teks penuh via dropdown) */}
                           <td className="py-3.5 px-3 align-top space-y-1.5">
-                            <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line break-words">
+                            <p
+                              className={`text-xs text-slate-600 leading-relaxed whitespace-pre-line break-words ${
+                                isTextExpanded ? '' : 'line-clamp-2'
+                              }`}
+                            >
                               {rec.progress_note || (
                                 <span className="text-slate-400 italic">Belum ada catatan progres</span>
                               )}
                             </p>
+                            {showToggleInProgress && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={e => toggleRowText(rec.id, e)}
+                                  className="inline-flex items-center gap-1 text-[10.5px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50/60 hover:bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                                >
+                                  {isTextExpanded ? (
+                                    <>
+                                      <ChevronUp className="h-3 w-3" />
+                                      <span>Ringkas</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ChevronDown className="h-3 w-3" />
+                                      <span>Lihat teks penuh</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            )}
                             <div className="flex items-center gap-2 pt-0.5">
                               <div className="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden max-w-[110px]">
                                 <div
@@ -1560,6 +1635,12 @@ export default function KendalaModule({
                 const prog = computeKendalaProgress(rec);
                 const aging = computeKendalaAging(rec, todayIso);
                 const nextStep = rec.next_action?.trim() || prog.nextPendingStep;
+                const isTextExpanded = Boolean(expandedTextIds[rec.id]);
+                const issueText = (rec.issue_description || '').trim();
+                const hasExpandableMobile =
+                  issueText.length > 85 ||
+                  issueText.includes('\n') ||
+                  Boolean(nextStep && rec.status !== 'Selesai' && nextStep.length > 48);
 
                 return (
                   <div
@@ -1601,14 +1682,46 @@ export default function KendalaModule({
                       </span>
                     </div>
 
-                    <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line break-words">
+                    <p
+                      className={`text-xs text-slate-700 leading-relaxed whitespace-pre-line break-words ${
+                        isTextExpanded ? '' : 'line-clamp-2'
+                      }`}
+                    >
                       {rec.issue_description}
                     </p>
 
                     {nextStep && rec.status !== 'Selesai' && (
                       <div className="flex items-start gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50/70 rounded-lg px-2 py-1">
                         <ArrowRight className="h-3 w-3 shrink-0 mt-0.5" />
-                        <span className="leading-snug break-words">{nextStep}</span>
+                        <span
+                          className={`leading-snug break-words ${
+                            isTextExpanded ? 'whitespace-pre-line' : 'line-clamp-1'
+                          }`}
+                        >
+                          {nextStep}
+                        </span>
+                      </div>
+                    )}
+
+                    {hasExpandableMobile && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={e => toggleRowText(rec.id, e)}
+                          className="inline-flex items-center gap-1 text-[10.5px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50/60 hover:bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                        >
+                          {isTextExpanded ? (
+                            <>
+                              <ChevronUp className="h-3 w-3" />
+                              <span>Ringkas</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="h-3 w-3" />
+                              <span>Lihat teks penuh</span>
+                            </>
+                          )}
+                        </button>
                       </div>
                     )}
 
