@@ -475,7 +475,7 @@ export default function WaitingListFormModal({
           )}
 
           {/* 1. Klien & Autofill */}
-          <div className="space-y-3">
+          <div data-tour="wl-form-client" className="space-y-3">
             <div className="relative">
               <label className="text-[11px] font-bold text-slate-700 mb-1 flex items-center justify-between">
                 <span>Nama Klien / Perusahaan *</span>
@@ -632,7 +632,7 @@ export default function WaitingListFormModal({
           </div>
 
           {/* 3. Daftar Unit / Alat & Qty (Anti-Lupa Unit PO) */}
-          <div className="bg-slate-50/90 border border-slate-200 rounded-xl p-3 space-y-2.5">
+          <div data-tour="wl-form-units" className="bg-slate-50/90 border border-slate-200 rounded-xl p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <span className="text-[11px] font-extrabold text-slate-700 block">
@@ -783,7 +783,7 @@ export default function WaitingListFormModal({
           </div>
 
           {/* 4. Target Waktu (Minimal cukup Bulan saja!) */}
-          <div className="bg-blue-50/50 border border-blue-200/80 rounded-xl p-3 space-y-2.5">
+          <div data-tour="wl-form-target" className="bg-blue-50/50 border border-blue-200/80 rounded-xl p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-extrabold text-slate-700 flex items-center gap-1.5">
                 <Calendar className="h-3.5 w-3.5 text-blue-600" />

@@ -3078,7 +3078,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* Tur Panduan Praktik Interaktif Ala Game */}
+      {/* Tur Panduan Praktik Interaktif */}
       <InteractiveTour
         isOpen={activeTour.open}
         initialChapter={activeTour.initialChapter}
@@ -3086,6 +3086,15 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         onEnsureCalendarView={(mode) =>
           setForcedCalendarView(prev => ({ mode, seq: (prev?.seq || 0) + 1 }))
         }
+        onEnsureWaitingForm={(open) => {
+          if (open) {
+            setEditingWaitingItem(null);
+            setIsWaitingFormOpen(true);
+          } else {
+            setIsWaitingFormOpen(false);
+            setEditingWaitingItem(null);
+          }
+        }}
         onClose={() => setActiveTour(prev => ({ ...prev, open: false }))}
       />
     </div>
