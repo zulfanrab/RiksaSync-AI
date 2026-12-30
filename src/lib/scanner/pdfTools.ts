@@ -40,7 +40,7 @@ export function isSupportedScannerInputFile(file: Blob | File | null | undefined
 type PdfJsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 let pdfjsPromise: Promise<PdfJsModule> | null = null;
 
-async function getPdfJs(): Promise<PdfJsModule> {
+export async function getPdfJs(): Promise<PdfJsModule> {
   if (!pdfjsPromise) {
     pdfjsPromise = (async () => {
       const [pdfjs, workerUrlMod] = await Promise.all([

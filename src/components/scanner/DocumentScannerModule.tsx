@@ -15,8 +15,11 @@ import {
   FileText,
   HardDrive,
   ImagePlus,
+  Layers,
+  LayoutGrid,
   Loader2,
   Plus,
+  Scissors,
   Search,
   Send,
   Trash2,
@@ -71,6 +74,7 @@ import CaptureSheet from './CaptureSheet';
 import CornerCropEditor from './CornerCropEditor';
 import FilterReviewStage from './FilterReviewStage';
 import SaveExportModal, { type SaveExportMetadataInput } from './SaveExportModal';
+import PdfStudioModal, { type PdfStudioInitialMode } from './PdfStudioModal';
 
 interface DocumentScannerModuleProps {
   isActive: boolean;
@@ -149,6 +153,10 @@ export default function DocumentScannerModule({
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [saveModalIntent, setSaveModalIntent] = useState<'save' | 'whatsapp'>('save');
+  const [pdfStudioState, setPdfStudioState] = useState<{
+    open: boolean;
+    mode: PdfStudioInitialMode;
+  }>({ open: false, mode: 'merge' });
   const [quickExportDoc, setQuickExportDoc] = useState<{
     doc: ScanDocumentRecord;
     pageBlobs: Blob[];
@@ -212,17 +220,17 @@ export default function DocumentScannerModule({
     };
   }, []);
 
-  // Kunci scroll halaman belakang saat workspace full-screen (Kamera / Atur Sudut / Studio Filter) aktif
+  // Kunci scroll halaman belakang saat workspace full-screen (Kamera / Atur Sudut / Studio Filter / PDF Studio) aktif
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const lock = isActive && stage !== 'archive';
+    const lock = isActive && (stage !== 'archive' || pdfStudioState.open);
     if (!lock) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [isActive, stage]);
+  }, [isActive, stage, pdfStudioState.open]);
 
   // Hybrid ingest: mendukung Foto (auto-crop AI + Magic Color) DAN PDF multi-halaman (siap edit/TTD/merge/kompres!)
   const handleIngestNewBlobs = useCallback(
@@ -1042,15 +1050,6 @@ export default function DocumentScannerModule({
                 </button>
                 <button
                   type="button"
-                  onClick={() => pdfToWordInputRef.current?.click()}
-                  className="flex items-center justify-center gap-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-extrabold px-3.5 py-2.5 rounded-xl border border-sky-200 cursor-pointer active:scale-95"
-                  title="Ubah file PDF menjadi dokumen Word (.docx)"
-                >
-                  <FileText className="h-4 w-4 text-sky-600" />
-                  <span>PDF → Word</span>
-                </button>
-                <button
-                  type="button"
                   disabled={documents.length === 0}
                   onClick={handleBackupAllZip}
                   className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-xs font-bold cursor-pointer"
@@ -1069,6 +1068,92 @@ export default function DocumentScannerModule({
                   <span>Pulihkan</span>
                 </button>
               </div>
+            </div>
+          </div>
+
+          {/* Alat PDF Cepat ala iLovePDF (Lossless, Tanpa Watermark, 100% Lokal) */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                Alat PDF Cepat
+              </span>
+              <span className="text-[10.5px] text-slate-400 font-medium">
+                Teks asli tetap tajam · tanpa watermark
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <button
+                type="button"
+                onClick={() => setPdfStudioState({ open: true, mode: 'merge' })}
+                className="group text-left p-3 rounded-xl border border-slate-200 hover:border-emerald-400 bg-slate-50/70 hover:bg-emerald-50/40 transition-all cursor-pointer active:scale-[0.98] flex items-start gap-2.5"
+              >
+                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
+                  <Layers className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-extrabold text-slate-800 block leading-tight">
+                    Gabung PDF
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5 leading-snug">
+                    Satukan beberapa PDF &amp; foto jadi 1 file
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPdfStudioState({ open: true, mode: 'organize' })}
+                className="group text-left p-3 rounded-xl border border-slate-200 hover:border-amber-400 bg-slate-50/70 hover:bg-amber-50/40 transition-all cursor-pointer active:scale-[0.98] flex items-start gap-2.5"
+              >
+                <div className="p-2 rounded-lg bg-amber-100 text-amber-700 shrink-0">
+                  <LayoutGrid className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-extrabold text-slate-800 block leading-tight">
+                    Hapus &amp; Atur Halaman
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5 leading-snug">
+                    Hapus, geser urutan, atau putar 90°
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPdfStudioState({ open: true, mode: 'split' })}
+                className="group text-left p-3 rounded-xl border border-slate-200 hover:border-indigo-400 bg-slate-50/70 hover:bg-indigo-50/40 transition-all cursor-pointer active:scale-[0.98] flex items-start gap-2.5"
+              >
+                <div className="p-2 rounded-lg bg-indigo-100 text-indigo-700 shrink-0">
+                  <Scissors className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-extrabold text-slate-800 block leading-tight">
+                    Pisah / Ekstrak PDF
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5 leading-snug">
+                    Ambil halaman tertentu (mis. 1-3, 5)
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => pdfToWordInputRef.current?.click()}
+                className="group text-left p-3 rounded-xl border border-slate-200 hover:border-sky-400 bg-slate-50/70 hover:bg-sky-50/40 transition-all cursor-pointer active:scale-[0.98] flex items-start gap-2.5"
+              >
+                <div className="p-2 rounded-lg bg-sky-100 text-sky-700 shrink-0">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs font-extrabold text-slate-800 block leading-tight">
+                    PDF → Word
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5 leading-snug">
+                    Ubah dokumen PDF ke file .docx
+                  </span>
+                </div>
+              </button>
             </div>
           </div>
 
@@ -1353,6 +1438,17 @@ export default function DocumentScannerModule({
         }
         activeUser={scannerAuthor}
         onClose={() => setQuickExportDoc(null)}
+      />
+
+      <PdfStudioModal
+        isOpen={pdfStudioState.open}
+        initialMode={pdfStudioState.mode}
+        onClose={() => setPdfStudioState((prev) => ({ ...prev, open: false }))}
+        onOpenInScannerReview={(pdfBlob, fileName) => {
+          setPdfStudioState((prev) => ({ ...prev, open: false }));
+          const file = new File([pdfBlob], fileName, { type: 'application/pdf' });
+          void handleIngestNewBlobs([file], false);
+        }}
       />
     </div>
   );
