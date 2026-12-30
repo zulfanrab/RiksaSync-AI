@@ -1329,15 +1329,23 @@ export default function KendalaModule({
             {/* Desktop Executive Table */}
             <div className="hidden lg:block bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full min-w-[960px] table-fixed text-left border-collapse">
+                  <colgroup>
+                    <col className="w-[18%]" />
+                    <col className="w-[34%]" />
+                    <col className="w-[19%]" />
+                    <col className="w-[12.5%]" />
+                    <col className="w-[8.5%]" />
+                    <col className="w-[8%]" />
+                  </colgroup>
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
-                      <th className="py-3 pl-4 pr-3 w-[22%]">Perusahaan &amp; Objek</th>
-                      <th className="py-3 px-3 w-[27%]">Temuan &amp; Langkah Berikutnya</th>
-                      <th className="py-3 px-3 w-[23%]">Progres &amp; Tahapan</th>
-                      <th className="py-3 px-3 w-[13%]">PIC &amp; Target</th>
-                      <th className="py-3 px-3 w-[10%] text-center">Status</th>
-                      <th className="py-3 pl-2 pr-4 w-[5%] text-right">Aksi</th>
+                      <th className="py-3 pl-4 pr-3">Perusahaan &amp; Objek</th>
+                      <th className="py-3 px-3">Temuan &amp; Langkah Berikutnya</th>
+                      <th className="py-3 px-3">Progres &amp; Tahapan</th>
+                      <th className="py-3 px-2.5">PIC &amp; Target</th>
+                      <th className="py-3 px-2 text-center">Status</th>
+                      <th className="py-3 pl-1.5 pr-3 text-right">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
@@ -1378,7 +1386,7 @@ export default function KendalaModule({
                                     title="Prioritas Tinggi"
                                   />
                                 )}
-                                <span className="font-extrabold text-slate-900 leading-snug group-hover:text-emerald-800 transition-colors">
+                                <span className="font-extrabold text-slate-900 leading-snug break-words group-hover:text-emerald-800 transition-colors">
                                   {rec.client_name}
                                 </span>
                               </div>
@@ -1389,34 +1397,34 @@ export default function KendalaModule({
                                   {objMeta.label}
                                 </span>
                                 {unitPill && (
-                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-slate-50 text-slate-600 border-slate-200">
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-slate-50 text-slate-600 border-slate-200 break-words">
                                     {unitPill}
                                   </span>
                                 )}
                               </div>
-                              <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500">
-                                <FollowupIcon type={rec.followup_type} className="h-3 w-3 text-slate-400 shrink-0" />
-                                <span className="truncate">{followupMeta.type}</span>
+                              <div className="flex items-start gap-1.5 text-[10.5px] text-slate-500">
+                                <FollowupIcon type={rec.followup_type} className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
+                                <span className="leading-snug break-words">{followupMeta.type}</span>
                               </div>
                             </div>
                           </td>
 
-                          {/* Col 2: Temuan & Langkah Berikutnya */}
-                          <td className="py-3.5 px-3 align-top space-y-1.5">
-                            <p className="text-xs text-slate-800 font-medium leading-relaxed line-clamp-2 whitespace-pre-line">
+                          {/* Col 2: Temuan & Langkah Berikutnya (lebar, tampil penuh tanpa terpotong) */}
+                          <td className="py-3.5 px-3 align-top space-y-2">
+                            <p className="text-xs text-slate-800 font-medium leading-relaxed whitespace-pre-line break-words">
                               {rec.issue_description}
                             </p>
                             {nextStep && rec.status !== 'Selesai' && (
-                              <div className="inline-flex items-start gap-1 text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200/70 rounded-lg px-2 py-1 max-w-full">
+                              <div className="inline-flex items-start gap-1.5 text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200/70 rounded-lg px-2 py-1 max-w-full">
                                 <ArrowRight className="h-3 w-3 shrink-0 mt-0.5 text-emerald-700" />
-                                <span className="line-clamp-1 font-semibold">{nextStep}</span>
+                                <span className="font-semibold leading-snug break-words">{nextStep}</span>
                               </div>
                             )}
                           </td>
 
-                          {/* Col 3: Progres & Tahapan */}
+                          {/* Col 3: Progres & Tahapan (tampil penuh tanpa terpotong) */}
                           <td className="py-3.5 px-3 align-top space-y-1.5">
-                            <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                            <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line break-words">
                               {rec.progress_note || (
                                 <span className="text-slate-400 italic">Belum ada catatan progres</span>
                               )}
@@ -1434,7 +1442,7 @@ export default function KendalaModule({
                                   style={{ width: `${prog.pct}%` }}
                                 />
                               </div>
-                              <span className="text-[10.5px] font-mono font-bold text-slate-500">
+                              <span className="text-[10.5px] font-mono font-bold text-slate-500 shrink-0">
                                 {prog.hasChecklist
                                   ? `${prog.doneSteps}/${prog.totalSteps} tahap`
                                   : `${prog.pct}%`}
@@ -1442,15 +1450,15 @@ export default function KendalaModule({
                             </div>
                           </td>
 
-                          {/* Col 4: PIC & Target / Umur */}
-                          <td className="py-3.5 px-3 align-top space-y-1">
+                          {/* Col 4: PIC & Target / Umur (ringkas & rapat) */}
+                          <td className="py-3.5 px-2.5 align-top space-y-1">
                             {picNames.length > 0 ? (
-                              <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-700">
-                                <Users className="h-3 w-3 text-slate-400 shrink-0" />
-                                <span className="truncate">{picNames.join(', ')}</span>
+                              <div className="flex items-start gap-1 text-[11px] font-semibold text-slate-700">
+                                <Users className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
+                                <span className="leading-snug break-words">{picNames.join(', ')}</span>
                               </div>
                             ) : (
-                              <span className="text-[11px] text-slate-400">PIC belum diatur</span>
+                              <span className="text-[11px] text-slate-400 block">PIC belum diatur</span>
                             )}
 
                             {rec.target_date && (
@@ -1464,11 +1472,11 @@ export default function KendalaModule({
                               </div>
                             )}
 
-                            <div className="flex items-center gap-1.5 text-[10.5px] text-slate-400">
+                            <div className="flex items-center flex-wrap gap-1 text-[10.5px] text-slate-400">
                               <Clock className="h-3 w-3 shrink-0" />
                               <span>{formatShortIndoDate(rec.updated_at)}</span>
                               {rec.status !== 'Selesai' && aging.staleDays >= 7 && (
-                                <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                                <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
                                   {aging.staleDays} hr
                                 </span>
                               )}
@@ -1477,7 +1485,7 @@ export default function KendalaModule({
 
                           {/* Col 5: Status 1-Klik */}
                           <td
-                            className="py-3.5 px-3 align-middle text-center"
+                            className="py-3.5 px-2 align-middle text-center"
                             onClick={e => e.stopPropagation()}
                           >
                             <select
@@ -1486,7 +1494,7 @@ export default function KendalaModule({
                               onChange={e =>
                                 handleQuickStatusChange(rec, e.target.value as KendalaStatus)
                               }
-                              className={`text-[11px] font-extrabold px-2.5 py-1 rounded-lg border cursor-pointer focus:outline-none ${statusMeta.badgeCls}`}
+                              className={`text-[11px] font-extrabold px-2 py-1 rounded-lg border cursor-pointer focus:outline-none max-w-full ${statusMeta.badgeCls}`}
                             >
                               {KENDALA_STATUS_OPTIONS.map(st => (
                                 <option key={st.id} value={st.id} className="bg-white text-slate-800">
@@ -1498,14 +1506,14 @@ export default function KendalaModule({
 
                           {/* Col 6: Quick Actions */}
                           <td
-                            className="py-3.5 pl-2 pr-4 align-middle text-right"
+                            className="py-3.5 pl-1.5 pr-3 align-middle text-right"
                             onClick={e => e.stopPropagation()}
                           >
-                            <div className="inline-flex items-center gap-1">
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 onClick={() => onScheduleFollowup(rec)}
-                                className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                                className="p-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
                                 title="Jadwalkan tindak lanjut ke kalender"
                               >
                                 <CalendarPlus className="h-3.5 w-3.5" />
@@ -1514,7 +1522,7 @@ export default function KendalaModule({
                                 <button
                                   type="button"
                                   onClick={() => setReportModalSchedule(linkedSchedule)}
-                                  className="p-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
+                                  className="p-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer"
                                   title="Buka Hasil Riksa terkait"
                                 >
                                   <ClipboardCheck className="h-3.5 w-3.5" />
@@ -1523,7 +1531,7 @@ export default function KendalaModule({
                               <button
                                 type="button"
                                 onClick={() => setSelectedRecordId(rec.id)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                                className="p-1 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
                                 title="Buka detail & tahapan progres"
                               >
                                 <ChevronRight className="h-4 w-4" />
@@ -1593,14 +1601,14 @@ export default function KendalaModule({
                       </span>
                     </div>
 
-                    <p className="text-xs text-slate-700 line-clamp-2 leading-relaxed">
+                    <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line break-words">
                       {rec.issue_description}
                     </p>
 
                     {nextStep && rec.status !== 'Selesai' && (
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50/70 rounded-lg px-2 py-1">
-                        <ArrowRight className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{nextStep}</span>
+                      <div className="flex items-start gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50/70 rounded-lg px-2 py-1">
+                        <ArrowRight className="h-3 w-3 shrink-0 mt-0.5" />
+                        <span className="leading-snug break-words">{nextStep}</span>
                       </div>
                     )}
 
@@ -2356,6 +2364,7 @@ export default function KendalaModule({
       <InspectionReportModal
         isOpen={Boolean(reportModalSchedule)}
         schedule={reportModalSchedule}
+        allSchedules={schedules}
         units={units}
         manpowerList={manpowerList}
         activeUser={activeUser}

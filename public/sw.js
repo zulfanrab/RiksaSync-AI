@@ -1,5 +1,5 @@
-// AksaraSync AI - Service Worker v12 (Safe Chunk Cache Guard, Network-Only /api/* & /version.json, Preserve AI Model Cache)
-const CACHE_NAME = 'aksarasync-v12';
+// AksaraSync AI - Service Worker v13 (Safe Chunk Cache Guard, Network-Only /api/* & /version.json, Preserve AI Model Cache)
+const CACHE_NAME = 'aksarasync-v13';
 const PRESERVED_CACHES = new Set([CACHE_NAME, 'aksarasync-scanner-models-v1']);
 const STATIC_ASSETS = ['/', '/index.html', '/logo-AksaraSyncAI.png', '/custom-notification.mp3'];
 

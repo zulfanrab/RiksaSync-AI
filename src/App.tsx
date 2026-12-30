@@ -2399,15 +2399,6 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           >
             🔗 Akses Cepat Divisi
           </button>
-          {canManageAdmin && (
-            <button
-              onClick={() => setIsManpowerMgmtOpen(true)}
-              className="px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap border-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100/50 flex items-center gap-1.5"
-            >
-              <Users className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Kelola Manpower</span>
-            </button>
-          )}
           <button
             onClick={() => setActiveTab('attendance')}
             className={`px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs font-bold transition-all rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap ${

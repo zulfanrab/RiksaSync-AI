@@ -41,8 +41,11 @@ import {
   formatYearMonthId,
 } from '../lib/waitingListEngine';
 import {
+  formatExternalAttendeesText,
   getInspectionProgress,
   getReportUiConfig,
+  normalizeScheduleCategory,
+  sanitizeExternalAttendees,
   sanitizeReportLinks,
 } from '../lib/inspectionReport';
 import {
@@ -2117,6 +2120,13 @@ export default function CalendarView({
                         Pengondisian: {s.inspection_report.ajay_status}
                       </span>
                     </div>
+                    {normalizeScheduleCategory(s.agenda_type) !== 'Riksa Uji' &&
+                      sanitizeExternalAttendees(s.inspection_report.external_attendees).length > 0 && (
+                        <p className="text-slate-600 line-clamp-2">
+                          <strong>Pihak Eksternal:</strong>{' '}
+                          {formatExternalAttendeesText(s.inspection_report.external_attendees)}
+                        </p>
+                      )}
                     {s.inspection_report.result_summary?.trim() && (
                       <p className="text-slate-600 line-clamp-2">
                         <strong>Ringkasan:</strong> {s.inspection_report.result_summary}
@@ -2689,6 +2699,7 @@ export default function CalendarView({
         <InspectionReportModal
           isOpen={!!reportModalSchedule}
           schedule={reportModalSchedule}
+          allSchedules={schedules}
           units={units}
           manpowerList={manpowerList}
           activeUser={activeUser}

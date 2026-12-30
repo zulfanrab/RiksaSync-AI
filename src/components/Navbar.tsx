@@ -66,17 +66,6 @@ export default function Navbar({
           {/* Notification Center (Tampil di Desktop & HP) */}
           <NotificationCenter manpowerList={manpowerList} units={units} />
 
-          {/* Mobile Quick Admin Manpower Button (Khusus Admin di layar < md) */}
-          {canManageAdmin && onOpenManpowerMgmt && (
-            <button
-              onClick={onOpenManpowerMgmt}
-              className="md:hidden flex items-center justify-center p-1.5 bg-slate-50 hover:bg-emerald-50 text-emerald-700 rounded-lg border border-slate-200 transition-all cursor-pointer active:scale-95"
-              title="Kelola Manpower & Akun"
-            >
-              <Users className="h-3.5 w-3.5" />
-            </button>
-          )}
-
           {/* AI Assistant Quick Trigger */}
           {onToggleAi && (
             <button
@@ -136,6 +125,15 @@ export default function Navbar({
                 <span className="text-xs font-bold text-slate-800 block leading-none">{activeUser}</span>
                 <span className="text-[9px] text-emerald-600 font-bold block mt-0.5 uppercase tracking-wider">{activeUserRole || 'Staff'}</span>
               </div>
+              {canManageAdmin && onOpenManpowerMgmt && (
+                <button
+                  onClick={onOpenManpowerMgmt}
+                  title="Kelola Manpower & Akun"
+                  className="p-1.5 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 text-slate-500 rounded-lg border border-slate-200 transition-all flex items-center justify-center shrink-0 active:scale-95 cursor-pointer"
+                >
+                  <Users className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                </button>
+              )}
               <button
                 onClick={handleLogoutClick}
                 title="Ganti Profil Pengguna (Keluar)"

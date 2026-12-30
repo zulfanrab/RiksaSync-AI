@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { transform as lightningTransform } from 'lightningcss';
+import fs from 'fs';
 import path from 'path';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 
@@ -278,6 +279,9 @@ function legacyBrowserCssCompatPlugin(): Plugin {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+  const versionMeta = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, 'public/version.json'), 'utf8'),
+  );
   const convertApiSecret =
     process.env.VITE_CONVERTAPI_SECRET ||
     process.env.CONVERTAPI_SECRET ||
@@ -321,6 +325,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     define: {
+      __APP_VERSION_META__: JSON.stringify(versionMeta),
       'import.meta.env.VITE_CONVERTAPI_SECRET': JSON.stringify(convertApiSecret),
       'import.meta.env.CONVERTAPI_SECRET': JSON.stringify(convertApiSecret),
     },

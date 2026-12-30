@@ -61,6 +61,11 @@ export interface ReportLinkItem {
   url: string;
 }
 
+export interface ExternalAttendeeItem {
+  name: string;
+  role?: string;
+}
+
 export interface InspectionUnitCheck {
   id: string;
   name: string;
@@ -158,6 +163,8 @@ export interface InspectionReport {
   execution_status: ExecutionOutcome;
   units_checklist: InspectionUnitCheck[];
   result_summary?: string;
+  /** Daftar pihak eksternal yang menghadiri kegiatan non-Riksa Uji (opsional) */
+  external_attendees?: ExternalAttendeeItem[];
   links?: ReportLinkItem[];
   constraints: string;
   /** Key JSON dipertahankan agar kompatibel dengan data yang sudah tersimpan */

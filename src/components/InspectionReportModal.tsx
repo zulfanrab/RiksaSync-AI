@@ -21,10 +21,12 @@ import {
   Link2,
   ExternalLink,
   FileText,
+  Users,
 } from 'lucide-react';
 import type {
   ConditionStatus,
   ExecutionOutcome,
+  ExternalAttendeeItem,
   InspectionReport,
   InspectionUnitCheck,
   KendalaFollowupType,
@@ -42,11 +44,14 @@ import {
 } from '../lib/kendalaEngine';
 import {
   addDaysIso,
+  buildExternalAttendeeSuggestions,
   buildInitialChecklist,
   formatSingleReportWhatsapp,
   getCustomAgendaLabel,
   getReportUiConfig,
   normalizeScheduleCategory,
+  rememberExternalAttendees,
+  sanitizeExternalAttendees,
   sanitizeReportLinks,
 } from '../lib/inspectionReport';
 import {
@@ -60,6 +65,7 @@ import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 interface InspectionReportModalProps {
   isOpen: boolean;
   schedule: Schedule | null;
+  allSchedules?: Schedule[];
   units: Unit[];
   manpowerList: Manpower[];
   activeUser?: string | null;
@@ -107,6 +113,7 @@ const OUTCOME_OPTIONS: {
 export default function InspectionReportModal({
   isOpen,
   schedule,
+  allSchedules = [],
   units,
   manpowerList,
   activeUser,
@@ -117,6 +124,11 @@ export default function InspectionReportModal({
   const [executionStatus, setExecutionStatus] =
     useState<ExecutionOutcome>('Belum Dilaporkan');
   const [checklist, setChecklist] = useState<InspectionUnitCheck[]>([]);
+  const [externalAttendees, setExternalAttendees] = useState<ExternalAttendeeItem[]>([]);
+  const [attendeeNameInput, setAttendeeNameInput] = useState('');
+  const [attendeeRoleInput, setAttendeeRoleInput] = useState('');
+  const [showAttendeeDropdown, setShowAttendeeDropdown] = useState(false);
+  const [highlightedSugIdx, setHighlightedSugIdx] = useState(-1);
   const [resultSummary, setResultSummary] = useState('');
   const [reportLinks, setReportLinks] = useState<ReportLinkItem[]>([]);
   const [showOptionalUnits, setShowOptionalUnits] = useState(false);
@@ -144,8 +156,17 @@ export default function InspectionReportModal({
     const initialOutcome = existing?.execution_status || 'Belum Dilaporkan';
     const initialList = buildInitialChecklist(schedule, units);
     const initialLinks = sanitizeReportLinks(existing?.links);
+    const initialAttendees =
+      normalizeScheduleCategory(schedule.agenda_type) !== 'Riksa Uji'
+        ? sanitizeExternalAttendees(existing?.external_attendees)
+        : [];
     setExecutionStatus(initialOutcome);
     setChecklist(initialList);
+    setExternalAttendees(initialAttendees);
+    setAttendeeNameInput('');
+    setAttendeeRoleInput('');
+    setShowAttendeeDropdown(false);
+    setHighlightedSugIdx(-1);
     setResultSummary(existing?.result_summary || '');
     setReportLinks(initialLinks);
     // Untuk kegiatan Lainnya, buka dropdown daftar unit hanya jika memang sudah ada data unit tersimpan
@@ -201,6 +222,38 @@ export default function InspectionReportModal({
     () => buildRemainingUnitDescriptions(checklist),
     [checklist]
   );
+
+  const isNonRiksaUji = Boolean(
+    schedule && normalizeScheduleCategory(schedule.agenda_type) !== 'Riksa Uji'
+  );
+
+  const allAttendeeSuggestions = useMemo(() => {
+    if (!schedule || !isNonRiksaUji) return [];
+    return buildExternalAttendeeSuggestions(schedule, allSchedules, manpowerList);
+  }, [schedule, isNonRiksaUji, allSchedules, manpowerList]);
+
+  const availableAttendeeSuggestions = useMemo(() => {
+    const addedSet = new Set(externalAttendees.map(a => a.name.trim().toLowerCase()));
+    return allAttendeeSuggestions.filter(s => !addedSet.has(s.name.toLowerCase()));
+  }, [allAttendeeSuggestions, externalAttendees]);
+
+  const quickAttendeeSuggestions = useMemo(
+    () => availableAttendeeSuggestions.filter(s => s.isSameClient).slice(0, 4),
+    [availableAttendeeSuggestions]
+  );
+
+  const filteredAttendeeSuggestions = useMemo(() => {
+    const q = attendeeNameInput.trim().toLowerCase();
+    if (!q) return availableAttendeeSuggestions.slice(0, 6);
+    return availableAttendeeSuggestions
+      .filter(
+        s =>
+          s.name.toLowerCase().includes(q) ||
+          (s.role || '').toLowerCase().includes(q) ||
+          s.sourceLabel.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [availableAttendeeSuggestions, attendeeNameInput]);
 
   if (!isOpen || !schedule) return null;
 
@@ -332,6 +385,34 @@ export default function InspectionReportModal({
     setReportLinks(prev => prev.filter((_, idx) => idx !== index));
   };
 
+  const handleAddExternalAttendee = (nameOverride?: string, roleOverride?: string) => {
+    const name = (nameOverride ?? attendeeNameInput).trim();
+    if (!name) return;
+    const role = (roleOverride !== undefined ? roleOverride : attendeeRoleInput).trim();
+    setExternalAttendees(prev =>
+      sanitizeExternalAttendees([...prev, role ? { name, role } : { name }])
+    );
+    setAttendeeNameInput('');
+    setAttendeeRoleInput('');
+    setShowAttendeeDropdown(false);
+    setHighlightedSugIdx(-1);
+  };
+
+  const handleRemoveExternalAttendee = (name: string) => {
+    const target = name.trim().toLowerCase();
+    setExternalAttendees(prev => prev.filter(a => a.name.trim().toLowerCase() !== target));
+  };
+
+  const getEffectiveExternalAttendees = (): ExternalAttendeeItem[] => {
+    if (!isNonRiksaUji) return [];
+    const pendingName = attendeeNameInput.trim();
+    const pendingRole = attendeeRoleInput.trim();
+    const combined = pendingName
+      ? [...externalAttendees, pendingRole ? { name: pendingName, role: pendingRole } : { name: pendingName }]
+      : externalAttendees;
+    return sanitizeExternalAttendees(combined);
+  };
+
   const resolveFinalOutcome = (): ExecutionOutcome => {
     if (executionStatus !== 'Belum Dilaporkan') return executionStatus;
     if (checklist.length > 0) {
@@ -339,13 +420,15 @@ export default function InspectionReportModal({
       if (checklist.some(u => u.status === 'selesai')) return 'Terlaksana Sebagian';
     }
     const hasLink = reportLinks.some(l => Boolean(l.url.trim()));
+    const hasExternal = getEffectiveExternalAttendees().length > 0;
     if (
       markCompleted &&
       (resultSummary.trim() ||
         constraints.trim() ||
         conditionNotes.trim() ||
         conditionStatus !== 'Menunggu Dicek' ||
-        hasLink)
+        hasLink ||
+        hasExternal)
     ) {
       return 'Terlaksana Penuh';
     }
@@ -370,6 +453,8 @@ export default function InspectionReportModal({
       category === 'Meeting' || category === 'Survey' ? [] : checklist;
     const effectiveLinks =
       linksOverride !== undefined ? linksOverride : sanitizeReportLinks(reportLinks);
+    const effectiveExternalAttendees =
+      category !== 'Riksa Uji' ? getEffectiveExternalAttendees() : undefined;
 
     const issueUnitsText = effectiveChecklist
       .filter(u => u.status === 'kendala')
@@ -419,6 +504,9 @@ export default function InspectionReportModal({
       execution_status: finalOutcome,
       units_checklist: effectiveChecklist,
       result_summary: resultSummary.trim(),
+      ...(effectiveExternalAttendees !== undefined
+        ? { external_attendees: effectiveExternalAttendees }
+        : {}),
       links: effectiveLinks,
       constraints: constraints.trim(),
       ajay_status: conditionStatus,
@@ -488,6 +576,9 @@ export default function InspectionReportModal({
     try {
       const finalOutcome = resolveFinalOutcome();
       const payload = buildReportPayload(finalOutcome, links);
+      if (isNonRiksaUji && payload.external_attendees && payload.external_attendees.length > 0) {
+        rememberExternalAttendees(payload.external_attendees, schedule.client_name);
+      }
       const shouldComplete =
         schedule.status !== 'Completed' &&
         markCompleted &&
@@ -516,6 +607,9 @@ export default function InspectionReportModal({
       const finalOutcome =
         executionStatus === 'Belum Dilaporkan' ? 'Terlaksana Sebagian' : executionStatus;
       const payload = buildReportPayload(finalOutcome, links);
+      if (isNonRiksaUji && payload.external_attendees && payload.external_attendees.length > 0) {
+        rememberExternalAttendees(payload.external_attendees, schedule.client_name);
+      }
       await onSave(schedule.id, payload, false, nextEnd);
       onClose();
     } catch (err: any) {
@@ -538,6 +632,9 @@ export default function InspectionReportModal({
       const finalOutcome =
         executionStatus === 'Belum Dilaporkan' ? 'Terlaksana Sebagian' : executionStatus;
       const payload = buildReportPayload(finalOutcome, links);
+      if (isNonRiksaUji && payload.external_attendees && payload.external_attendees.length > 0) {
+        rememberExternalAttendees(payload.external_attendees, schedule.client_name);
+      }
       await onSave(schedule.id, payload, false);
       onClose();
       onCreateContinuation(schedule, payload, remainingDescriptions);
@@ -565,6 +662,7 @@ export default function InspectionReportModal({
   // Hitung nomor urut bagian secara dinamis sesuai bagian yang tampil
   let sectionNum = 1;
   const numOutcome = sectionNum++;
+  const numExternalAttendees = isNonRiksaUji ? sectionNum++ : 0;
   const numSummary = ui.showUnitsMode !== 'always' ? sectionNum++ : 0;
   const numUnits = ui.showUnitsMode !== 'hidden' ? sectionNum++ : 0;
   const numConstraints = sectionNum++;
@@ -667,6 +765,188 @@ export default function InspectionReportModal({
               </label>
             )}
           </div>
+
+          {/* Pihak Eksternal yang Menghadiri (Opsional, khusus kegiatan Non-Riksa Uji + Autofill) */}
+          {isNonRiksaUji && (
+            <div className="space-y-2.5 bg-slate-50/70 border border-slate-200 rounded-2xl p-3.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>{numExternalAttendees}. Pihak Eksternal yang Menghadiri (Opsional)</span>
+                </label>
+                {externalAttendees.length > 0 && (
+                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    {externalAttendees.length} orang
+                  </span>
+                )}
+              </div>
+
+              {externalAttendees.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {externalAttendees.map(att => (
+                    <span
+                      key={att.name.toLowerCase()}
+                      className="inline-flex items-center gap-1.5 bg-white border border-emerald-200 text-slate-800 rounded-xl px-2.5 py-1 text-xs shadow-2xs"
+                    >
+                      <span className="font-bold">{att.name}</span>
+                      {att.role && (
+                        <span className="text-[10.5px] text-slate-500 font-medium">
+                          · {att.role}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveExternalAttendee(att.name)}
+                        className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                        title={`Hapus ${att.name}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    type="text"
+                    value={attendeeNameInput}
+                    onFocus={() => {
+                      setShowAttendeeDropdown(true);
+                      setHighlightedSugIdx(-1);
+                    }}
+                    onBlur={() => {
+                      setTimeout(() => setShowAttendeeDropdown(false), 160);
+                    }}
+                    onChange={e => {
+                      setAttendeeNameInput(e.target.value);
+                      setShowAttendeeDropdown(true);
+                      setHighlightedSugIdx(-1);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'ArrowDown' && filteredAttendeeSuggestions.length > 0) {
+                        e.preventDefault();
+                        setShowAttendeeDropdown(true);
+                        setHighlightedSugIdx(prev =>
+                          prev < filteredAttendeeSuggestions.length - 1 ? prev + 1 : 0
+                        );
+                      } else if (e.key === 'ArrowUp' && filteredAttendeeSuggestions.length > 0) {
+                        e.preventDefault();
+                        setHighlightedSugIdx(prev =>
+                          prev > 0 ? prev - 1 : filteredAttendeeSuggestions.length - 1
+                        );
+                      } else if (e.key === 'Escape') {
+                        setShowAttendeeDropdown(false);
+                        setHighlightedSugIdx(-1);
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (
+                          showAttendeeDropdown &&
+                          highlightedSugIdx >= 0 &&
+                          filteredAttendeeSuggestions[highlightedSugIdx]
+                        ) {
+                          const picked = filteredAttendeeSuggestions[highlightedSugIdx];
+                          handleAddExternalAttendee(
+                            picked.name,
+                            attendeeRoleInput.trim() || picked.role || ''
+                          );
+                        } else if (attendeeNameInput.trim()) {
+                          handleAddExternalAttendee();
+                        }
+                      }
+                    }}
+                    placeholder="Nama pihak eksternal (ketik untuk autofill)..."
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
+                  />
+
+                  {showAttendeeDropdown && filteredAttendeeSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden max-h-52 overflow-y-auto">
+                      <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-100 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Saran Autofill (Klik untuk Tambah)
+                      </div>
+                      {filteredAttendeeSuggestions.map((sug, idx) => (
+                        <button
+                          key={`${sug.name.toLowerCase()}-${idx}`}
+                          type="button"
+                          onMouseDown={e => {
+                            e.preventDefault();
+                            handleAddExternalAttendee(
+                              sug.name,
+                              attendeeRoleInput.trim() || sug.role || ''
+                            );
+                          }}
+                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                            idx === highlightedSugIdx
+                              ? 'bg-emerald-50 text-emerald-900'
+                              : 'hover:bg-slate-50 text-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold block truncate">{sug.name}</span>
+                            {sug.role && (
+                              <span className="text-[10.5px] text-slate-500 block truncate">
+                                {sug.role}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded-md border shrink-0 ${
+                              sug.isSameClient
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-50 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {sug.sourceLabel}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <input
+                  type="text"
+                  value={attendeeRoleInput}
+                  onChange={e => setAttendeeRoleInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (attendeeNameInput.trim()) handleAddExternalAttendee();
+                    }
+                  }}
+                  placeholder="Jabatan / Instansi (opsional)"
+                  className="sm:w-48 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => handleAddExternalAttendee()}
+                  disabled={!attendeeNameInput.trim()}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Tambah
+                </button>
+              </div>
+
+              {quickAttendeeSuggestions.length > 0 && (
+                <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
+                  <span className="text-[10px] font-bold text-slate-400">Saran cepat:</span>
+                  {quickAttendeeSuggestions.map(sug => (
+                    <button
+                      key={sug.name.toLowerCase()}
+                      type="button"
+                      onClick={() => handleAddExternalAttendee(sug.name, sug.role || '')}
+                      className="text-[10.5px] font-semibold px-2.5 py-1 rounded-full bg-white hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 text-slate-700 cursor-pointer transition-colors"
+                    >
+                      + {sug.name}
+                      {sug.role ? ` (${sug.role})` : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Ringkasan Hasil (untuk Meeting, Survey, dan Kegiatan Lainnya) */}
           {ui.showUnitsMode !== 'always' && (

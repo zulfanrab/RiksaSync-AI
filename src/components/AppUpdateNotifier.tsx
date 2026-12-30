@@ -12,6 +12,7 @@ import {
   APP_VERSION,
   APP_VERSION_LABEL,
   SW_RELOADED_SESSION_KEY,
+  UPDATE_RELOAD_GUARD_KEY,
   getSeenAppVersion,
   markAppVersionSeen,
 } from '../lib/appVersion';
@@ -23,13 +24,28 @@ interface AppUpdateNotifierProps {
   onOpenGuide: () => void;
 }
 
+function wasRecentlyReloadedForVersion(version: string): boolean {
+  if (!version || typeof window === 'undefined') return false;
+  try {
+    const raw = sessionStorage.getItem(UPDATE_RELOAD_GUARD_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { version?: string; at?: number };
+    // Jika baru saja klik Muat Ulang untuk versi ini dalam 5 menit terakhir, tahan agar tidak loop
+    return parsed.version === version && Date.now() - Number(parsed.at || 0) < 5 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
 export default function AppUpdateNotifier({
   activeUser,
   onStartTour,
   onOpenGuide,
 }: AppUpdateNotifierProps) {
   const [swState, setSwState] = useState<'idle' | 'installing' | 'ready'>('idle');
+  const [remoteVersion, setRemoteVersion] = useState<string | null>(null);
   const [remoteUpdateLabel, setRemoteUpdateLabel] = useState<string | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
   const [showPostUpdateCard, setShowPostUpdateCard] = useState(false);
   const [didJustAutoReload, setDidJustAutoReload] = useState(false);
   const lastCheckRef = useRef<number>(0);
@@ -51,9 +67,20 @@ export default function AppUpdateNotifier({
         const res = await fetch(`/version.json?t=${now}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        if (data?.version && data.version !== APP_VERSION) {
+        const latestVer = typeof data?.version === 'string' ? data.version.trim() : '';
+        if (latestVer && latestVer !== APP_VERSION) {
+          if (wasRecentlyReloadedForVersion(latestVer)) return;
+          setRemoteVersion(latestVer);
           setRemoteUpdateLabel(data.label || 'terbaru');
           setSwState('ready');
+        } else if (latestVer && latestVer === APP_VERSION) {
+          // Sudah di versi terbaru: bersihkan guard & tutup banner bila ada
+          try {
+            sessionStorage.removeItem(UPDATE_RELOAD_GUARD_KEY);
+          } catch {
+            // ignore
+          }
+          setSwState('idle');
         }
       } catch {
         // Offline / tidak tersedia — abaikan diam-diam
@@ -109,29 +136,45 @@ export default function AppUpdateNotifier({
     onOpenGuide();
   };
 
-  const handleReloadForUpdate = () => {
-    if (typeof caches !== 'undefined') {
-      caches
-        .keys()
-        .then(keys =>
-          Promise.all(
-            keys
-              .filter(k => k !== 'aksarasync-scanner-models-v1')
-              .map(k => caches.delete(k))
-          )
-        )
-        .finally(() => window.location.reload());
-    } else {
+  const handleReloadForUpdate = async () => {
+    try {
+      if (remoteVersion) {
+        sessionStorage.setItem(
+          UPDATE_RELOAD_GUARD_KEY,
+          JSON.stringify({ version: remoteVersion, at: Date.now() }),
+        );
+      }
+      sessionStorage.setItem(SW_RELOADED_SESSION_KEY, '1');
+    } catch {
+      // ignore
+    }
+
+    try {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter(k => k !== 'aksarasync-scanner-models-v1')
+            .map(k => caches.delete(k)),
+        );
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(r => r.update().catch(() => {})));
+      }
+    } catch {
+      // ignore
+    } finally {
       window.location.reload();
     }
   };
 
   return (
     <>
-      {/* 1. Banner Live Update (saat deploy baru sedang diunduh / siap reload) */}
-      {swState !== 'idle' && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[90] w-[calc(100%-1.5rem)] max-w-md pointer-events-auto">
-          <div className="bg-slate-900 text-white border border-emerald-500/50 rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-3">
+      {/* 1. Banner Live Update (posisi pojok kanan bawah agar tidak menutupi tombol Navbar) */}
+      {swState !== 'idle' && !bannerDismissed && (
+        <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-[90] w-[calc(100%-1.5rem)] max-w-sm pointer-events-auto">
+          <div className="bg-slate-900 text-white border border-emerald-500/50 rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <RefreshCw
                 className={`h-4 w-4 text-emerald-400 shrink-0 ${
@@ -151,15 +194,25 @@ export default function AppUpdateNotifier({
                 </p>
               </div>
             </div>
-            {swState === 'ready' && (
+            <div className="flex items-center gap-1 shrink-0">
+              {swState === 'ready' && (
+                <button
+                  type="button"
+                  onClick={handleReloadForUpdate}
+                  className="text-[11px] font-extrabold bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 rounded-xl cursor-pointer active:scale-95 transition-all"
+                >
+                  Muat Ulang
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleReloadForUpdate}
-                className="text-[11px] font-extrabold bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 rounded-xl shrink-0 cursor-pointer active:scale-95 transition-all"
+                onClick={() => setBannerDismissed(true)}
+                className="p-1.5 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer transition-colors"
+                title="Tutup sementara"
               >
-                Muat Ulang
+                <X className="h-3.5 w-3.5" />
               </button>
-            )}
+            </div>
           </div>
         </div>
       )}

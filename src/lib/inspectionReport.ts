@@ -1,5 +1,6 @@
 import type {
   ConditionStatus,
+  ExternalAttendeeItem,
   InspectionReport,
   InspectionUnitCheck,
   Manpower,
@@ -14,6 +15,15 @@ import {
 
 export const SCHEDULE_META_URL_PREFIX = 'sys://schedule-meta/';
 const LOCAL_META_KEY = 'riksasync_schedule_meta_v1';
+const LOCAL_EXT_ATTENDEES_KEY = 'aksarasync_ext_attendees_v1';
+
+export interface ExternalAttendeeSuggestion {
+  name: string;
+  role?: string;
+  sourceLabel: string;
+  isSameClient: boolean;
+  priority: number;
+}
 
 export type ScheduleCategory = 'Riksa Uji' | 'Meeting' | 'Survey' | 'Lainnya';
 
@@ -239,6 +249,236 @@ export function sanitizeReportLinks(links?: ReportLinkItem[]): ReportLinkItem[] 
     .filter(item => Boolean(item.url));
 }
 
+export function sanitizeExternalAttendees(
+  items?: (ExternalAttendeeItem | string)[]
+): ExternalAttendeeItem[] {
+  if (!Array.isArray(items)) return [];
+  const map = new Map<string, ExternalAttendeeItem>();
+  for (const raw of items) {
+    const name =
+      typeof raw === 'string'
+        ? raw.trim()
+        : typeof raw?.name === 'string'
+          ? raw.name.trim()
+          : '';
+    if (!name || name === '-') continue;
+    const role =
+      typeof raw === 'object' && raw && typeof raw.role === 'string'
+        ? raw.role.trim()
+        : '';
+    const key = name.toLowerCase();
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, role ? { name, role } : { name });
+    } else if (!prev.role && role) {
+      map.set(key, { name: prev.name, role });
+    }
+  }
+  return Array.from(map.values());
+}
+
+export function formatExternalAttendeesText(items?: ExternalAttendeeItem[]): string {
+  return sanitizeExternalAttendees(items)
+    .map(item => (item.role ? `${item.name} (${item.role})` : item.name))
+    .join(', ');
+}
+
+interface StoredExternalAttendeeEntry {
+  name: string;
+  role?: string;
+  clientKey?: string;
+  updatedAt: number;
+}
+
+function readLocalExternalAttendees(): StoredExternalAttendeeEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(LOCAL_EXT_ATTENDEES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberExternalAttendees(
+  items: ExternalAttendeeItem[],
+  clientName?: string
+): void {
+  if (typeof window === 'undefined') return;
+  const clean = sanitizeExternalAttendees(items);
+  if (clean.length === 0) return;
+  try {
+    const now = Date.now();
+    const clientKey = (clientName || '').trim().toLowerCase();
+    const existing = readLocalExternalAttendees();
+    const byKey = new Map<string, StoredExternalAttendeeEntry>();
+    for (const entry of existing) {
+      if (!entry?.name) continue;
+      const k = `${entry.name.trim().toLowerCase()}::${(entry.clientKey || '').trim().toLowerCase()}`;
+      byKey.set(k, entry);
+    }
+    for (const item of clean) {
+      const k = `${item.name.toLowerCase()}::${clientKey}`;
+      byKey.set(k, {
+        name: item.name,
+        role: item.role || undefined,
+        clientKey: clientKey || undefined,
+        updatedAt: now,
+      });
+    }
+    const merged = Array.from(byKey.values())
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 100);
+    localStorage.setItem(LOCAL_EXT_ATTENDEES_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function buildExternalAttendeeSuggestions(
+  currentSchedule: Schedule,
+  allSchedules: Schedule[],
+  manpowerList: Manpower[]
+): ExternalAttendeeSuggestion[] {
+  const currentClientKey = (currentSchedule.client_name || '').trim().toLowerCase();
+  const byName = new Map<string, ExternalAttendeeSuggestion>();
+
+  const register = (
+    rawName: string | undefined | null,
+    rawRole: string | undefined | null,
+    sourceLabel: string,
+    isSameClient: boolean,
+    priority: number
+  ) => {
+    const name = (rawName || '').trim();
+    if (!name || name === '-' || name.length < 2) return;
+    const role = (rawRole || '').trim() || undefined;
+    const key = name.toLowerCase();
+    const existing = byName.get(key);
+    if (!existing) {
+      byName.set(key, { name, role, sourceLabel, isSameClient, priority });
+      return;
+    }
+    if (priority < existing.priority) {
+      byName.set(key, {
+        name,
+        role: role || existing.role,
+        sourceLabel,
+        isSameClient: isSameClient || existing.isSameClient,
+        priority,
+      });
+    } else if (!existing.role && role) {
+      byName.set(key, { ...existing, role });
+    }
+  };
+
+  // 1. PIC langsung dari jadwal saat ini
+  if (currentSchedule.pic_name?.trim()) {
+    register(
+      currentSchedule.pic_name,
+      currentSchedule.client_name?.trim()
+        ? `PIC ${currentSchedule.client_name.trim()}`
+        : 'PIC Klien',
+      'PIC Jadwal',
+      true,
+      1
+    );
+  }
+
+  // Urutkan jadwal terbaru dulu agar riwayat & jabatan terakhir diprioritaskan
+  const sortedSchedules = [...allSchedules].sort((a, b) =>
+    (b.start_date || '').localeCompare(a.start_date || '')
+  );
+
+  // 2. Riwayat pihak eksternal dari kegiatan klien yang sama
+  if (currentClientKey) {
+    for (const s of sortedSchedules) {
+      const sClientKey = (s.client_name || '').trim().toLowerCase();
+      if (sClientKey !== currentClientKey) continue;
+      const savedExt = sanitizeExternalAttendees(s.inspection_report?.external_attendees);
+      for (const att of savedExt) {
+        register(att.name, att.role, 'Riwayat Klien Ini', true, 2);
+      }
+    }
+  }
+
+  // 2b. Cache lokal browser untuk klien yang sama
+  const localHistory = readLocalExternalAttendees();
+  if (currentClientKey) {
+    for (const entry of localHistory) {
+      if ((entry.clientKey || '') === currentClientKey) {
+        register(entry.name, entry.role, 'Riwayat Klien Ini', true, 2);
+      }
+    }
+  }
+
+  // 3. PIC lain yang pernah tercatat untuk klien yang sama
+  if (currentClientKey) {
+    for (const s of sortedSchedules) {
+      const sClientKey = (s.client_name || '').trim().toLowerCase();
+      if (sClientKey !== currentClientKey) continue;
+      if (s.pic_name?.trim()) {
+        register(
+          s.pic_name,
+          s.client_name?.trim() ? `PIC ${s.client_name.trim()}` : 'PIC Klien',
+          'PIC Klien Ini',
+          true,
+          3
+        );
+      }
+    }
+  }
+
+  // 4. Riwayat pihak eksternal dari seluruh jadwal lain + cache lokal
+  for (const s of sortedSchedules) {
+    const savedExt = sanitizeExternalAttendees(s.inspection_report?.external_attendees);
+    for (const att of savedExt) {
+      register(
+        att.name,
+        att.role || (s.client_name?.trim() || undefined),
+        'Riwayat Eksternal',
+        false,
+        4
+      );
+    }
+  }
+  for (const entry of localHistory) {
+    register(entry.name, entry.role, 'Riwayat Eksternal', false, 4);
+  }
+
+  // 5. PIC dari klien-klien lain di seluruh jadwal (berguna untuk rapat gabungan / lintas instansi)
+  for (const s of sortedSchedules) {
+    if (s.pic_name?.trim()) {
+      register(
+        s.pic_name,
+        s.client_name?.trim() || 'PIC Klien',
+        'PIC Klien',
+        false,
+        5
+      );
+    }
+  }
+
+  // 6. Manpower berstatus eksternal / vendor
+  for (const mp of manpowerList) {
+    if (mp.status === 'external' || mp.kategori_tim === 'Eksternal') {
+      register(
+        mp.nama_lengkap?.trim() || mp.name,
+        mp.jabatan_resmi?.trim() || mp.role || 'Eksternal',
+        'Tim Eksternal',
+        false,
+        6
+      );
+    }
+  }
+
+  return Array.from(byName.values()).sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.name.localeCompare(b.name, 'id');
+  });
+}
+
 export interface ScheduleMetaFallback {
   hide_lead_expert?: boolean;
   inspection_report?: InspectionReport;
@@ -325,11 +565,15 @@ export function getInspectionProgress(schedule: Schedule, units: Unit[]) {
   const pendingUnits = Math.max(0, totalUnits - doneUnits - issueUnits);
   const status = report?.execution_status || 'Belum Dilaporkan';
   const hasLinks = sanitizeReportLinks(report?.links).length > 0;
+  const hasExternalAttendees =
+    normalizeScheduleCategory(schedule.agenda_type) !== 'Riksa Uji' &&
+    sanitizeExternalAttendees(report?.external_attendees).length > 0;
   const hasNotes = Boolean(
     report?.result_summary?.trim() ||
       report?.constraints?.trim() ||
       report?.ajay_notes?.trim() ||
-      hasLinks
+      hasLinks ||
+      hasExternalAttendees
   );
   const hasReport = Boolean(
     report &&
@@ -492,6 +736,8 @@ export function formatSingleReportWhatsapp(
   const doneCount = checklist.filter(u => u.status === 'selesai').length;
   const remainingCount = Math.max(0, checklist.length - doneCount);
   const links = sanitizeReportLinks(report.links);
+  const externalAttendees =
+    category !== 'Riksa Uji' ? sanitizeExternalAttendees(report.external_attendees) : [];
 
   const agendaLabel = getCustomAgendaLabel(schedule);
 
@@ -517,6 +763,9 @@ export function formatSingleReportWhatsapp(
   text += `⚙️ Kegiatan: ${agendaLabel}\n`;
   text += `📅 Tanggal: ${dateDisplay}\n`;
   text += `👥 Tim: ${formatTeamNames(schedule, manpowerList)}\n`;
+  if (externalAttendees.length > 0) {
+    text += `🤝 Pihak Eksternal: ${formatExternalAttendeesText(externalAttendees)}\n`;
+  }
   text += `📌 Status: ${statusEmoji} *${report.execution_status.toUpperCase()}${unitSummary}*\n`;
 
   if (report.result_summary?.trim()) {
@@ -672,6 +921,10 @@ export function formatPeriodTechnicalRecapWhatsapp(
     const report = s.inspection_report;
     const checklist = buildInitialChecklist(s, units);
     const links = sanitizeReportLinks(report?.links);
+    const externalAttendees =
+      normalizeScheduleCategory(s.agenda_type) !== 'Riksa Uji'
+        ? sanitizeExternalAttendees(report?.external_attendees)
+        : [];
     const statusIcon =
       prog.status === 'Terlaksana Penuh'
         ? '✅'
@@ -698,6 +951,9 @@ export function formatPeriodTechnicalRecapWhatsapp(
     text += `*${idx + 1}. ${statusIcon} ${s.client_name}*\n`;
     text += `   _${subTags}_\n`;
     text += `   Tim: ${formatTeamNames(s, manpowerList)}\n`;
+    if (externalAttendees.length > 0) {
+      text += `   Pihak Eksternal: ${formatExternalAttendeesText(externalAttendees)}\n`;
+    }
 
     if (isAllUnitsDoneClean) {
       text += `   Hasil: *Terlaksana Penuh (${prog.doneUnits}/${prog.totalUnits} Unit)* — ${formatCompletedUnitsInline(checklist)}\n`;

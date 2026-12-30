@@ -3,37 +3,61 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const APP_VERSION = '2026.12.30-wl1';
-export const APP_VERSION_LABEL = 'v2.5';
-export const APP_RELEASE_DATE = '30 Des 2026';
-export const APP_RELEASE_TITLE = 'Waiting List Anti-Lupa Unit & Tur Panduan Interaktif';
+interface AppVersionMeta {
+  version: string;
+  label: string;
+  releasedAt: string;
+  releasedAtLabel?: string;
+  title: string;
+}
+
+declare const __APP_VERSION_META__: AppVersionMeta | undefined;
+
+// Single-source-of-truth disuntikkan saat build dari public/version.json (vite.config.ts)
+// sehingga APP_VERSION selalu 100% identik dengan /version.json dan tidak pernah loop update.
+const VERSION_META: AppVersionMeta =
+  typeof __APP_VERSION_META__ !== 'undefined' && __APP_VERSION_META__?.version
+    ? __APP_VERSION_META__
+    : {
+        version: '2026.12.31-kdl2',
+        label: 'v2.6.1',
+        releasedAt: '2026-12-31',
+        releasedAtLabel: '31 Des 2026',
+        title: 'Kendala & Revisi Pro (PDF Resmi), Scanner HD v7.2, & PDF ke Word v2',
+      };
+
+export const APP_VERSION = VERSION_META.version;
+export const APP_VERSION_LABEL = VERSION_META.label;
+export const APP_RELEASE_DATE = VERSION_META.releasedAtLabel || VERSION_META.releasedAt;
+export const APP_RELEASE_TITLE = VERSION_META.title;
 
 export const APP_RELEASE_HIGHLIGHTS: { emoji: string; title: string; desc: string }[] = [
   {
+    emoji: '📊',
+    title: 'Kendala & Revisi Pro + Laporan PDF Resmi',
+    desc: 'Tabel kerja lega tanpa teks terpotong, panel detail tahapan per kendala, papan progres Kanban, dan ekspor PDF korporat siap presentasi.',
+  },
+  {
+    emoji: '📷',
+    title: 'Scanner Dokumen HD & Filter Halus v7.2',
+    desc: 'Kamera jepret resolusi tinggi, auto-crop lebih presisi, serta filter Magic Color anti-bintik dengan penghilang bayangan lebih mulus.',
+  },
+  {
+    emoji: '📝',
+    title: 'PDF ke Word v2, Gabung & Hapus Halaman PDF',
+    desc: 'Konversi PDF ke Word menjaga kop surat, tabel, dan watermark tetap rapi — plus gabung beberapa PDF dan hapus halaman tertentu.',
+  },
+  {
     emoji: '📥',
-    title: 'Waiting List (Antrean PO)',
-    desc: 'Simpan permintaan klien & daftar unit sebelum masuk tanggal fix. Plot 1 klik ke Draft atau Scheduled — nol risiko unit PO kelewat.',
-  },
-  {
-    emoji: '🎮',
-    title: 'Tur Praktik Ala Game',
-    desc: 'Panduan langkah-demi-langkah langsung di tombol asli aplikasi. Bisa lewati bab yang sudah hafal, dan ulangi kapan saja lewat ikon "?".',
-  },
-  {
-    emoji: '📄',
-    title: 'Surat Tugas + TTD Digital & Folder Pilihan',
-    desc: 'Lampiran SPPD auto-OFF, pasang TTD/stempel digital langsung di Word & PDF, dan simpan langsung ke folder lokal pilihan.',
-  },
-  {
-    emoji: '📖',
-    title: 'Panduan Lengkap Hulu ke Hilir',
-    desc: 'Buku panduan baru fokus alur Jadwal → Surat Tugas → Hasil Riksa → Kendala, dipisah rapi dengan menu pendukung & Akses Cepat.',
+    title: 'Waiting List Anti-Lupa Unit & Tur Praktik',
+    desc: 'Simpan permintaan PO klien sebelum masuk kalender fix, lengkap dengan autofill klien & alat serta tur panduan interaktif.',
   },
 ];
 
 const SEEN_VERSION_KEY = 'aksarasync_seen_version_v1';
 const COMPLETED_TOUR_KEY = 'aksarasync_tour_completed_v1';
 export const SW_RELOADED_SESSION_KEY = 'aksarasync_sw_reloaded';
+export const UPDATE_RELOAD_GUARD_KEY = 'aksarasync_update_reload_guard_v1';
 
 export function getSeenAppVersion(): string {
   if (typeof window === 'undefined') return '';
