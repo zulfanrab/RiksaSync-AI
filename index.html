@@ -59,6 +59,17 @@
             hadController = true;
             return;
           }
+          // Jangan paksa reload saat user sedang mengetik di modal Hasil Riksa / Hasil Kegiatan
+          let hasActiveEditor = Boolean(window.__aksarasyncEditingReport);
+          if (!hasActiveEditor) {
+            try {
+              hasActiveEditor = Boolean(sessionStorage.getItem('aksarasync_active_report_modal_v1'));
+            } catch (e) {}
+          }
+          if (hasActiveEditor) {
+            emitSwState('ready');
+            return;
+          }
           if (!refreshing) {
             refreshing = true;
             try { sessionStorage.setItem('aksarasync_sw_reloaded', '1'); } catch (e) {}

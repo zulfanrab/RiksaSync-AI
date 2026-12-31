@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Calendar as CalendarIcon, 
   ChevronLeft, 
@@ -36,6 +36,7 @@ import autoTable from 'jspdf-autotable';
 import SuratTugasModal from './SuratTugasModal';
 import InspectionReportModal from './InspectionReportModal';
 import WaitingListPanel from './WaitingListPanel';
+import { getActiveReportModalRecovery } from '../lib/reportDraftStorage';
 import {
   computeWaitingListProgress,
   formatYearMonthId,
@@ -168,6 +169,19 @@ export default function CalendarView({
   const [agendaTypeFilter, setAgendaTypeFilter] = useState<'ALL' | 'Riksa Uji' | 'Meeting' | 'Survey' | 'Lainnya'>('ALL');
   const [suratTugasModalSchedule, setSuratTugasModalSchedule] = useState<Schedule | null>(null);
   const [reportModalSchedule, setReportModalSchedule] = useState<Schedule | null>(null);
+  const didRecoverReportRef = useRef(false);
+
+  // Pulihkan modal Hasil Riksa / Kegiatan secara otomatis bila browser HP sempat reload/discard tab saat pindah aplikasi
+  useEffect(() => {
+    if (didRecoverReportRef.current || schedules.length === 0 || !onSaveInspectionReport) return;
+    didRecoverReportRef.current = true;
+    const pendingId = getActiveReportModalRecovery('calendar');
+    if (!pendingId) return;
+    const target = schedules.find(s => s.id === pendingId);
+    if (target) {
+      setReportModalSchedule(target);
+    }
+  }, [schedules, onSaveInspectionReport]);
 
   const openDateDetail = (dateStr: string, focusScheduleId?: string | null) => {
     onSelectDate(dateStr);
@@ -2715,6 +2729,7 @@ export default function CalendarView({
           units={units}
           manpowerList={manpowerList}
           activeUser={activeUser}
+          recoverySource="calendar"
           onClose={() => setReportModalSchedule(null)}
           onSave={onSaveInspectionReport}
           onCreateContinuation={onCreateContinuationSchedule}

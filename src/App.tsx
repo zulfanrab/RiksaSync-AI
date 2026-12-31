@@ -42,6 +42,7 @@ const TabLoadingFallback = () => (
 import { safeIsoDate, toWibDate, getWibTimeParts, getWibDayOfWeek } from './lib/dateUtils';
 import { sendPushNotification, formatScheduleNotification } from './lib/pushNotifier';
 import { useBackdropDismiss } from './lib/useBackdropDismiss';
+import { getActiveReportModalRecovery } from './lib/reportDraftStorage';
 import {
   SCHEDULE_META_URL_PREFIX,
   ScheduleMetaFallback,
@@ -225,6 +226,7 @@ export default function App() {
       const tabParam = new URLSearchParams(window.location.search).get('tab');
       if (tabParam === 'meeting') return 'meeting';
       if (tabParam === 'scanner') return 'scanner';
+      if (getActiveReportModalRecovery('kendala')) return 'kendala';
     }
     return 'calendar';
   });
@@ -582,8 +584,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       } else {
         const ta = document.createElement('textarea');
         ta.value = text;
+        ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
         ta.style.left = '-9999px';
+        ta.style.fontSize = '16px';
         document.body.appendChild(ta);
         ta.focus();
         ta.select();

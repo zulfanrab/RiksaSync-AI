@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   ClipboardCheck,
@@ -22,6 +22,7 @@ import {
   ExternalLink,
   FileText,
   Users,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   ConditionStatus,
@@ -61,6 +62,15 @@ import {
 import { normalizeSafeUrl } from '../lib/meetingLinks';
 import { toWibDate } from '../lib/dateUtils';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
+import {
+  clearActiveReportModalRecovery,
+  clearReportDraft,
+  loadReportDraft,
+  saveReportDraft,
+  setActiveReportModalRecovery,
+  type InspectionReportDraftData,
+  type ReportRecoverySource,
+} from '../lib/reportDraftStorage';
 
 interface InspectionReportModalProps {
   isOpen: boolean;
@@ -69,6 +79,7 @@ interface InspectionReportModalProps {
   units: Unit[];
   manpowerList: Manpower[];
   activeUser?: string | null;
+  recoverySource?: ReportRecoverySource;
   onClose: () => void;
   onSave: (
     scheduleId: string,
@@ -117,6 +128,7 @@ export default function InspectionReportModal({
   units,
   manpowerList,
   activeUser,
+  recoverySource = 'calendar',
   onClose,
   onSave,
   onCreateContinuation,
@@ -148,62 +160,278 @@ export default function InspectionReportModal({
   const [isSaving, setIsSaving] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const backdropProps = useBackdropDismiss(onClose, !isSaving);
+  const [restoredDraftInfo, setRestoredDraftInfo] = useState<{
+    updatedAt: number;
+    serverIsNewer: boolean;
+  } | null>(null);
 
-  useEffect(() => {
-    if (!isOpen || !schedule) return;
-    const existing = schedule.inspection_report;
-    const initialOutcome = existing?.execution_status || 'Belum Dilaporkan';
-    const initialList = buildInitialChecklist(schedule, units);
-    const initialLinks = sanitizeReportLinks(existing?.links);
-    const initialAttendees =
-      normalizeScheduleCategory(schedule.agenda_type) !== 'Riksa Uji'
-        ? sanitizeExternalAttendees(existing?.external_attendees)
-        : [];
-    setExecutionStatus(initialOutcome);
-    setChecklist(initialList);
-    setExternalAttendees(initialAttendees);
-    setAttendeeNameInput('');
-    setAttendeeRoleInput('');
+  const initializedScheduleIdRef = useRef<string | null>(null);
+  const baselineJsonRef = useRef<string>('');
+  const skipDraftSaveRef = useRef(false);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestDraftCtxRef = useRef<{
+    scheduleId: string;
+    baseReportedAt: string;
+    data: InspectionReportDraftData;
+  } | null>(null);
+
+  const buildBaselineData = useCallback(
+    (target: Schedule): InspectionReportDraftData => {
+      const existing = target.inspection_report;
+      const initialOutcome = existing?.execution_status || 'Belum Dilaporkan';
+      const initialList = buildInitialChecklist(target, units);
+      const initialLinks = sanitizeReportLinks(existing?.links);
+      const initialAttendees =
+        normalizeScheduleCategory(target.agenda_type) !== 'Riksa Uji'
+          ? sanitizeExternalAttendees(existing?.external_attendees)
+          : [];
+      const initialIssueHint = [
+        existing?.constraints || '',
+        ...initialList.filter(u => u.status === 'kendala').map(u => `${u.name} ${u.note || ''}`),
+        existing?.ajay_notes || '',
+      ].join(' ');
+      return {
+        executionStatus: initialOutcome,
+        checklist: initialList,
+        externalAttendees: initialAttendees,
+        attendeeNameInput: '',
+        attendeeRoleInput: '',
+        resultSummary: existing?.result_summary || '',
+        reportLinks: initialLinks,
+        showOptionalUnits: initialList.length > 0,
+        constraints: existing?.constraints || '',
+        conditionStatus: existing?.ajay_status || 'Menunggu Dicek',
+        conditionNotes: existing?.ajay_notes || '',
+        kendalaStatus:
+          existing?.kendala_status ||
+          (existing?.ajay_status === 'Selesai'
+            ? 'Selesai'
+            : existing?.ajay_status === 'Sedang Dikondisikan'
+              ? 'Proses'
+              : 'Belum'),
+        kendalaFollowupType:
+          existing?.kendala_followup_type || inferFollowupType(initialIssueHint),
+        kendalaStatusTouched: Boolean(existing?.kendala_status),
+        followupTouched: Boolean(existing?.kendala_followup_type),
+        markCompleted:
+          target.status !== 'Completed' &&
+          (initialOutcome === 'Terlaksana Penuh' ||
+            initialOutcome === 'Belum Dilaporkan'),
+      };
+    },
+    [units]
+  );
+
+  const applyDraftDataToState = useCallback((d: InspectionReportDraftData) => {
+    setExecutionStatus(d.executionStatus);
+    setChecklist(d.checklist);
+    setExternalAttendees(d.externalAttendees);
+    setAttendeeNameInput(d.attendeeNameInput || '');
+    setAttendeeRoleInput(d.attendeeRoleInput || '');
     setShowAttendeeDropdown(false);
     setHighlightedSugIdx(-1);
-    setResultSummary(existing?.result_summary || '');
-    setReportLinks(initialLinks);
-    // Untuk kegiatan Lainnya, buka dropdown daftar unit hanya jika memang sudah ada data unit tersimpan
-    setShowOptionalUnits(initialList.length > 0);
-    setConstraints(existing?.constraints || '');
-    setConditionStatus(existing?.ajay_status || 'Menunggu Dicek');
-    setConditionNotes(existing?.ajay_notes || '');
-    const initialIssueHint = [
-      existing?.constraints || '',
-      ...initialList.filter(u => u.status === 'kendala').map(u => `${u.name} ${u.note || ''}`),
-      existing?.ajay_notes || '',
-    ].join(' ');
-    setKendalaStatus(
-      existing?.kendala_status ||
-        (existing?.ajay_status === 'Selesai'
-          ? 'Selesai'
-          : existing?.ajay_status === 'Sedang Dikondisikan'
-            ? 'Proses'
-            : 'Belum')
-    );
-    setKendalaFollowupType(
-      existing?.kendala_followup_type || inferFollowupType(initialIssueHint)
-    );
-    setKendalaStatusTouched(Boolean(existing?.kendala_status));
-    setFollowupTouched(Boolean(existing?.kendala_followup_type));
+    setResultSummary(d.resultSummary || '');
+    setReportLinks(d.reportLinks || []);
+    setShowOptionalUnits(Boolean(d.showOptionalUnits || (d.checklist && d.checklist.length > 0)));
+    setConstraints(d.constraints || '');
+    setConditionStatus(d.conditionStatus || 'Menunggu Dicek');
+    setConditionNotes(d.conditionNotes || '');
+    setKendalaStatus(d.kendalaStatus || 'Belum');
+    setKendalaFollowupType(d.kendalaFollowupType || 'Perbaikan Teknis');
+    setKendalaStatusTouched(Boolean(d.kendalaStatusTouched));
+    setFollowupTouched(Boolean(d.followupTouched));
     setNewUnitName('');
     setNewUnitQty(1);
     setExpandedGroups({});
-    // Hanya otomatis centang Completed jika belum Completed & bukan Tertunda/Terlaksana Sebagian (agar jadwal 2 hari tidak tertutup prematur di hari ke-1)
-    setMarkCompleted(
-      schedule.status !== 'Completed' &&
-        (initialOutcome === 'Terlaksana Penuh' ||
-          initialOutcome === 'Belum Dilaporkan')
-    );
+    setMarkCompleted(Boolean(d.markCompleted));
     setErrorMsg(null);
     setIsCopied(false);
-  }, [isOpen, schedule, units]);
+  }, []);
+
+  const flushDraftNow = useCallback(() => {
+    if (skipDraftSaveRef.current) return;
+    const ctx = latestDraftCtxRef.current;
+    if (!ctx) return;
+    try {
+      const currentJson = JSON.stringify(ctx.data);
+      if (currentJson === baselineJsonRef.current) {
+        clearReportDraft(ctx.scheduleId);
+      } else {
+        saveReportDraft(ctx.scheduleId, ctx.baseReportedAt, ctx.data);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleUserClose = useCallback(() => {
+    if (isSaving) return;
+    flushDraftNow();
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    clearActiveReportModalRecovery(recoverySource);
+    onClose();
+  }, [isSaving, flushDraftNow, recoverySource, onClose]);
+
+  const backdropProps = useBackdropDismiss(handleUserClose, !isSaving);
+
+  // Inisialisasi HANYA 1x per sesi modal schedule.id agar sync latar belakang / pindah tab tidak pernah mereset ketikan user
+  useEffect(() => {
+    if (!isOpen || !schedule) {
+      initializedScheduleIdRef.current = null;
+      latestDraftCtxRef.current = null;
+      setRestoredDraftInfo(null);
+      if (typeof window !== 'undefined') {
+        (window as any).__aksarasyncEditingReport = false;
+      }
+      return;
+    }
+
+    if (initializedScheduleIdRef.current === schedule.id) {
+      return;
+    }
+
+    initializedScheduleIdRef.current = schedule.id;
+    skipDraftSaveRef.current = false;
+
+    const latestSchedule = allSchedules.find(s => s.id === schedule.id) || schedule;
+    const baseline = buildBaselineData(latestSchedule);
+    baselineJsonRef.current = JSON.stringify(baseline);
+
+    const existingDraft = loadReportDraft(schedule.id);
+    if (existingDraft) {
+      const draftJson = JSON.stringify(existingDraft.data);
+      if (draftJson !== baselineJsonRef.current) {
+        applyDraftDataToState(existingDraft.data);
+        const serverReportedAt = latestSchedule.inspection_report?.reported_at || '';
+        setRestoredDraftInfo({
+          updatedAt: existingDraft.updatedAt,
+          serverIsNewer: Boolean(
+            serverReportedAt &&
+              existingDraft.baseReportedAt &&
+              serverReportedAt > existingDraft.baseReportedAt
+          ),
+        });
+      } else {
+        clearReportDraft(schedule.id);
+        applyDraftDataToState(baseline);
+        setRestoredDraftInfo(null);
+      }
+    } else {
+      applyDraftDataToState(baseline);
+      setRestoredDraftInfo(null);
+    }
+
+    setActiveReportModalRecovery(recoverySource, schedule.id);
+  }, [
+    isOpen,
+    schedule,
+    allSchedules,
+    recoverySource,
+    buildBaselineData,
+    applyDraftDataToState,
+  ]);
+
+  // Simpan draf otomatis secara ringan (debounce 350ms agar mengetik super mulus, plus flush instan saat pindah tab/app)
+  useEffect(() => {
+    if (!isOpen || !schedule || initializedScheduleIdRef.current !== schedule.id) return;
+    if (skipDraftSaveRef.current) return;
+
+    const currentSchedule = allSchedules.find(s => s.id === schedule.id) || schedule;
+    latestDraftCtxRef.current = {
+      scheduleId: schedule.id,
+      baseReportedAt: currentSchedule.inspection_report?.reported_at || '',
+      data: {
+        executionStatus,
+        checklist,
+        externalAttendees,
+        attendeeNameInput,
+        attendeeRoleInput,
+        resultSummary,
+        reportLinks,
+        showOptionalUnits,
+        constraints,
+        conditionStatus,
+        conditionNotes,
+        kendalaStatus,
+        kendalaFollowupType,
+        kendalaStatusTouched,
+        followupTouched,
+        markCompleted,
+      },
+    };
+
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      flushDraftNow();
+    }, 350);
+
+    return () => {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+    };
+  }, [
+    isOpen,
+    schedule,
+    allSchedules,
+    executionStatus,
+    checklist,
+    externalAttendees,
+    attendeeNameInput,
+    attendeeRoleInput,
+    resultSummary,
+    reportLinks,
+    showOptionalUnits,
+    constraints,
+    conditionStatus,
+    conditionNotes,
+    kendalaStatus,
+    kendalaFollowupType,
+    kendalaStatusTouched,
+    followupTouched,
+    markCompleted,
+    flushDraftNow,
+  ]);
+
+  // Segera amankan ketikan saat user pindah tab browser / pindah ke WhatsApp / layar dikunci
+  useEffect(() => {
+    if (!isOpen || !schedule) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDraftNow();
+      }
+    };
+    const handlePageHide = () => {
+      flushDraftNow();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+    };
+  }, [isOpen, schedule, flushDraftNow]);
+
+  const liveSchedule = useMemo(() => {
+    if (!schedule) return null;
+    return allSchedules.find(s => s.id === schedule.id) || schedule;
+  }, [allSchedules, schedule]);
+
+  const handleResetToSaved = () => {
+    if (!liveSchedule) return;
+    clearReportDraft(liveSchedule.id);
+    const baseline = buildBaselineData(liveSchedule);
+    baselineJsonRef.current = JSON.stringify(baseline);
+    applyDraftDataToState(baseline);
+    setRestoredDraftInfo(null);
+  };
 
   const stats = useMemo(() => {
     const total = checklist.length;
@@ -439,7 +667,8 @@ export default function InspectionReportModal({
     outcomeOverride?: ExecutionOutcome,
     linksOverride?: ReportLinkItem[]
   ): InspectionReport => {
-    const existing = schedule.inspection_report;
+    const activeSched = liveSchedule || schedule;
+    const existing = activeSched.inspection_report;
     const nowIso = new Date().toISOString();
     const todayIso = toWibDate(new Date());
     const userLabel = activeUser || 'Tim Lapangan';
@@ -547,8 +776,10 @@ export default function InspectionReportModal({
       try {
         const ta = document.createElement('textarea');
         ta.value = text;
+        ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
         ta.style.left = '-9999px';
+        ta.style.fontSize = '16px';
         document.body.appendChild(ta);
         ta.select();
         ok = document.execCommand('copy');
@@ -584,6 +815,13 @@ export default function InspectionReportModal({
         markCompleted &&
         finalOutcome !== 'Tertunda';
       await onSave(schedule.id, payload, shouldComplete);
+      skipDraftSaveRef.current = true;
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      clearReportDraft(schedule.id);
+      clearActiveReportModalRecovery(recoverySource);
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Gagal menyimpan catatan hasil kegiatan.');
@@ -611,6 +849,13 @@ export default function InspectionReportModal({
         rememberExternalAttendees(payload.external_attendees, schedule.client_name);
       }
       await onSave(schedule.id, payload, false, nextEnd);
+      skipDraftSaveRef.current = true;
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      clearReportDraft(schedule.id);
+      clearActiveReportModalRecovery(recoverySource);
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Gagal memperpanjang tanggal jadwal.');
@@ -636,6 +881,13 @@ export default function InspectionReportModal({
         rememberExternalAttendees(payload.external_attendees, schedule.client_name);
       }
       await onSave(schedule.id, payload, false);
+      skipDraftSaveRef.current = true;
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      clearReportDraft(schedule.id);
+      clearActiveReportModalRecovery(recoverySource);
       onClose();
       onCreateContinuation(schedule, payload, remainingDescriptions);
     } catch (err: any) {
@@ -669,9 +921,11 @@ export default function InspectionReportModal({
   const numLinks = sectionNum++;
   const numCondition = sectionNum++;
 
+  const displaySchedule = liveSchedule || schedule;
+
   return (
     <div
-      className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+      className="fixed inset-0 z-[70] bg-slate-900/65 sm:backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
       {...backdropProps}
     >
       <form
@@ -690,12 +944,12 @@ export default function InspectionReportModal({
                 {ui.modalTitle}
               </h3>
               <p className="text-xs font-bold text-emerald-700 truncate mt-0.5">
-                {schedule.client_name}
+                {displaySchedule.client_name}
               </p>
               <p className="text-[11px] text-slate-500 font-medium">
-                {agendaLabel} · 📅 {schedule.start_date}
-                {schedule.end_date && schedule.end_date !== schedule.start_date
-                  ? ` s.d. ${schedule.end_date}`
+                {agendaLabel} · 📅 {displaySchedule.start_date}
+                {displaySchedule.end_date && displaySchedule.end_date !== displaySchedule.start_date
+                  ? ` s.d. ${displaySchedule.end_date}`
                   : ''}
               </p>
             </div>
@@ -704,7 +958,7 @@ export default function InspectionReportModal({
           <button
             type="button"
             disabled={isSaving}
-            onClick={onClose}
+            onClick={handleUserClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
           >
             <X className="h-5 w-5" />
@@ -713,6 +967,35 @@ export default function InspectionReportModal({
 
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
+          {restoredDraftInfo && (
+            <div
+              className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                restoredDraftInfo.serverIsNewer
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <span className="font-extrabold block">
+                  {restoredDraftInfo.serverIsNewer
+                    ? 'Draf ketikan lokal dipulihkan (ada pembaruan terbaru di server)'
+                    : 'Draf ketikan tersimpan otomatis dipulihkan'}
+                </span>
+                <span className="text-[11px] opacity-80 block">
+                  Aman saat berpindah tab/aplikasi sebelum menekan Simpan Catatan.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetToSaved}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Muat Data Tersimpan</span>
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
               {errorMsg}
@@ -857,7 +1140,7 @@ export default function InspectionReportModal({
                       }
                     }}
                     placeholder="Nama pihak eksternal (ketik untuk autofill)..."
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
                   />
 
                   {showAttendeeDropdown && filteredAttendeeSuggestions.length > 0 && (
@@ -916,7 +1199,7 @@ export default function InspectionReportModal({
                     }
                   }}
                   placeholder="Jabatan / Instansi (opsional)"
-                  className="sm:w-48 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
+                  className="sm:w-48 bg-white border border-slate-200 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-emerald-500 font-medium"
                 />
 
                 <button
@@ -960,7 +1243,7 @@ export default function InspectionReportModal({
                 value={resultSummary}
                 onChange={e => setResultSummary(e.target.value)}
                 placeholder={ui.summaryPlaceholder}
-                className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium leading-relaxed"
+                className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium leading-relaxed"
               />
             </div>
           )}
@@ -1162,7 +1445,7 @@ export default function InspectionReportModal({
                                 value={u.note || ''}
                                 onChange={e => setUnitNote(u.id, e.target.value)}
                                 placeholder="Catatan singkat unit ini (opsional)"
-                                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-700 focus:outline-none focus:border-emerald-500"
+                                className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-base sm:text-[11px] text-slate-700 focus:outline-none focus:border-emerald-500"
                               />
                             </div>
                           ))}
@@ -1187,7 +1470,7 @@ export default function InspectionReportModal({
                   }
                 }}
                 placeholder="Tambah unit tambahan di lokasi..."
-                className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500"
+                className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-emerald-500"
               />
               <div className="flex items-center bg-white border border-slate-200 rounded-xl px-2 gap-1 shrink-0">
                 <span className="text-[9px] font-extrabold text-slate-400 uppercase">Qty</span>
@@ -1197,7 +1480,7 @@ export default function InspectionReportModal({
                   max={100}
                   value={newUnitQty}
                   onChange={e => setNewUnitQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="w-10 text-center text-xs font-extrabold text-slate-800 focus:outline-none"
+                  className="w-10 text-center text-base sm:text-xs font-extrabold text-slate-800 focus:outline-none"
                 />
               </div>
               <button
@@ -1282,14 +1565,14 @@ export default function InspectionReportModal({
                 }
               }}
               placeholder={ui.constraintsPlaceholder}
-              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium"
+              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-emerald-500 resize-y font-medium"
             />
 
             {/* Sinkronisasi Otomatis ke Database Kendala & Revisi */}
             {(stats.issues > 0 ||
               Boolean(constraints.trim()) ||
               executionStatus === 'Tertunda' ||
-              Boolean(schedule.inspection_report?.kendala_status)) && (
+              Boolean(displaySchedule.inspection_report?.kendala_status)) && (
               <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-[11px] font-extrabold text-amber-900 flex items-center gap-1.5">
@@ -1395,7 +1678,7 @@ export default function InspectionReportModal({
                         value={link.label}
                         onChange={e => handleUpdateLinkRow(idx, { label: e.target.value })}
                         placeholder={`Judul link #${idx + 1} (opsional)`}
-                        className="sm:w-44 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-sky-500 font-medium"
+                        className="sm:w-44 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-sky-500 font-medium"
                       />
                       <div className="flex-1 flex items-center gap-1.5 min-w-0">
                         <input
@@ -1403,7 +1686,7 @@ export default function InspectionReportModal({
                           value={link.url}
                           onChange={e => handleUpdateLinkRow(idx, { url: e.target.value })}
                           placeholder="https://drive.google.com/..."
-                          className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-sky-500 font-medium"
+                          className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-sky-500 font-medium"
                         />
                         {previewUrl && (
                           <a
@@ -1472,15 +1755,15 @@ export default function InspectionReportModal({
               value={conditionNotes}
               onChange={e => setConditionNotes(e.target.value)}
               placeholder={ui.notesPlaceholder}
-              className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-indigo-500 resize-y font-medium"
+              className="w-full bg-white border border-indigo-200 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-800 focus:outline-none focus:border-indigo-500 resize-y font-medium"
             />
 
-            {schedule.inspection_report?.reported_by && (
+            {displaySchedule.inspection_report?.reported_by && (
               <p className="text-[10px] text-slate-500 font-medium">
                 Terakhir dilaporkan oleh{' '}
-                <strong>{schedule.inspection_report.reported_by}</strong>
-                {schedule.inspection_report.conditioned_by
-                  ? ` · Dikondisikan oleh ${schedule.inspection_report.conditioned_by}`
+                <strong>{displaySchedule.inspection_report.reported_by}</strong>
+                {displaySchedule.inspection_report.conditioned_by
+                  ? ` · Dikondisikan oleh ${displaySchedule.inspection_report.conditioned_by}`
                   : ''}
               </p>
             )}
@@ -1511,7 +1794,7 @@ export default function InspectionReportModal({
             <button
               type="button"
               disabled={isSaving}
-              onClick={onClose}
+              onClick={handleUserClose}
               className="flex-1 sm:flex-initial px-4 py-2.5 sm:py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
             >
               Tutup

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -66,6 +66,7 @@ import {
 } from '../lib/kendalaEngine';
 import { isInternalManpower } from '../lib/manpowerFilter';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
+import { getActiveReportModalRecovery } from '../lib/reportDraftStorage';
 import { toWibDate } from '../lib/dateUtils';
 import InspectionReportModal from './InspectionReportModal';
 import KendalaDetailDrawer from './kendala/KendalaDetailDrawer';
@@ -157,6 +158,19 @@ export default function KendalaModule({
 
   // Buka InspectionReportModal langsung dari drawer/baris kendala
   const [reportModalSchedule, setReportModalSchedule] = useState<Schedule | null>(null);
+  const didRecoverReportRef = useRef(false);
+
+  // Pulihkan modal Hasil Riksa / Kegiatan bila browser HP sempat reload saat pindah tab/aplikasi
+  useEffect(() => {
+    if (didRecoverReportRef.current || schedules.length === 0) return;
+    didRecoverReportRef.current = true;
+    const pendingId = getActiveReportModalRecovery('kendala');
+    if (!pendingId) return;
+    const target = schedules.find(s => s.id === pendingId);
+    if (target) {
+      setReportModalSchedule(target);
+    }
+  }, [schedules]);
 
   // Create / Edit Modal state
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -601,8 +615,10 @@ export default function KendalaModule({
       try {
         const ta = document.createElement('textarea');
         ta.value = text;
+        ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
         ta.style.left = '-9999px';
+        ta.style.fontSize = '16px';
         document.body.appendChild(ta);
         ta.select();
         ok = document.execCommand('copy');
@@ -2481,6 +2497,7 @@ export default function KendalaModule({
         units={units}
         manpowerList={manpowerList}
         activeUser={activeUser}
+        recoverySource="kendala"
         onClose={() => setReportModalSchedule(null)}
         onSave={onSaveInspectionReport}
         onCreateContinuation={onCreateContinuationSchedule}

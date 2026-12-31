@@ -17,6 +17,18 @@ html, body, #root {
   background-color: #F8FAFB !important;
   color: #0f172a !important;
   color-scheme: only light !important;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  touch-action: manipulation;
+}
+
+/* Mencegah browser HP (iOS Safari / Android WebView) otomatis nge-zoom saat tap atau copy-paste di input/textarea */
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
 }
 
 /* Force Light Theme Overrides against Android TV WebView / Chromium Force-Dark algorithm */
