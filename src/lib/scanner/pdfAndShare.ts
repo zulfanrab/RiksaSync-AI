@@ -205,7 +205,12 @@ export async function exportPagesAsJpg(params: {
     throw new Error('Tidak ada halaman untuk diekspor.');
   }
 
-  const stem = baseFileName.replace(/\.(pdf|jpg|jpeg|zip)$/i, '') || 'Dokumen_Scan';
+  const stem =
+    baseFileName
+      .replace(/\.(pdf|jpg|jpeg|zip)$/i, '')
+      .replace(/[_<>:"/\\|?*]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Dokumen Scan';
   const qMeta = getQualityPresetMeta(quality);
 
   if (pageBlobs.length === 1) {
@@ -234,7 +239,7 @@ export async function exportPagesAsJpg(params: {
       qMeta.targetMaxBytes
     );
     const pad = String(i + 1).padStart(2, '0');
-    zip.file(`${stem}_Hal_${pad}.jpg`, encoded.bytes);
+    zip.file(`${stem} Hal ${pad}.jpg`, encoded.bytes);
   }
 
   onProgress?.(95, 'Mengemas gambar JPG ke ZIP...');
@@ -243,14 +248,19 @@ export async function exportPagesAsJpg(params: {
     mimeType: 'application/zip',
     compression: 'STORE',
   }) as Blob;
-  const fileName = `${stem}_JPG_${pageBlobs.length}Hal.zip`;
+  const fileName = `${stem} JPG ${pageBlobs.length} Hal.zip`;
   saveAs(zipBlob, fileName);
   onProgress?.(100, 'Paket JPG selesai diunduh.');
   return { fileName, count: pageBlobs.length };
 }
 
 export function downloadBlobFile(blob: Blob, fileName: string): void {
-  saveAs(blob, fileName);
+  const cleanName =
+    (fileName || 'Dokumen Scan.pdf')
+      .replace(/[_<>:"/\\|?*]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Dokumen Scan.pdf';
+  saveAs(blob, cleanName);
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -307,8 +317,10 @@ async function copyTextQuietly(text: string): Promise<boolean> {
   try {
     const ta = document.createElement('textarea');
     ta.value = text;
+    ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
+    ta.style.fontSize = '16px';
     document.body.appendChild(ta);
     ta.focus();
     ta.select();

@@ -30,8 +30,12 @@ import {
   Trash2
 } from 'lucide-react';
 import { Schedule, Manpower, Unit } from '../types';
+import type { PnJenis, PnNomor } from '../types/penomoran';
 import type { ScannerSavedAsset } from '../types/scanner';
+import { useUser } from '../context/UserContext';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { syncSingleNomorToSheets } from '../lib/penomoranSync';
+import { toWibDate } from '../lib/dateUtils';
 import { 
   getStoredNomorUrut, 
   formatNomorSurat, 
@@ -59,6 +63,43 @@ import {
 } from '../lib/localSaveDir';
 
 const ASK_EACH_TIME_STORAGE_KEY = 'aksarasync_st_ask_save_as_v1';
+const ST_PN_LINK_PREFIX = 'aksarasync_st_pn_link_v1:';
+
+type SuratTugasJenisKode = 'surat-tugas-ahli' | 'surat-tugas-admin';
+
+interface LinkedPenomoranInfo {
+  id: string;
+  no_urut: number;
+  tahun: number;
+  jenis_kode: SuratTugasJenisKode;
+}
+
+function readStoredStPnLink(scheduleId: string): LinkedPenomoranInfo | null {
+  try {
+    const raw = localStorage.getItem(`${ST_PN_LINK_PREFIX}${scheduleId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LinkedPenomoranInfo;
+    if (parsed && parsed.id && parsed.no_urut > 0 && parsed.tahun > 0) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredStPnLink(scheduleId: string, info: LinkedPenomoranInfo): void {
+  try {
+    localStorage.setItem(`${ST_PN_LINK_PREFIX}${scheduleId}`, JSON.stringify(info));
+  } catch {
+    // ignore
+  }
+}
+
+function inferDefaultSuratTugasJenis(schedule: Schedule): SuratTugasJenisKode {
+  if (schedule.agenda_type === 'Riksa Uji' || schedule.lead_expert_id) {
+    return 'surat-tugas-ahli';
+  }
+  return 'surat-tugas-admin';
+}
 
 interface SuratTugasModalProps {
   isOpen: boolean;
@@ -76,7 +117,12 @@ export default function SuratTugasModal({
   units = []
 }: SuratTugasModalProps) {
   // ── STATE FORM (Selalu dipanggil sebelum early return agar mematuhi React Rules of Hooks) ──
+  const { activeUser, currentUser } = useUser();
   const [nomorUrutInput, setNomorUrutInput] = useState<string>('1');
+  const [penomoranJenisKode, setPenomoranJenisKode] = useState<SuratTugasJenisKode>('surat-tugas-ahli');
+  const [autoRegisterPenomoran, setAutoRegisterPenomoran] = useState<boolean>(true);
+  const [linkedPnInfo, setLinkedPnInfo] = useState<LinkedPenomoranInfo | null>(null);
+  const [pnJenisRow, setPnJenisRow] = useState<PnJenis | null>(null);
   const [jenisKegiatan, setJenisKegiatan] = useState<string>('Riksa Uji');
   const [detailUnit, setDetailUnit] = useState<string>('');
   const [picName, setPicName] = useState<string>('');
@@ -120,47 +166,84 @@ export default function SuratTugasModal({
   const backdropProps = useBackdropDismiss(onClose, !isBusy && !sigStudioTab);
   const nomorUrut = Math.max(1, Math.min(9999, parseInt(nomorUrutInput, 10) || 1));
 
-  // Fetch suggested next Surat Tugas number from Supabase Penomoran DB
-  const fetchDbNextNomor = async (targetSchedule: Schedule) => {
+  // Fetch nomor urut berikutnya dari Supabase Penomoran DB sesuai JENIS & TAHUN jadwal (2027 mulai 001!)
+  const fetchDbNextNomor = async (targetSchedule: Schedule, targetJenisKode: SuratTugasJenisKode) => {
     if (!isSupabaseConfigured || !supabase) return;
     setLoadingDbNomor(true);
     try {
-      const year = targetSchedule.start_date
-        ? parseInt(targetSchedule.start_date.split('-')[0], 10) || new Date().getFullYear()
-        : new Date().getFullYear();
-      const { data: jenisRows } = await supabase
+      const year = targetSchedule.start_date && /^\d{4}/.test(targetSchedule.start_date)
+        ? parseInt(targetSchedule.start_date.slice(0, 4), 10)
+        : parseInt(toWibDate(new Date()).slice(0, 4), 10);
+
+      const { data: jenisRow } = await supabase
         .from('pn_jenis')
-        .select('id, kode')
-        .eq('kelompok', 'tugas');
-      const tugasIds = (jenisRows || []).map((j: any) => j.id);
-      if (tugasIds.length > 0) {
-        const { data: counterRows } = await supabase
+        .select('*')
+        .eq('kode', targetJenisKode)
+        .maybeSingle();
+
+      if (!jenisRow) {
+        setPnJenisRow(null);
+        setDbNextNomor(1);
+        return;
+      }
+
+      setPnJenisRow(jenisRow as PnJenis);
+      const jenisId = (jenisRow as PnJenis).id;
+      const schedTag = `[JDW:${targetSchedule.id.slice(0, 8)}]`;
+
+      // Cek apakah jadwal ini sudah punya nomor resmi tercatat di pn_nomor pada jenis & tahun ini
+      const [counterRes, maxNomorRes, existingLinkRes] = await Promise.all([
+        supabase
           .from('pn_counter')
           .select('terakhir')
-          .in('jenis_id', tugasIds)
-          .eq('tahun', year);
-        const maxCounter = (counterRows || []).reduce(
-          (acc: number, row: any) => Math.max(acc, Number(row.terakhir) || 0),
-          0
-        );
-        if (maxCounter > 0) {
-          const nextNum = maxCounter + 1;
-          setDbNextNomor(nextNum);
-          // Jika jadwal ini belum pernah menyimpan nomor khusus di localStorage, sinkronkan otomatis dengan DB Penomoran
-          try {
-            const raw = localStorage.getItem('riksasync_surat_tugas_counter_v1');
-            const parsed = raw ? JSON.parse(raw) : {};
-            const hasSavedScheduleNomor = Boolean(parsed?.scheduleMap?.[targetSchedule.id]);
-            if (!hasSavedScheduleNomor) {
-              setNomorUrutInput(String(nextNum));
-            }
-          } catch {
-            // ignore
-          }
-          return;
-        }
+          .eq('jenis_id', jenisId)
+          .eq('tahun', year)
+          .maybeSingle(),
+        supabase
+          .from('pn_nomor')
+          .select('no_urut')
+          .eq('jenis_id', jenisId)
+          .eq('tahun', year)
+          .order('no_urut', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('pn_nomor')
+          .select('id, no_urut, tahun')
+          .eq('jenis_id', jenisId)
+          .eq('tahun', year)
+          .eq('status', 'aktif')
+          .ilike('ref', `%${schedTag}%`)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      const maxCounter = Math.max(
+        Number((counterRes.data as any)?.terakhir) || 0,
+        Number((maxNomorRes.data as any)?.no_urut) || 0
+      );
+      const nextNum = maxCounter + 1;
+      setDbNextNomor(nextNum);
+
+      const existingDbLink = existingLinkRes.data as { id: string; no_urut: number; tahun: number } | null;
+      const storedLocalLink = readStoredStPnLink(targetSchedule.id);
+      const matchedLink =
+        existingDbLink
+          ? { id: existingDbLink.id, no_urut: existingDbLink.no_urut, tahun: existingDbLink.tahun, jenis_kode: targetJenisKode }
+          : storedLocalLink && storedLocalLink.jenis_kode === targetJenisKode && storedLocalLink.tahun === year
+            ? storedLocalLink
+            : null;
+
+      if (matchedLink) {
+        setLinkedPnInfo(matchedLink);
+        writeStoredStPnLink(targetSchedule.id, matchedLink);
+        setNomorUrutInput(String(matchedLink.no_urut));
+        return;
       }
-      setDbNextNomor(null);
+
+      setLinkedPnInfo(null);
+      setNomorUrutInput(String(nextNum));
     } catch {
       setDbNextNomor(null);
     } finally {
@@ -185,11 +268,17 @@ export default function SuratTugasModal({
   useEffect(() => {
     if (!isOpen || !schedule) return;
 
-    // Nomor urut tersimpan atau counter baru
-    const initialNomor = getStoredNomorUrut(schedule.id, schedule.start_date);
+    // Jenis Surat Tugas default di Penomoran (Tim Ahli vs Tim Admin) & nomor tersimpan
+    const storedLink = readStoredStPnLink(schedule.id);
+    const defaultJenis = storedLink?.jenis_kode || inferDefaultSuratTugasJenis(schedule);
+    setPenomoranJenisKode(defaultJenis);
+    setAutoRegisterPenomoran(true);
+    setLinkedPnInfo(storedLink);
+
+    const initialNomor = storedLink?.no_urut || getStoredNomorUrut(schedule.id, schedule.start_date);
     setNomorUrutInput(String(initialNomor));
     setDbNextNomor(null);
-    fetchDbNextNomor(schedule);
+    fetchDbNextNomor(schedule, defaultJenis);
 
     // Jenis Kegiatan / Agenda (prioritaskan manual_agenda jika tipe Lainnya)
     const initialJenis = schedule.agenda_type === 'Lainnya'
@@ -265,7 +354,8 @@ export default function SuratTugasModal({
   if (!isOpen || !schedule) return null;
 
   // ── DOWNLOAD HANDLERS ──────────────────────────────────────────────────────
-  const getGeneratorOptions = () => {
+  const getGeneratorOptions = (nomorOverride?: number) => {
+    const finalNomor = nomorOverride ?? nomorUrut;
     const signatureImage: SignatureImageOption | null = signatureAsset
       ? {
           dataUrl: signatureAsset.dataUrl,
@@ -275,8 +365,8 @@ export default function SuratTugasModal({
       : null;
 
     return {
-      nomorUrut,
-      customNomorSurat: nomorSuratST,
+      nomorUrut: finalNomor,
+      customNomorSurat: formatNomorSurat(finalNomor, 'ST', schedule.start_date),
       jenisAgenda: jenisKegiatan.trim() || (schedule.agenda_type === 'Lainnya' ? (schedule.manual_agenda || 'Lainnya') : (schedule.agenda_type || 'Riksa Uji')),
       detailUnit: detailUnit.trim() || '-',
       picName: picName.trim() || '-',
@@ -324,44 +414,82 @@ export default function SuratTugasModal({
       .catch(() => {});
   };
 
-  // Sync nomor urut yang dipakai ke Supabase pn_counter (kelompok 'tugas') agar sinkron dengan Penomoran Surat
-  const syncCounterToPenomoranDb = async (targetSchedule: Schedule, usedNomor: number) => {
-    if (!isSupabaseConfigured || !supabase) return;
+  // Daftarkan nomor Surat Tugas resmi melalui RPC SECURITY DEFINER `pn_ambil_nomor` SEBELUM generate file
+  // sehingga nomor di file Word/PDF 100% identik dengan daftar Penomoran Surat & tidak pernah ganda!
+  const ensureRegisteredInPenomoran = async (
+    targetSchedule: Schedule
+  ): Promise<{ finalNomor: number; pnNote?: string }> => {
+    const targetYear = targetSchedule.start_date && /^\d{4}/.test(targetSchedule.start_date)
+      ? parseInt(targetSchedule.start_date.slice(0, 4), 10)
+      : parseInt(toWibDate(new Date()).slice(0, 4), 10);
+
+    if (!autoRegisterPenomoran || !isSupabaseConfigured || !supabase) {
+      return { finalNomor: nomorUrut };
+    }
+
+    // Jika jadwal ini sudah memiliki nomor resmi untuk jenis & tahun ini, pakai ulang agar tidak loncat nomor
+    if (
+      linkedPnInfo &&
+      linkedPnInfo.jenis_kode === penomoranJenisKode &&
+      linkedPnInfo.tahun === targetYear
+    ) {
+      return {
+        finalNomor: linkedPnInfo.no_urut,
+        pnNote: `Nomor Penomoran #${String(linkedPnInfo.no_urut).padStart(3, '0')} (${targetYear}) dipakai ulang tanpa duplikat.`,
+      };
+    }
+
     try {
-      const year = targetSchedule.start_date
-        ? parseInt(targetSchedule.start_date.split('-')[0], 10) || new Date().getFullYear()
-        : new Date().getFullYear();
-      const { data: jenisRows } = await supabase
-        .from('pn_jenis')
-        .select('id')
-        .eq('kelompok', 'tugas');
-      const tugasIds = (jenisRows || []).map((j: any) => j.id);
-      if (tugasIds.length === 0) return;
+      const schedTag = `[JDW:${targetSchedule.id.slice(0, 8)}]`;
+      const petugasList = resolvedPersonnels.map((p) => p.NAMA).filter(Boolean).join(', ');
+      const refStr = `${petugasList ? `${petugasList} ` : ''}${schedTag}`.trim().slice(0, 220);
+      const agendaLabel = jenisKegiatan.trim() || targetSchedule.agenda_type || 'Riksa Uji';
+      const unitDetailClean = detailUnit.trim() && detailUnit.trim() !== '-' ? ` — ${detailUnit.trim()}` : '';
+      const perihalStr = `${agendaLabel}${unitDetailClean}`.slice(0, 220);
+      const tanggalStr = targetSchedule.start_date || toWibDate(new Date());
 
-      for (const jenisId of tugasIds) {
-        const { data: existing } = await supabase
-          .from('pn_counter')
-          .select('id, terakhir')
-          .eq('jenis_id', jenisId)
-          .eq('tahun', year)
-          .maybeSingle();
+      const { data, error } = await supabase.rpc('pn_ambil_nomor', {
+        p_jenis_kode: penomoranJenisKode,
+        p_klien: (targetSchedule.client_name || '').trim() || null,
+        p_perihal: perihalStr.length >= 3 ? perihalStr : 'Surat Tugas Operasional',
+        p_ref: refStr || null,
+        p_revisi_dari: null,
+        p_tanggal: tanggalStr,
+      });
 
-        if (existing) {
-          if (usedNomor > (Number(existing.terakhir) || 0)) {
-            await supabase
-              .from('pn_counter')
-              .update({ terakhir: usedNomor })
-              .eq('id', existing.id);
-          }
-        } else {
-          await supabase
-            .from('pn_counter')
-            .insert({ jenis_id: jenisId, tahun: year, terakhir: usedNomor });
-        }
+      if (error || !data) {
+        console.warn('[SuratTugas -> Penomoran RPC] Gagal mencatat otomatis:', error?.message);
+        return {
+          finalNomor: nomorUrut,
+          pnNote: `Catatan: file tetap dibuat, namun gagal masuk otomatis ke Penomoran (${error?.message || 'sesi login tidak aktif'}).`,
+        };
       }
-      setDbNextNomor(usedNomor + 1);
-    } catch (err) {
-      console.warn('Gagal sinkronisasi counter ke DB Penomoran:', err);
+
+      const record = data as PnNomor;
+      const newLink: LinkedPenomoranInfo = {
+        id: record.id,
+        no_urut: record.no_urut,
+        tahun: record.tahun,
+        jenis_kode: penomoranJenisKode,
+      };
+      setLinkedPnInfo(newLink);
+      writeStoredStPnLink(targetSchedule.id, newLink);
+      setNomorUrutInput(String(record.no_urut));
+      setDbNextNomor(record.no_urut + 1);
+
+      // Sinkronkan juga ke Google Sheets Penomoran di latar belakang
+      if (pnJenisRow) {
+        const creatorName = currentUser?.full_name || currentUser?.username || activeUser || 'Staf';
+        syncSingleNomorToSheets(record, pnJenisRow, creatorName).catch(() => {});
+      }
+
+      return {
+        finalNomor: record.no_urut,
+        pnNote: `Tercatat otomatis di Penomoran Surat (${pnJenisRow?.nama || penomoranJenisKode} #${String(record.no_urut).padStart(3, '0')} · ${record.tahun}).`,
+      };
+    } catch (err: any) {
+      console.warn('[SuratTugas -> Penomoran] Exception:', err);
+      return { finalNomor: nomorUrut };
     }
   };
 
@@ -455,25 +583,26 @@ export default function SuratTugasModal({
       if (target.cancelled) return;
 
       setIsDownloadingDocx(true);
+      const { finalNomor, pnNote } = await ensureRegisteredInPenomoran(schedule);
       const outcome = await generateSuratTugasDocx(schedule, manpowerList, {
-        ...getGeneratorOptions(),
+        ...getGeneratorOptions(finalNomor),
         targetDirectoryHandle: target.directoryHandle,
         targetFileHandle: target.fileHandle,
       });
-      await syncCounterToPenomoranDb(schedule, nomorUrut);
 
+      const suffix = pnNote ? ` · ${pnNote}` : '';
       if (outcome.savedTo === 'folder' && outcome.folderName) {
         setSaveSuccessMessage(
-          `Berhasil tersimpan langsung ke folder "${outcome.folderName}" → ${outcome.fileName} (cek langsung di folder tersebut; tidak muncul di bar Downloads browser).`
+          `Berhasil tersimpan langsung ke folder "${outcome.folderName}" → ${outcome.fileName}${suffix}`
         );
       } else if (outcome.savedTo === 'picker') {
-        setSaveSuccessMessage(`File Word berhasil disimpan: ${outcome.fileName}`);
+        setSaveSuccessMessage(`File Word berhasil disimpan: ${outcome.fileName}${suffix}`);
       } else if (outcome.fallbackReason) {
         setErrorMessage(
-          `Gagal menulis langsung ke folder "${outcome.folderName || 'pilihan'}" (${outcome.fallbackReason}). File Word otomatis tetap diunduh ke folder Downloads browser: ${outcome.fileName}`
+          `Gagal menulis langsung ke folder "${outcome.folderName || 'pilihan'}" (${outcome.fallbackReason}). File Word otomatis tetap diunduh ke Downloads: ${outcome.fileName}${suffix}`
         );
       } else {
-        setSaveSuccessMessage(`File Word berhasil diunduh ke Downloads: ${outcome.fileName}`);
+        setSaveSuccessMessage(`File Word berhasil diunduh: ${outcome.fileName}${suffix}`);
       }
     } catch (err) {
       console.error(err);
@@ -491,25 +620,26 @@ export default function SuratTugasModal({
       if (target.cancelled) return;
 
       setIsDownloadingPdf(true);
+      const { finalNomor, pnNote } = await ensureRegisteredInPenomoran(schedule);
       const outcome = await generateSuratTugasPdf(schedule, manpowerList, {
-        ...getGeneratorOptions(),
+        ...getGeneratorOptions(finalNomor),
         targetDirectoryHandle: target.directoryHandle,
         targetFileHandle: target.fileHandle,
       });
-      await syncCounterToPenomoranDb(schedule, nomorUrut);
 
+      const suffix = pnNote ? ` · ${pnNote}` : '';
       if (outcome.savedTo === 'folder' && outcome.folderName) {
         setSaveSuccessMessage(
-          `Berhasil tersimpan langsung ke folder "${outcome.folderName}" → ${outcome.fileName} (cek langsung di folder tersebut; tidak muncul di bar Downloads browser).`
+          `Berhasil tersimpan langsung ke folder "${outcome.folderName}" → ${outcome.fileName}${suffix}`
         );
       } else if (outcome.savedTo === 'picker') {
-        setSaveSuccessMessage(`File PDF berhasil disimpan: ${outcome.fileName}`);
+        setSaveSuccessMessage(`File PDF berhasil disimpan: ${outcome.fileName}${suffix}`);
       } else if (outcome.fallbackReason) {
         setErrorMessage(
-          `Gagal menulis langsung ke folder "${outcome.folderName || 'pilihan'}" (${outcome.fallbackReason}). File PDF otomatis tetap diunduh ke folder Downloads browser: ${outcome.fileName}`
+          `Gagal menulis langsung ke folder "${outcome.folderName || 'pilihan'}" (${outcome.fallbackReason}). File PDF otomatis tetap diunduh ke Downloads: ${outcome.fileName}${suffix}`
         );
       } else {
-        setSaveSuccessMessage(`File PDF berhasil diunduh ke Downloads: ${outcome.fileName}`);
+        setSaveSuccessMessage(`File PDF berhasil diunduh: ${outcome.fileName}${suffix}`);
       }
     } catch (err) {
       console.error(err);
@@ -566,10 +696,15 @@ export default function SuratTugasModal({
           <div className="bg-gradient-to-r from-blue-50 to-indigo-50/60 border border-blue-200/80 rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                <span>Nomor Urut Surat</span>
+                <span>Nomor Urut &amp; Sinkron Penomoran</span>
               </label>
               <div className="flex items-center gap-1.5 flex-wrap">
-                {dbNextNomor !== null && (
+                {linkedPnInfo && linkedPnInfo.jenis_kode === penomoranJenisKode ? (
+                  <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                    <span>Tercatat di Penomoran (#{String(linkedPnInfo.no_urut).padStart(3, '0')})</span>
+                  </span>
+                ) : dbNextNomor !== null ? (
                   <button
                     type="button"
                     onClick={() => setNomorUrutInput(String(dbNextNomor))}
@@ -577,13 +712,58 @@ export default function SuratTugasModal({
                     title="Gunakan nomor urut berikutnya dari Database Penomoran"
                   >
                     <RefreshCw className={`h-2.5 w-2.5 ${loadingDbNomor ? 'animate-spin' : ''}`} />
-                    <span>Gunakan DB Penomoran (#{String(dbNextNomor).padStart(3, '0')})</span>
+                    <span>Nomor DB Berikutnya (#{String(dbNextNomor).padStart(3, '0')})</span>
                   </button>
-                )}
-                <span className="text-[10px] text-blue-700 font-medium bg-blue-100/80 px-2 py-0.5 rounded-full border border-blue-200">
-                  Counter Lokal
-                </span>
+                ) : null}
               </div>
+            </div>
+
+            {/* Pemilih Jenis Buku Penomoran (Tim Ahli vs Tim Admin) + Toggle Catat Otomatis */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white/80 border border-blue-200/70 rounded-xl p-2">
+              <div className="inline-flex bg-slate-100 p-0.5 rounded-lg self-start">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPenomoranJenisKode('surat-tugas-ahli');
+                    fetchDbNextNomor(schedule, 'surat-tugas-ahli');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                    penomoranJenisKode === 'surat-tugas-ahli'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ST Tim Ahli
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPenomoranJenisKode('surat-tugas-admin');
+                    fetchDbNextNomor(schedule, 'surat-tugas-admin');
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                    penomoranJenisKode === 'surat-tugas-admin'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ST Tim Admin
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoRegisterPenomoran((v) => !v)}
+                className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer"
+                title="Jika aktif, nomor resmi langsung diterbitkan & masuk ke modul Penomoran Surat saat unduh"
+              >
+                {autoRegisterPenomoran ? (
+                  <CheckSquare className="h-4 w-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <Square className="h-4 w-4 text-slate-400 shrink-0" />
+                )}
+                <span>Catat otomatis ke Penomoran Surat</span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">

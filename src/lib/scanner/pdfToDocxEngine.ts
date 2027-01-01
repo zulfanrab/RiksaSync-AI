@@ -917,7 +917,12 @@ export async function convertPdfToDocxVisualLocal(
   tablesCount: number;
   graphicsCount: number;
 }> {
-  const safeBase = originalFileName.replace(/\.pdf$/i, '').trim() || 'Dokumen';
+  const safeBase =
+    originalFileName
+      .replace(/\.pdf$/i, '')
+      .replace(/[_<>:"/\\|?*]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Dokumen';
   const outFileName = `${safeBase}.docx`;
 
   const pdfjs = await getPdfJs();

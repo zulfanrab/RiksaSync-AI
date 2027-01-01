@@ -6,17 +6,19 @@
 import PizZip from 'pizzip';
 import { saveAs } from 'file-saver';
 import { toWibDate } from '../dateUtils';
-import type {
-  PageOverlayItem,
-  PdfExportSettings,
-  QuadCorners,
-  ScanDocumentRecord,
-  ScanFilterPreset,
-  ScannerArchiveRepository,
-  ScannerCategory,
-  ScanPageRecord,
-  PageRotation,
+import {
+  normalizeScannerCategory,
+  type PageOverlayItem,
+  type PdfExportSettings,
+  type QuadCorners,
+  type ScanDocumentRecord,
+  type ScanFilterPreset,
+  type ScannerArchiveRepository,
+  type ScannerCategory,
+  type ScanPageRecord,
+  type PageRotation,
 } from '../../types/scanner';
+import { stripUnderscoresFromFileName } from './scannerDb';
 
 const LAST_BACKUP_STORAGE_KEY = 'aksara_scanner_last_backup_at';
 const BACKUP_SCHEMA_VERSION = 1;
@@ -48,6 +50,8 @@ interface SerializedDocumentManifest {
   title: string;
   generatedFileName: string;
   category: ScannerCategory;
+  documentNumber?: string;
+  customFileName?: string;
   partyName: string;
   documentDate: string;
   tags: string[];
@@ -139,8 +143,10 @@ export async function exportArchiveBackupZip(
     docManifests.push({
       id: full.document.id,
       title: full.document.title,
-      generatedFileName: full.document.generatedFileName,
-      category: full.document.category,
+      generatedFileName: stripUnderscoresFromFileName(full.document.generatedFileName, 'pdf'),
+      category: normalizeScannerCategory(full.document.category),
+      documentNumber: full.document.documentNumber,
+      customFileName: full.document.customFileName,
       partyName: full.document.partyName,
       documentDate: full.document.documentDate,
       tags: full.document.tags || [],
@@ -214,7 +220,7 @@ export async function exportArchiveBackupZip(
   }) as Blob;
 
   const dateTag = toWibDate(new Date()) || 'backup';
-  const fileName = `AksaraSync_ArsipScanner_${dateTag}.zip`;
+  const fileName = `AksaraSync Arsip Scanner ${dateTag}.zip`;
   saveAs(outBlob, fileName);
   markBackupCompletedNow();
   onProgress?.(100, 'Backup lokal selesai diunduh.');
@@ -350,8 +356,10 @@ export async function importArchiveBackupZip(
     const docRecord: ScanDocumentRecord = {
       id: dm.id,
       title: dm.title,
-      generatedFileName: dm.generatedFileName,
-      category: dm.category || 'Umum',
+      generatedFileName: stripUnderscoresFromFileName(dm.generatedFileName, 'pdf'),
+      category: normalizeScannerCategory(dm.category),
+      documentNumber: dm.documentNumber,
+      customFileName: dm.customFileName,
       partyName: dm.partyName || '',
       documentDate: dm.documentDate || toWibDate(new Date()),
       tags: Array.isArray(dm.tags) ? dm.tags : [],

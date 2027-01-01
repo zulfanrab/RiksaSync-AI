@@ -124,19 +124,19 @@ export async function persistDirectoryHandle(
 }
 
 export function sanitizeFsFileName(rawName: string): string {
-  const cleaned = (rawName || 'Surat_Tugas.pdf')
+  const cleaned = (rawName || 'Surat Tugas.pdf')
     .replace(/[\u0000-\u001F\u007F]/g, '')
-    .replace(/[<>:"/\\|?*]/g, ' ')
+    .replace(/[_<>:"/\\|?*]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   // Windows melarang titik/spasi di akhir nama file sebelum ekstensi atau di akhir string
   const lastDot = cleaned.lastIndexOf('.');
   if (lastDot > 0) {
-    const base = cleaned.slice(0, lastDot).replace(/[. ]+$/g, '').trim() || 'Surat_Tugas';
+    const base = cleaned.slice(0, lastDot).replace(/[. ]+$/g, '').trim() || 'Surat Tugas';
     const ext = cleaned.slice(lastDot).replace(/[ ]+$/g, '');
     return `${base.slice(0, 150)}${ext}`;
   }
-  return cleaned.replace(/[. ]+$/g, '').slice(0, 150) || 'Surat_Tugas';
+  return cleaned.replace(/[. ]+$/g, '').slice(0, 150) || 'Surat Tugas';
 }
 
 /**

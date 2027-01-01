@@ -4,10 +4,13 @@
  */
 
 export type ScannerCategory =
+  | 'Surat Tugas'
   | 'BAP Riksa Uji'
+  | 'Invoice'
+  | 'Penawaran'
+  | 'Kuitansi'
   | 'Surat Evaluasi/Permohonan'
   | 'SKP & Legalitas'
-  | 'Invoice/Kwitansi'
   | 'Dokumen Klien'
   | 'Umum';
 
@@ -18,61 +21,108 @@ export interface ScannerCategoryMeta {
   badgeClass: string;
   dotClass: string;
   driveSubfolder: string;
+  /** Padding digit nomor urut otomatis sesuai aturan Penomoran (mis. Surat Tugas -> 3 digit: 003) */
+  padDigit?: number;
+  numberPlaceholder?: string;
 }
 
 export const SCANNER_CATEGORIES: ScannerCategoryMeta[] = [
   {
+    id: 'Surat Tugas',
+    shortLabel: 'Surat Tugas',
+    filePrefix: 'Surat Tugas',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+    dotClass: 'bg-blue-500',
+    driveSubfolder: 'Surat Tugas',
+    padDigit: 3,
+    numberPlaceholder: '003',
+  },
+  {
     id: 'BAP Riksa Uji',
     shortLabel: 'BAP Riksa Uji',
-    filePrefix: 'BAP_Riksa_Uji',
+    filePrefix: 'BAP Riksa Uji',
     badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     dotClass: 'bg-emerald-500',
-    driveSubfolder: 'BAP_Riksa_Uji',
+    driveSubfolder: 'BAP Riksa Uji',
+    numberPlaceholder: 'Opsional',
+  },
+  {
+    id: 'Invoice',
+    shortLabel: 'Invoice',
+    filePrefix: 'Invoice',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    dotClass: 'bg-amber-500',
+    driveSubfolder: 'Invoice',
+    numberPlaceholder: '175',
+  },
+  {
+    id: 'Penawaran',
+    shortLabel: 'Penawaran',
+    filePrefix: 'Penawaran',
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+    dotClass: 'bg-violet-500',
+    driveSubfolder: 'Penawaran',
+    numberPlaceholder: '281',
+  },
+  {
+    id: 'Kuitansi',
+    shortLabel: 'Kuitansi',
+    filePrefix: 'Kuitansi',
+    badgeClass: 'bg-orange-50 text-orange-800 border-orange-200',
+    dotClass: 'bg-orange-500',
+    driveSubfolder: 'Kuitansi',
+    numberPlaceholder: '012',
   },
   {
     id: 'Surat Evaluasi/Permohonan',
     shortLabel: 'Surat Evaluasi',
-    filePrefix: 'Surat_Evaluasi',
+    filePrefix: 'Surat Evaluasi',
     badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
     dotClass: 'bg-sky-500',
-    driveSubfolder: 'Surat_Evaluasi_Permohonan',
+    driveSubfolder: 'Surat Evaluasi Permohonan',
+    numberPlaceholder: 'Opsional',
   },
   {
     id: 'SKP & Legalitas',
     shortLabel: 'SKP & Legalitas',
-    filePrefix: 'SKP_Legalitas',
+    filePrefix: 'SKP Legalitas',
     badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
     dotClass: 'bg-indigo-500',
-    driveSubfolder: 'SKP_Legalitas',
-  },
-  {
-    id: 'Invoice/Kwitansi',
-    shortLabel: 'Invoice/Kwitansi',
-    filePrefix: 'Invoice_Kwitansi',
-    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
-    dotClass: 'bg-amber-500',
-    driveSubfolder: 'Invoice_Kwitansi',
+    driveSubfolder: 'SKP Legalitas',
+    numberPlaceholder: 'Opsional',
   },
   {
     id: 'Dokumen Klien',
     shortLabel: 'Dokumen Klien',
-    filePrefix: 'Dokumen_Klien',
+    filePrefix: 'Dokumen Klien',
     badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
     dotClass: 'bg-teal-500',
-    driveSubfolder: 'Dokumen_Klien',
+    driveSubfolder: 'Dokumen Klien',
+    numberPlaceholder: 'Opsional',
   },
   {
     id: 'Umum',
     shortLabel: 'Umum',
-    filePrefix: 'Dokumen_Umum',
+    filePrefix: 'Dokumen Umum',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
     dotClass: 'bg-slate-400',
     driveSubfolder: 'Umum',
+    numberPlaceholder: 'Opsional',
   },
 ];
 
-export function getScannerCategoryMeta(category: ScannerCategory): ScannerCategoryMeta {
-  return SCANNER_CATEGORIES.find((c) => c.id === category) || SCANNER_CATEGORIES[SCANNER_CATEGORIES.length - 1];
+export function normalizeScannerCategory(category?: string | null): ScannerCategory {
+  const raw = (category || '').trim();
+  if (!raw) return 'Umum';
+  if (raw === 'Invoice/Kwitansi' || raw === 'Invoice/Kuitansi') return 'Invoice';
+  if (raw.toLowerCase() === 'kwitansi') return 'Kuitansi';
+  const matched = SCANNER_CATEGORIES.find((c) => c.id === raw);
+  return matched ? matched.id : 'Umum';
+}
+
+export function getScannerCategoryMeta(category: ScannerCategory | string): ScannerCategoryMeta {
+  const normalized = normalizeScannerCategory(category);
+  return SCANNER_CATEGORIES.find((c) => c.id === normalized) || SCANNER_CATEGORIES[SCANNER_CATEGORIES.length - 1];
 }
 
 export type ScanFilterPreset = 'magic' | 'bw' | 'grayscale' | 'lighten' | 'original';
@@ -231,6 +281,10 @@ export interface ScanDocumentRecord {
   title: string;
   generatedFileName: string;
   category: ScannerCategory;
+  /** Nomor urut / nomor dokumen opsional (mis. 003 untuk Surat Tugas, 175 untuk Invoice) */
+  documentNumber?: string;
+  /** Nama file kustom bila pengguna memilih mode penamaan sendiri */
+  customFileName?: string;
   partyName: string;
   documentDate: string; // YYYY-MM-DD (WIB)
   tags: string[];

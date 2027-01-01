@@ -509,14 +509,19 @@ export function buildDocFileName(
   startDate: string,
   extension: 'docx' | 'pdf'
 ): string {
-  const paddedNomor = String(nomorUrut).padStart(3, '0');
+  const paddedNomor = String(Math.max(1, nomorUrut || 1)).padStart(3, '0');
   // Hapus tanda baca underscore, slash, backslash, simbol dilarang di filesystem
   const cleanClient = (clientName || 'Klien')
     .replace(/[_/\\?%*:|"<>]/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim() || 'Klien';
+  const cleanDate = (startDate || '')
+    .replace(/[_/\\?%*:|"<>]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
-  
-  return `Surat Tugas ${paddedNomor} ${cleanClient} ${startDate}.${extension}`;
+
+  const stem = ['Surat Tugas', paddedNomor, cleanClient, cleanDate].filter(Boolean).join(' ');
+  return `${stem}.${extension}`;
 }
 
 /**
@@ -1105,12 +1110,12 @@ export async function renderSuratTugasDocxBlob(
     compression: 'DEFLATE',
   });
 
-  const paddedNomor = String(nomorUrut).padStart(3, '0');
-  const cleanClient = (schedule.client_name || 'Klien')
-    .replace(/[_/\\?%*:|"<>]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const fileNameBase = `Surat Tugas ${paddedNomor} ${cleanClient} ${schedule.start_date}`;
+  const fileNameBase = buildDocFileName(
+    nomorUrut,
+    schedule.client_name || 'Klien',
+    schedule.start_date || '',
+    'docx'
+  ).replace(/\.docx$/i, '');
 
   return { blob, nomorUrut, fileNameBase };
 }

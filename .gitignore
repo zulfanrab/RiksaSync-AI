@@ -8,3 +8,8 @@ coverage/
 !.env.example
 credentials.json
 test-credentials.js
+
+# Protect private client contact CSV datasets from accidental commits
+data/*.csv
+*paket_followup*
+*.client-export.csv

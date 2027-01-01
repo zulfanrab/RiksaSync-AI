@@ -33,6 +33,7 @@ import {
   DEFAULT_INSET_CORNERS,
   SCANNER_CATEGORIES,
   getScannerCategoryMeta,
+  normalizeScannerCategory,
   type PageOverlayItem,
   type PageRotation,
   type PdfQualityPreset,
@@ -49,6 +50,7 @@ import {
   formatBytesCompact,
   generateScannerId,
   resolveScannerRepository,
+  stripUnderscoresFromFileName,
 } from '../../lib/scanner/scannerDb';
 import {
   clearCvWorkerCache,
@@ -680,8 +682,10 @@ export default function DocumentScannerModule({
       const docRecord: ScanDocumentRecord = {
         id: docId,
         title: meta.title,
-        generatedFileName: meta.generatedFileName,
-        category: meta.category,
+        generatedFileName: stripUnderscoresFromFileName(meta.generatedFileName, 'pdf'),
+        category: normalizeScannerCategory(meta.category),
+        documentNumber: meta.documentNumber,
+        customFileName: meta.customFileName,
         partyName: meta.partyName,
         documentDate: meta.documentDate,
         tags: meta.tags,
@@ -829,7 +833,7 @@ export default function DocumentScannerModule({
           title: full.document.title,
           author: full.document.createdBy || scannerAuthor,
         });
-        downloadBlobFile(blob, full.document.generatedFileName);
+        downloadBlobFile(blob, stripUnderscoresFromFileName(full.document.generatedFileName, 'pdf'));
         showToast('ok', `PDF diunduh (${formatBytesCompact(sizeBytes)}).`);
       } catch (err: any) {
         showToast('err', err?.message || 'Gagal membuat PDF.');
@@ -899,14 +903,16 @@ export default function DocumentScannerModule({
   const filteredDocuments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return documents.filter((doc) => {
-      if (selectedCategory !== 'ALL' && doc.category !== selectedCategory) return false;
+      const normCat = normalizeScannerCategory(doc.category);
+      if (selectedCategory !== 'ALL' && normCat !== selectedCategory) return false;
       if (selectedMonth !== 'ALL' && !doc.documentDate?.startsWith(selectedMonth)) return false;
       if (!q) return true;
       const hay = [
         doc.title,
         doc.generatedFileName,
+        doc.documentNumber || '',
         doc.partyName,
-        doc.category,
+        normCat,
         doc.notes,
         doc.createdBy,
         ...(doc.tags || []),
@@ -1293,7 +1299,7 @@ export default function DocumentScannerModule({
                 Semua ({documents.length})
               </button>
               {SCANNER_CATEGORIES.map((cat) => {
-                const count = documents.filter((d) => d.category === cat.id).length;
+                const count = documents.filter((d) => normalizeScannerCategory(d.category) === cat.id).length;
                 const active = selectedCategory === cat.id;
                 return (
                   <button
@@ -1412,8 +1418,11 @@ export default function DocumentScannerModule({
                           {doc.title}
                         </h4>
 
-                        <p className="text-[10.5px] font-mono text-slate-500 truncate" title={doc.generatedFileName}>
-                          {doc.generatedFileName}
+                        <p
+                          className="text-[10.5px] font-mono text-slate-500 truncate"
+                          title={stripUnderscoresFromFileName(doc.generatedFileName, 'pdf')}
+                        >
+                          {stripUnderscoresFromFileName(doc.generatedFileName, 'pdf')}
                         </p>
 
                         {doc.tags && doc.tags.length > 0 && (
@@ -1489,7 +1498,9 @@ export default function DocumentScannerModule({
             ? {
                 title: editingDoc.title,
                 generatedFileName: editingDoc.generatedFileName,
-                category: editingDoc.category,
+                category: normalizeScannerCategory(editingDoc.category),
+                documentNumber: editingDoc.documentNumber,
+                customFileName: editingDoc.customFileName,
                 partyName: editingDoc.partyName,
                 documentDate: editingDoc.documentDate,
                 tags: editingDoc.tags,
@@ -1515,7 +1526,9 @@ export default function DocumentScannerModule({
             ? {
                 title: quickExportDoc.doc.title,
                 generatedFileName: quickExportDoc.doc.generatedFileName,
-                category: quickExportDoc.doc.category,
+                category: normalizeScannerCategory(quickExportDoc.doc.category),
+                documentNumber: quickExportDoc.doc.documentNumber,
+                customFileName: quickExportDoc.doc.customFileName,
                 partyName: quickExportDoc.doc.partyName,
                 documentDate: quickExportDoc.doc.documentDate,
                 tags: quickExportDoc.doc.tags,

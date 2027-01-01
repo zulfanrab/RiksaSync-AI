@@ -39,46 +39,106 @@ export function generateScannerId(prefix = 'scan'): string {
 
 /**
  * Sanitasi segmen nama file agar aman di Windows, Android, iOS, macOS, dan Google Drive.
+ * Selalu menggunakan spasi rapi — TANPA tanda baca underscore (_).
  */
-function sanitizeFileSegment(raw: string, maxLen = 36): string {
+function sanitizeFileSegment(raw: string, maxLen = 52): string {
   const cleaned = (raw || '')
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[_/\\?%*:|"<>]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^[-_]+|[-_]+$/g, '');
+    .replace(/^[-. ]+|[-. ]+$/g, '');
 
   if (!cleaned) return '';
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).replace(/[-_]+$/g, '') : cleaned;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).replace(/[-. ]+$/g, '').trim() : cleaned;
 }
 
 /**
- * Format nama file otomatis yang rapi & konsisten:
- * `Kategori_NamaPihak_Tanggal_Catatan.pdf`
+ * Format nomor urut dokumen scan sesuai aturan Penomoran & Surat Tugas:
+ * - Surat Tugas: 3 digit (mis. "3" -> "003") agar 100% identik dengan "Surat Tugas 003 ..."
+ * - Invoice / Penawaran / Kuitansi / lainnya: angka bersih tanpa underscore
+ */
+export function formatScanDocumentNumber(
+  category: ScannerCategory | string,
+  rawNumber?: string
+): string {
+  const cleaned = sanitizeFileSegment(rawNumber || '', 24);
+  if (!cleaned) return '';
+  const meta = getScannerCategoryMeta(category);
+  if (meta.padDigit && /^\d+$/.test(cleaned)) {
+    const parsed = parseInt(cleaned, 10);
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      return String(parsed).padStart(meta.padDigit, '0');
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Sanitasi nama file kustom dari input bebas pengguna:
+ * - Mengubah underscore (_) dan karakter terlarang OS menjadi spasi bersih
+ * - Menjamin ekstensi akhir (.pdf / .jpg) selalu rapi
+ */
+export function sanitizeCustomFileName(
+  rawName: string,
+  extension: 'pdf' | 'jpg' = 'pdf'
+): string {
+  const withoutExt = (rawName || '').trim().replace(/\.(pdf|jpe?g|png|zip)$/i, '');
+  const cleaned = sanitizeFileSegment(withoutExt, 130) || 'Dokumen Scan';
+  return `${cleaned}.${extension}`;
+}
+
+/**
+ * Pastikan nama file (termasuk arsip lama) bersih tanpa underscore (_) saat diunduh / dibagikan.
+ */
+export function stripUnderscoresFromFileName(
+  rawName: string,
+  fallbackExtension: 'pdf' | 'jpg' | 'docx' | 'zip' = 'pdf'
+): string {
+  const trimmed = (rawName || '').trim();
+  const extMatch = /\.([a-zA-Z0-9]{2,5})$/.exec(trimmed);
+  const ext = (extMatch ? extMatch[1].toLowerCase() : fallbackExtension);
+  const stemRaw = extMatch ? trimmed.slice(0, -extMatch[0].length) : trimmed;
+  const cleanStem = sanitizeFileSegment(stemRaw, 140) || 'Dokumen Scan';
+  return `${cleanStem}.${ext}`;
+}
+
+/**
+ * Format nama file otomatis seragam dengan Surat Tugas (TANPA underscore, pemisah spasi):
+ * `[Jenis] [Nomor (opsional)] [Perusahaan / Pihak] [Tanggal] [Catatan (opsional)].pdf`
+ * Contoh:
+ * - `Surat Tugas 003 PT Indofood CBP Sukses Makmur Tbk 2026-11-12.pdf`
+ * - `Invoice 175 PT Combiphar 2026-12-31.pdf`
+ * - `Penawaran 281 PT Combiphar 2026-12-31.pdf`
+ * - `Kuitansi 012 PT Combiphar 2026-12-31.pdf`
  */
 export function buildAutoFileName(params: {
-  category: ScannerCategory;
+  category: ScannerCategory | string;
+  documentNumber?: string;
   partyName?: string;
   documentDate?: string;
   notes?: string;
   extension?: 'pdf' | 'jpg';
 }): string {
   const meta = getScannerCategoryMeta(params.category);
-  const parts: string[] = [meta.filePrefix];
+  const parts: string[] = [sanitizeFileSegment(meta.filePrefix, 32) || 'Dokumen Scan'];
 
-  const partySeg = sanitizeFileSegment(params.partyName || '', 34);
+  const numSeg = formatScanDocumentNumber(meta.id, params.documentNumber);
+  if (numSeg) parts.push(numSeg);
+
+  const partySeg = sanitizeFileSegment(params.partyName || '', 56);
   if (partySeg) parts.push(partySeg);
 
   const dateSeg = (params.documentDate || '').trim().replace(/[^0-9-]/g, '').slice(0, 10);
   if (dateSeg) parts.push(dateSeg);
 
-  const noteSeg = sanitizeFileSegment(params.notes || '', 28);
+  const noteSeg = sanitizeFileSegment(params.notes || '', 36);
   if (noteSeg) parts.push(noteSeg);
 
   const ext = params.extension || 'pdf';
-  return `${parts.join('_')}.${ext}`;
+  return `${parts.join(' ')}.${ext}`;
 }
 
 export function formatBytesCompact(bytes: number): string {
@@ -502,7 +562,7 @@ export const scannerGoogleDriveAdapterStub: ScannerCloudSyncAdapter = {
   providerName: 'Google Drive (AksaraSync)',
   async syncDocument(doc) {
     const meta = getScannerCategoryMeta(doc.category);
-    const folder = `${doc.partyName || 'Arsip_Kantor'}/${meta.driveSubfolder}`;
+    const folder = `${doc.partyName || 'Arsip Kantor'}/${meta.driveSubfolder}`;
     throw new Error(
       `Sinkronisasi Google Drive belum diaktifkan pada tahap lokal ini (target folder siap: ${folder}).`
     );

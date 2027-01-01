@@ -438,13 +438,24 @@ export function buildDefaultStudioFileName(
   ).padStart(2, '0')}`;
 
   if (sources.length === 1) {
-    const base = sources[0].name.replace(/\.[^.]+$/, '').trim() || 'Dokumen';
+    const base =
+      sources[0].name
+        .replace(/\.[^.]+$/, '')
+        .replace(/[_<>:"/\\|?*]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Dokumen';
     const suffix = mode === 'split' ? 'Ekstrak' : 'Edit';
-    return `${base}_${suffix}.pdf`;
+    return `${base} ${suffix}.pdf`;
   }
   if (sources.length > 1) {
-    const firstBase = sources[0].name.replace(/\.[^.]+$/, '').trim().slice(0, 32) || 'Dokumen';
-    return `Gabungan_${firstBase}_+${sources.length - 1}file_${dateTag}.pdf`;
+    const firstBase =
+      sources[0].name
+        .replace(/\.[^.]+$/, '')
+        .replace(/[_<>:"/\\|?*]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 36) || 'Dokumen';
+    return `Gabungan ${firstBase} +${sources.length - 1} file ${dateTag}.pdf`;
   }
-  return `Dokumen_PDF_${dateTag}.pdf`;
+  return `Dokumen PDF ${dateTag}.pdf`;
 }

@@ -127,8 +127,8 @@ export default function PenomoranModule() {
   const [recapPage, setRecapPage] = useState<number>(1);
   const rowsPerPage = 50;
 
-  // Filter Tahun Global (Default 'all' agar nomor 2026 dan tahun lainnya selalu tampil di HP)
-  const [selectedYear, setSelectedYear] = useState<string>('all');
+  // Filter Tahun Global (Default tahun WIB berjalan mis. 2027 agar semua jenis langsung tampil mulai dari 0 -> 1; 2026 tetap bisa dipilih di dropdown)
+  const [selectedYear, setSelectedYear] = useState<string>(() => toWibDate(new Date()).slice(0, 4));
 
   // Modal states
   const [showFormModal, setShowFormModal] = useState(false);
@@ -137,7 +137,7 @@ export default function PenomoranModule() {
   const [formRevisiTarget, setFormRevisiTarget] = useState<PnNomor | null>(null);
   const [detailNomorTarget, setDetailNomorTarget] = useState<PnNomor | null>(null);
   const [detailJenisTarget, setDetailJenisTarget] = useState<PnJenis | null>(null);
-  const [counters, setCounters] = useState<{ jenis_id: string; tahun: number; last_no: number }[]>([]);
+  const [counters, setCounters] = useState<{ jenis_id: string; tahun: number; terakhir: number }[]>([]);
 
   // Google Sheets sync state
   const [syncingSheets, setSyncingSheets] = useState(false);
@@ -194,7 +194,7 @@ export default function PenomoranModule() {
           .select('auth_id, username, full_name'),
         (async () => {
           try {
-            return await supabase!.from('pn_counter').select('jenis_id, tahun, last_no');
+            return await supabase!.from('pn_counter').select('jenis_id, tahun, terakhir');
           } catch {
             return { data: [], error: null };
           }
@@ -207,7 +207,7 @@ export default function PenomoranModule() {
       setAllJenis(jenisData);
 
       if (counterRes && !counterRes.error && Array.isArray(counterRes.data)) {
-        setCounters(counterRes.data as { jenis_id: string; tahun: number; last_no: number }[]);
+        setCounters(counterRes.data as { jenis_id: string; tahun: number; terakhir: number }[]);
       }
 
       const userMap = new Map<string, string>();
@@ -279,13 +279,20 @@ export default function PenomoranModule() {
     return allNomor.filter(n => visibleJenisIds.has(n.jenis_id));
   }, [allNomor, canAccessTagihan, visibleJenisIds]);
 
+  const todayWib = useMemo(() => toWibDate(new Date()), []);
+  const currentWibYear = useMemo(() => Number(todayWib.slice(0, 4)) || new Date().getFullYear(), [todayWib]);
+  const currentYearMonthPrefix = useMemo(() => todayWib.slice(0, 7), [todayWib]); // YYYY-MM
+
   const availableYears = useMemo(() => {
-    const years = new Set<number>();
+    const years = new Set<number>([currentWibYear]);
     visibleNomor.forEach(n => {
       if (n.tahun) years.add(n.tahun);
     });
+    counters.forEach(c => {
+      if (c.tahun) years.add(c.tahun);
+    });
     return Array.from(years).sort((a, b) => b - a);
-  }, [visibleNomor]);
+  }, [visibleNomor, counters, currentWibYear]);
 
   const yearFilteredNomor = useMemo(() => {
     if (selectedYear === 'all') return visibleNomor;
@@ -294,10 +301,6 @@ export default function PenomoranModule() {
   }, [visibleNomor, selectedYear]);
 
   // ─── 2. REKAPITULASI BERANDA PER JENIS (MULTI-TAHUN & WIB-SAFE) ───────────────
-  const todayWib = useMemo(() => toWibDate(new Date()), []);
-  const currentWibYear = useMemo(() => Number(todayWib.slice(0, 4)) || new Date().getFullYear(), [todayWib]);
-  const currentYearMonthPrefix = useMemo(() => todayWib.slice(0, 7), [todayWib]); // YYYY-MM
-
   const summaryData = useMemo((): PnJenisSummary[] => {
     const targetYear = selectedYear === 'all' ? currentWibYear : Number(selectedYear);
 
@@ -314,7 +317,7 @@ export default function PenomoranModule() {
         ? Math.max(...targetYearRecords.map(n => n.no_urut))
         : 0;
       const counterRow = counters.find(c => c.jenis_id === j.id && c.tahun === targetYear);
-      const maxNo = Math.max(maxFromRecords, counterRow?.last_no || 0);
+      const maxNo = Math.max(maxFromRecords, Number(counterRow?.terakhir) || 0);
 
       // Cari tanggal terbaru sebenarnya (bukan sekadar index ke-0)
       let lastDate: string | null = null;

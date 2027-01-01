@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw, ScanLine, Presentation, CloudSun } from 'lucide-react';
+import { Plus, Users, CalendarDays, Award, CheckCircle2, Shield, Settings, Info, Sparkles, AlertTriangle, ClipboardList, Database, Code, Copy, X, BookOpen, MapPin, Link2, FileText, RefreshCcw, ScanLine, Presentation, CloudSun, PhoneCall, LayoutGrid } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Navbar from './components/Navbar';
 import SummaryWidget from './components/SummaryWidget';
@@ -32,6 +32,7 @@ const AttendanceModule = lazyWithRetry(() => import('./components/AttendanceModu
 const PenomoranModule = lazyWithRetry(() => import('./components/PenomoranModule'), 'PenomoranModule');
 const MonthlyMeetingModule = lazyWithRetry(() => import('./components/meeting/MonthlyMeetingModule'), 'MonthlyMeetingModule');
 const DocumentScannerModule = lazyWithRetry(() => import('./components/scanner/DocumentScannerModule'), 'DocumentScannerModule');
+const FollowUpModule = lazyWithRetry(() => import('./components/followup/FollowUpModule'), 'FollowUpModule');
 
 const TabLoadingFallback = () => (
   <div className="flex flex-col items-center justify-center py-20 text-center text-slate-400">
@@ -221,15 +222,17 @@ export default function App() {
     } catch {}
     return [];
   });
-  const [activeTab, setActiveTab] = useState<'calendar' | 'kendala' | 'links' | 'attendance' | 'penomoran' | 'meeting' | 'scanner'>(() => {
+  const [activeTab, setActiveTab] = useState<'calendar' | 'followup' | 'kendala' | 'links' | 'attendance' | 'penomoran' | 'meeting' | 'scanner'>(() => {
     if (typeof window !== 'undefined') {
       const tabParam = new URLSearchParams(window.location.search).get('tab');
       if (tabParam === 'meeting') return 'meeting';
       if (tabParam === 'scanner') return 'scanner';
+      if (tabParam === 'followup') return 'followup';
       if (getActiveReportModalRecovery('kendala')) return 'kendala';
     }
     return 'calendar';
   });
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   // Lazy-mount tabs on first visit, then preserve keep-alive (eliminates eager 10k-row Penomoran query on login)
   const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set([activeTab]));
   useEffect(() => {
@@ -655,6 +658,10 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
   const aiMobileBackdrop = useBackdropDismiss(
     () => setIsAiChatOpen(false),
     isAiChatOpen
+  );
+  const mobileMoreBackdrop = useBackdropDismiss(
+    () => setMobileMoreOpen(false),
+    mobileMoreOpen
   );
 
   // Global Keyboard Shortcut: Ctrl+J / Cmd+J toggle AI Chat, Escape closes topmost modal
@@ -2311,6 +2318,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
 
           <button
             type="button"
+            onClick={() => setActiveTab('followup')}
+            className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
+              activeTab === 'followup'
+                ? 'border-emerald-700 bg-white text-emerald-800 shadow-2xs'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
+            }`}
+          >
+            <PhoneCall className={`h-3.5 w-3.5 ${activeTab === 'followup' ? 'text-emerald-700' : 'text-slate-400'}`} />
+            <span>Follow Up Klien</span>
+          </button>
+
+          <button
+            type="button"
             data-tour="tab-kendala"
             onClick={() => setActiveTab('kendala')}
             className={`px-3.5 py-2.5 sm:px-4 text-xs font-bold transition-colors rounded-t-xl cursor-pointer border-b-2 whitespace-nowrap inline-flex items-center gap-1.5 focus:outline-none ${
@@ -2588,6 +2608,19 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
               </div>
             </div>
           </div>
+
+        {/* FOLLOW UP KLIEN VIEW (Lazy-mounted on first visit, preserved keep-alive) */}
+        {visitedTabs.has('followup') && (
+          <div className={activeTab === 'followup' ? 'h-full flex-1' : 'hidden'}>
+            <Suspense fallback={<TabLoadingFallback />}>
+              <FollowUpModule
+                isActive={activeTab === 'followup'}
+                activeUser={activeUser}
+                onClientsChanged={() => loadAllData({ silent: true })}
+              />
+            </Suspense>
+          </div>
+        )}
 
         {/* KENDALA & REVISI VIEW (Menggantikan Workspace & Tugas, terhubung 2 arah dengan Hasil Riksa / Kegiatan) */}
         {visitedTabs.has('kendala') && (
@@ -2935,13 +2968,152 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Navigation Dock (6 tombol ringkas & ramah jempol dengan safe-area iOS) */}
+      {/* Mobile Bottom Sheet "Lainnya" (Menu sekunder agar dock HP tetap lega 5 slot) */}
+      {mobileMoreOpen && !isMeetingFocus && (
+        <div
+          {...mobileMoreBackdrop}
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/45 flex items-end"
+        >
+          <div className="w-full bg-white rounded-t-2xl border-t border-slate-200 shadow-2xl px-4 pt-2.5 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3">
+            <div className="flex justify-center">
+              <div className="w-10 h-1 rounded-full bg-slate-300" />
+            </div>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">Menu Lainnya</p>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-tour-mobile="tab-kendala"
+                onClick={() => {
+                  setActiveTab('kendala');
+                  setMobileMoreOpen(false);
+                }}
+                className={`relative flex items-center gap-2.5 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'kendala'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-slate-50/70 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="h-8 w-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold truncate">Kendala &amp; Revisi</p>
+                  <p className="text-[10px] text-slate-500">
+                    {activeKendalaCount > 0 ? `${activeKendalaCount} aktif` : 'Semua aman'}
+                  </p>
+                </div>
+                {activeKendalaCount > 0 && (
+                  <span className="absolute top-2 right-2 min-w-[18px] h-4 px-1 flex items-center justify-center rounded-full bg-rose-600 text-white text-[9.5px] font-black">
+                    {activeKendalaCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('penomoran');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'penomoran'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-slate-50/70 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="h-8 w-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold truncate">Penomoran Surat</p>
+                  <p className="text-[10px] text-slate-500">Nomor 2027</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-tour-mobile="tab-links"
+                onClick={() => {
+                  setActiveTab('links');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'links'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-slate-50/70 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="h-8 w-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                  <Link2 className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold truncate">Akses Divisi</p>
+                  <p className="text-[10px] text-slate-500">Pintasan folder</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('meeting');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'meeting'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-slate-50/70 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="h-8 w-8 rounded-lg bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+                  <Presentation className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold truncate">Monthly Meeting</p>
+                  <p className="text-[10px] text-slate-500">Presentasi tim</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setIsAiChatOpen(true);
+                }}
+                className="col-span-2 flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 text-slate-800 text-left cursor-pointer"
+              >
+                <div className="h-8 w-8 rounded-lg bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+                  <CloudSun className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold truncate">Cuaca Lapangan &amp; Asisten AI</p>
+                  <p className="text-[10px] text-slate-500">Ringkasan jadwal &amp; prakiraan cuaca K3</p>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Navigation Dock (5 slot lega & ramah jempol: Jadwal | Follow Up | Absensi | Scan | Lainnya) */}
       {!isMeetingFocus && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-6 items-end gap-0.5 shadow-2xl">
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 px-1.5 pt-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))] grid grid-cols-5 items-end gap-1 shadow-xl">
         <button
-          onClick={() => setActiveTab('calendar')}
-          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
-            activeTab === 'calendar' ? 'text-emerald-600 bg-emerald-50/80' : 'text-slate-500'
+          type="button"
+          onClick={() => {
+            setMobileMoreOpen(false);
+            setActiveTab('calendar');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-bold transition-all cursor-pointer min-w-0 ${
+            activeTab === 'calendar' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
           }`}
         >
           <CalendarDays className="h-4 w-4 shrink-0" />
@@ -2949,32 +3121,34 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
 
         <button
-          data-tour-mobile="tab-kendala"
-          onClick={() => setActiveTab('kendala')}
-          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
-            activeTab === 'kendala' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
+          type="button"
+          onClick={() => {
+            setMobileMoreOpen(false);
+            setActiveTab('followup');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
+            activeTab === 'followup' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
           }`}
         >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span className="truncate w-full text-center">Kendala</span>
-          {activeKendalaCount > 0 && (
-            <span className="absolute -top-0.5 right-1 min-w-[15px] h-3.5 px-1 flex items-center justify-center rounded-full bg-rose-600 text-white text-[8.5px] font-black leading-none border border-white">
-              {activeKendalaCount}
-            </span>
-          )}
+          <PhoneCall className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Follow Up</span>
         </button>
 
         {/* Highlighted Attendance Button (dengan dot pengingat halus bila belum absen hari ini) */}
         <button
-          onClick={() => setActiveTab('attendance')}
-          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-2xl text-[9.5px] font-black transition-all cursor-pointer -mt-2.5 shadow-sm min-w-0 focus:outline-none ${
+          type="button"
+          onClick={() => {
+            setMobileMoreOpen(false);
+            setActiveTab('attendance');
+          }}
+          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-2xl text-[10px] font-black transition-all cursor-pointer -mt-2.5 shadow-sm min-w-0 focus:outline-none ${
             activeTab === 'attendance'
               ? 'bg-emerald-700 text-white ring-2 ring-emerald-200'
               : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
           }`}
         >
           {!hasAttendedToday && activeTab !== 'attendance' && (
-            <span className="absolute -top-1 right-0.5 flex h-2.5 w-2.5" title="Belum absen hari ini">
+            <span className="absolute -top-1 right-1 flex h-2.5 w-2.5" title="Belum absen hari ini">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500 border-2 border-white" />
             </span>
@@ -2984,8 +3158,12 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
 
         <button
-          onClick={() => setActiveTab('scanner')}
-          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
+          type="button"
+          onClick={() => {
+            setMobileMoreOpen(false);
+            setActiveTab('scanner');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
             activeTab === 'scanner' ? 'text-emerald-700 bg-emerald-50/90 font-black' : 'text-slate-500'
           }`}
         >
@@ -2994,24 +3172,25 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
         </button>
 
         <button
-          data-tour-mobile="tab-links"
-          onClick={() => setActiveTab('links')}
-          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
-            activeTab === 'links' ? 'text-emerald-700 bg-emerald-50/80 font-black' : 'text-slate-500'
+          type="button"
+          onClick={() => setMobileMoreOpen((prev) => !prev)}
+          className={`relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-bold transition-all cursor-pointer min-w-0 focus:outline-none ${
+            mobileMoreOpen ||
+            activeTab === 'kendala' ||
+            activeTab === 'penomoran' ||
+            activeTab === 'links' ||
+            activeTab === 'meeting'
+              ? 'text-emerald-700 bg-emerald-50/90 font-black'
+              : 'text-slate-500'
           }`}
         >
-          <Link2 className="h-4 w-4 shrink-0" />
-          <span className="truncate w-full text-center">Akses</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('penomoran')}
-          className={`flex flex-col items-center justify-center gap-0.5 px-1 py-1 rounded-xl text-[9.5px] font-bold transition-all cursor-pointer min-w-0 ${
-            activeTab === 'penomoran' ? 'text-emerald-700 bg-emerald-50/80 font-black' : 'text-slate-500'
-          }`}
-        >
-          <FileText className="h-4 w-4 shrink-0" />
-          <span className="truncate w-full text-center">Nomor</span>
+          <LayoutGrid className="h-4 w-4 shrink-0" />
+          <span className="truncate w-full text-center">Lainnya</span>
+          {activeKendalaCount > 0 && (
+            <span className="absolute -top-0.5 right-1.5 min-w-[15px] h-3.5 px-1 flex items-center justify-center rounded-full bg-rose-600 text-white text-[8.5px] font-black leading-none border border-white">
+              {activeKendalaCount}
+            </span>
+          )}
         </button>
       </nav>
       )}

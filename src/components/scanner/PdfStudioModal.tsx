@@ -398,14 +398,17 @@ export default function PdfStudioModal({
 
   // ── Export Lossless PDF (Unduh / Ekstrak Terpilih / Kirim WA / Buka di Studio TTD) ──
   const normalizeFinalFileName = (raw: string, fallbackSuffix = ''): string => {
-    let cleaned = (raw || 'Dokumen_PDF.pdf')
-      .replace(/[<>:"/\\|?*]/g, ' ')
+    let cleaned = (raw || 'Dokumen PDF.pdf')
+      .replace(/[_<>:"/\\|?*]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!cleaned) cleaned = 'Dokumen_PDF';
+    if (!cleaned) cleaned = 'Dokumen PDF';
     if (!/\.pdf$/i.test(cleaned)) cleaned += '.pdf';
     if (fallbackSuffix) {
-      cleaned = cleaned.replace(/\.pdf$/i, `_${fallbackSuffix}.pdf`);
+      const cleanSuffix = fallbackSuffix.replace(/[_<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (cleanSuffix) {
+        cleaned = cleaned.replace(/\.pdf$/i, ` ${cleanSuffix}.pdf`);
+      }
     }
     return cleaned;
   };
@@ -433,7 +436,7 @@ export default function PdfStudioModal({
     try {
       const fileName = normalizeFinalFileName(
         outputFileName || buildDefaultStudioFileName(activeSources, initialMode),
-        action === 'extract-selected' ? `Terpilih_${targetPages.length}hal` : ''
+        action === 'extract-selected' ? `Terpilih ${targetPages.length} hal` : ''
       );
 
       const built = await buildLosslessPdfFromPages({
