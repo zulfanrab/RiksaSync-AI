@@ -433,7 +433,7 @@ export default function FollowUpModule({
           </div>
 
           {/* Utilitas ringkas */}
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div data-tour="fu-utils" className="flex items-center gap-1.5 flex-wrap">
             {perluDicek.length > 0 && (
               <button
                 type="button"
@@ -477,7 +477,7 @@ export default function FollowUpModule({
         </div>
 
         {/* Search + Primary "+ Follow Up" + "+ Klien" */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <div data-tour="fu-topbar" className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           <div className="relative flex-1">
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -553,7 +553,7 @@ export default function FollowUpModule({
       )}
 
       {/* 2. EMPAT KARTU ANGKA KLIKABLE */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+      <div data-tour="fu-kpi-cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
         {cardDefs.map((c) => {
           const isSelected = cardFilter === c.id;
           return (
@@ -589,7 +589,7 @@ export default function FollowUpModule({
       </div>
 
       {/* 3. DAFTAR KLIEN + CHIP FILTER */}
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+      <div data-tour="fu-client-list" className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
         {/* Chip Bar */}
         <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
@@ -850,7 +850,7 @@ export default function FollowUpModule({
       </div>
 
       {/* 4. RINGKASAN BULAN INI (BISA DILIPAT) + LAPORAN MANAJEMEN PDF & WA */}
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+      <div data-tour="fu-summary" className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
         <div
           onClick={() => setSummaryOpen((p) => !p)}
           className="px-4 py-3.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50/70 transition-colors"

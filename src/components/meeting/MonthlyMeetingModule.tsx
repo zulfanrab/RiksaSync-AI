@@ -531,7 +531,7 @@ const MonthlyMeetingModule: React.FC<MonthlyMeetingModuleProps> = ({
               </div>
 
               {/* Tabs & Mulai Acara */}
-              <div className="flex items-center justify-between mt-4 border-t border-slate-100 pt-3 gap-3 flex-wrap">
+              <div data-tour="meeting-tabs" className="flex items-center justify-between mt-4 border-t border-slate-100 pt-3 gap-3 flex-wrap">
                 <div className="flex items-center gap-1.5">
                   {([
                     { id: 'live', label: 'Panggung Acara (Live)', icon: Presentation },

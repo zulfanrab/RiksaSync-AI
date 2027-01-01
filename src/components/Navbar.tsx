@@ -17,6 +17,7 @@ interface NavbarProps {
   isRefreshing: boolean;
   onOpenGuide: () => void;
   onStartTour?: () => void;
+  activeTourLabel?: string;
   onToggleAi?: () => void;
   manpowerList?: Manpower[];
   units?: Unit[];
@@ -31,6 +32,7 @@ export default function Navbar({
   isRefreshing,
   onOpenGuide,
   onStartTour,
+  activeTourLabel,
   onToggleAi,
   manpowerList,
   units,
@@ -83,11 +85,17 @@ export default function Navbar({
             {onStartTour && (
               <button
                 onClick={onStartTour}
-                className="hidden sm:flex items-center gap-1 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 font-semibold text-[11px] sm:text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 transition-colors cursor-pointer active:scale-95 focus:outline-none"
-                title="Mulai Tur Praktik Interaktif"
+                className="flex items-center gap-1 bg-white hover:bg-emerald-50 text-slate-600 hover:text-emerald-800 hover:border-emerald-200 font-semibold text-[11px] sm:text-xs px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 transition-colors cursor-pointer active:scale-95 focus:outline-none"
+                title={
+                  activeTourLabel
+                    ? `Panduan Praktik Modul ${activeTourLabel}`
+                    : 'Mulai Panduan Praktik Modul Aktif'
+                }
               >
-                <Play className="h-3 w-3 text-slate-500" />
-                <span className="hidden lg:inline">Tur</span>
+                <Play className="h-3 w-3 text-emerald-600" />
+                <span className="hidden lg:inline">
+                  {activeTourLabel ? `Praktik ${activeTourLabel}` : 'Praktik'}
+                </span>
               </button>
             )}
 

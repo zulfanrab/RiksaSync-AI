@@ -1052,6 +1052,7 @@ export default function DivisionLinksModule({
 
           <button
             type="button"
+            data-tour="links-add-btn"
             onClick={openAddLinkModal}
             className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-extrabold transition-colors shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
           >
@@ -1062,7 +1063,7 @@ export default function DivisionLinksModule({
       </div>
 
       {/* 2. Filter Bar: Search + PJ di Baris 1, Chip Divisi Wrap Utuh di Baris 2 (Tidak Terpotong) */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-2xs space-y-2.5">
+      <div data-tour="links-filter-bar" className="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-2xs space-y-2.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           {/* Quick Search Input */}
           <div className="relative flex-1 min-w-0 sm:max-w-md">

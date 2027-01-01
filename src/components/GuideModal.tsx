@@ -17,6 +17,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Lightbulb,
+  PhoneCall,
 } from 'lucide-react';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { APP_VERSION_LABEL } from '../lib/appVersion';
@@ -30,6 +31,7 @@ interface GuideModalProps {
 type ChapterId =
   | 'waiting_list'
   | 'calendar_plotting'
+  | 'followup_klien'
   | 'surat_tugas'
   | 'hasil_kendala'
   | 'whatsapp_ai'
@@ -93,6 +95,45 @@ const CHAPTERS: GuideChapter[] = [
     tips: [
       'Di layar Laptop/Desktop, buka Sidebar kanan kalender → tab "Waiting List" supaya bisa melihat tanggal kosong di kalender sambil klik "Plot ke Jadwal" di sampingnya.',
       'Kartu yang melewati bulan target tapi masih punya unit belum terjadwal otomatis diberi tanda merah "Lewat Target Bulan" di posisi paling atas.',
+    ],
+  },
+  {
+    id: 'followup_klien',
+    group: 'core',
+    label: 'Follow Up Klien (2027)',
+    badge: 'Baru',
+    icon: PhoneCall,
+    tourChapter: 'followup',
+    title: 'Follow Up Klien — CRM Harian, Reach-Out & Laporan Manajemen',
+    subtitle:
+      'Satu halaman khusus untuk memantau klien lama maupun baru, mencatat interaksi < 30 detik, dan mengukur retensi layanan Aksara.',
+    flowSteps: [
+      'Pilih / Tambah Klien',
+      'Catat FU (< 30 dtk)',
+      'Pantau Telat & Reach-Out',
+      'Laporan WA / PDF',
+    ],
+    bullets: [
+      {
+        heading: 'Satu Master Klien untuk Seluruh Aplikasi',
+        text: 'Data klien tersimpan terpusat di tabel Master Klien yang sama dengan Jadwal & Waiting List — saat mengetik klien baru, sistem otomatis mendeteksi nama mirip agar tidak dobel.',
+      },
+      {
+        heading: '4 Kartu Angka Klikable & Urutan Prioritas',
+        text: 'Klik kartu Telat FU, Jadwal Hari Ini, Waktunya Reach-Out (H-3 bulan sebelum jatuh tempo), atau Lewat Jatuh Tempo untuk langsung memfilter daftar klien.',
+      },
+      {
+        heading: 'Input < 30 Detik + Anti-Hilang & Audit Trail',
+        text: 'Tanggal, PIC internal, dan kanal terakhir terisi otomatis. Jika koneksi gagal saat simpan, isian tidak hilang. FU yang salah input bisa diedit atau dihapus sambil mencatat siapa & kapan.',
+      },
+      {
+        heading: 'Laporan Manajemen (Salin WA & Ekspor PDF)',
+        text: 'Bagian Ringkasan Bulan Ini menampilkan Klien Dihubungi, Deal Baru, Retensi Siklus %, grafik 6 bulan, dan daftar Evaluasi Klien Tidak Lanjut siap kirim ke WA atau unduh PDF.',
+      },
+    ],
+    tips: [
+      'Di HP, tab Follow Up tersedia langsung di baris navigasi bawah sehingga Marsya bisa mencatat FU 1 sentuhan dari lapangan.',
+      'Semua angka jatuh tempo & batas pengingat (default 7 hari / 12 bulan / 3 bulan) bisa disesuaikan lewat tombol Pengaturan di pojok kanan atas modul Follow Up.',
     ],
   },
   {
@@ -533,7 +574,7 @@ export default function GuideModal({ onClose, onStartTour }: GuideModalProps) {
             {onStartTour && (
               <button
                 type="button"
-                onClick={() => handleLaunchTour('waiting')}
+                onClick={() => handleLaunchTour(activeChapter.tourChapter)}
                 className="sm:hidden px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-extrabold rounded-xl flex items-center gap-1 cursor-pointer"
               >
                 <Play className="h-3 w-3 fill-current" />

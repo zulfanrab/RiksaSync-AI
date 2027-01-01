@@ -1110,7 +1110,7 @@ export default function DocumentScannerModule({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+              <div data-tour="scanner-actions" className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => launchPrimaryScan('archive')}
@@ -1161,7 +1161,7 @@ export default function DocumentScannerModule({
           </div>
 
           {/* Alat PDF Cepat ala iLovePDF (Lossless, Tanpa Watermark, 100% Lokal) */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-2.5">
+          <div data-tour="scanner-pdf-tools" className="bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
                 Alat PDF Cepat

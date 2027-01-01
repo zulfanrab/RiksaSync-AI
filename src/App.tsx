@@ -21,7 +21,9 @@ import GuideModal from './components/GuideModal';
 import WaitingListFormModal from './components/WaitingListFormModal';
 import PlotWaitingItemModal from './components/PlotWaitingItemModal';
 import AppUpdateNotifier from './components/AppUpdateNotifier';
-import InteractiveTour, { type TourChapterId } from './components/InteractiveTour';
+import InteractiveTour, { MODULE_TOUR_META, resolveTourModule } from './components/InteractiveTour';
+import ModuleTourBanner from './components/ModuleTourBanner';
+import { hasSeenModuleTour, markModuleTourSeen, type TourModuleId } from './lib/appVersion';
 
 import { lazyWithRetry } from './lib/lazyWithRetry';
 
@@ -624,23 +626,30 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
   const [plottingWaitingItem, setPlottingWaitingItem] = useState<WaitingListItem | null>(null);
   const pendingPlotRef = useRef<{ waitingItemId: string; unitItemIds: string[] } | null>(null);
   const [forcedCalendarView, setForcedCalendarView] = useState<{ mode: 'monthly' | 'weekly' | 'agenda' | 'waiting'; seq: number } | null>(null);
-  const [activeTour, setActiveTour] = useState<{ open: boolean; initialChapter: TourChapterId }>({
+  const [activeTour, setActiveTour] = useState<{ open: boolean; moduleId: TourModuleId }>({
     open: false,
-    initialChapter: 'waiting'
+    moduleId: 'calendar'
   });
+  const [tourBannerTick, setTourBannerTick] = useState(0);
 
-  const handleStartTour = (chapterId?: string) => {
-    const validChapter: TourChapterId =
-      chapterId === 'waiting' ||
-      chapterId === 'calendar' ||
-      chapterId === 'surat_tugas' ||
-      chapterId === 'kendala' ||
-      chapterId === 'lainnya'
-        ? chapterId
-        : 'waiting';
-    setActiveTab('calendar');
-    setActiveTour({ open: true, initialChapter: validChapter });
+  const handleStartTour = (target?: string) => {
+    const mod = resolveTourModule(target || activeTab);
+    setActiveTab(mod);
+    setActiveTour({ open: true, moduleId: mod });
   };
+
+  // Tutup otomatis tur modul lama jika user berpindah ke tab modul lain secara manual
+  useEffect(() => {
+    if (activeTour.open && activeTab !== activeTour.moduleId) {
+      setActiveTour((prev) => (prev.open ? { ...prev, open: false } : prev));
+    }
+  }, [activeTab, activeTour.open, activeTour.moduleId]);
+
+  const showModuleTourBanner = useMemo(() => {
+    void tourBannerTick;
+    if (!activeUser || activeTour.open || isMeetingLiveStage) return false;
+    return !hasSeenModuleTour(activeTab);
+  }, [activeUser, activeTab, activeTour.open, isMeetingLiveStage, tourBannerTick]);
 
   const scheduleFormBackdrop = useBackdropDismiss(() => {
     setIsFormOpen(false);
@@ -2199,7 +2208,8 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
           onRefreshAll={loadAllData}
           isRefreshing={isRefreshing}
           onOpenGuide={() => setIsGuideOpen(true)}
-          onStartTour={() => handleStartTour('waiting')}
+          onStartTour={() => handleStartTour(activeTab)}
+          activeTourLabel={MODULE_TOUR_META[activeTab]?.shortLabel}
           onToggleAi={() => setIsAiChatOpen(prev => !prev)}
           manpowerList={manpowerList}
           units={units}
@@ -2417,6 +2427,18 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             <span>Monthly Meeting</span>
           </button>
         </div>
+        )}
+
+        {/* Notifikasi Kontekstual Panduan Praktik Per-Modul (hanya tampil di modul aktif bila belum dilihat) */}
+        {showModuleTourBanner && !isMeetingFocus && (
+          <ModuleTourBanner
+            moduleId={activeTab}
+            onStart={() => handleStartTour(activeTab)}
+            onDismiss={() => {
+              markModuleTourSeen(activeTab);
+              setTourBannerTick((t) => t + 1);
+            }}
+          />
         )}
 
         {/* VIEW ROUTING (Preserved in DOM to prevent unmounting & data disappearing on tab switch) */}
@@ -3223,28 +3245,22 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
       {/* Notifikasi Update Aplikasi & Kartu Sambutan Pasca-Update */}
       <AppUpdateNotifier
         activeUser={activeUser}
-        onStartTour={(chapter) => handleStartTour(chapter)}
+        onOpenModule={(mod) => setActiveTab(mod)}
         onOpenGuide={() => setIsGuideOpen(true)}
       />
 
-      {/* Tur Panduan Praktik Interaktif */}
+      {/* Tur Panduan Praktik Per-Modul (Non-Blocking & Anti-Tutup Layar) */}
       <InteractiveTour
         isOpen={activeTour.open}
-        initialChapter={activeTour.initialChapter}
+        moduleId={activeTour.moduleId}
         onEnsureTab={(tab) => setActiveTab(tab)}
         onEnsureCalendarView={(mode) =>
           setForcedCalendarView(prev => ({ mode, seq: (prev?.seq || 0) + 1 }))
         }
-        onEnsureWaitingForm={(open) => {
-          if (open) {
-            setEditingWaitingItem(null);
-            setIsWaitingFormOpen(true);
-          } else {
-            setIsWaitingFormOpen(false);
-            setEditingWaitingItem(null);
-          }
+        onClose={() => {
+          setActiveTour(prev => ({ ...prev, open: false }));
+          setTourBannerTick((t) => t + 1);
         }}
-        onClose={() => setActiveTour(prev => ({ ...prev, open: false }))}
       />
     </div>
   );

@@ -676,6 +676,7 @@ export default function PenomoranModule() {
           {/* Action Header: Tombol Ambil Nomor & Sinkron Sheets */}
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button
+              data-tour="pn-ambil-btn"
               onClick={() => handleOpenAmbilNomor(undefined, true)}
               disabled={visibleJenis.length === 0}
               className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-2xs transition-colors active:scale-[0.98] cursor-pointer disabled:opacity-50"
@@ -774,7 +775,7 @@ export default function PenomoranModule() {
           <div className="flex items-center gap-3">
             {/* Filter Tahun Global Dropdown */}
             {availableYears.length > 0 && (
-              <div className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200">
+              <div data-tour="pn-year-filter" className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200">
                 <span className="text-[11px] font-bold text-slate-500">Tahun:</span>
                 <select
                   value={selectedYear}

@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, RefreshCw, Play, BookOpen, X } from 'lucide-react';
+import { Sparkles, RefreshCw, ArrowRight, BookOpen, X } from 'lucide-react';
 import {
   APP_RELEASE_DATE,
   APP_RELEASE_HIGHLIGHTS,
@@ -15,12 +15,12 @@ import {
   UPDATE_RELOAD_GUARD_KEY,
   getSeenAppVersion,
   markAppVersionSeen,
+  type TourModuleId,
 } from '../lib/appVersion';
-import type { TourChapterId } from './InteractiveTour';
 
 interface AppUpdateNotifierProps {
   activeUser: string | null;
-  onStartTour: (chapterId?: TourChapterId) => void;
+  onOpenModule: (moduleId: TourModuleId) => void;
   onOpenGuide: () => void;
 }
 
@@ -30,7 +30,6 @@ function wasRecentlyReloadedForVersion(version: string): boolean {
     const raw = sessionStorage.getItem(UPDATE_RELOAD_GUARD_KEY);
     if (!raw) return false;
     const parsed = JSON.parse(raw) as { version?: string; at?: number };
-    // Jika baru saja klik Muat Ulang untuk versi ini dalam 5 menit terakhir, tahan agar tidak loop
     return parsed.version === version && Date.now() - Number(parsed.at || 0) < 5 * 60 * 1000;
   } catch {
     return false;
@@ -39,7 +38,7 @@ function wasRecentlyReloadedForVersion(version: string): boolean {
 
 export default function AppUpdateNotifier({
   activeUser,
-  onStartTour,
+  onOpenModule,
   onOpenGuide,
 }: AppUpdateNotifierProps) {
   const [swState, setSwState] = useState<'idle' | 'installing' | 'ready'>('idle');
@@ -61,7 +60,7 @@ export default function AppUpdateNotifier({
 
     const checkVersionJson = async () => {
       const now = Date.now();
-      if (now - lastCheckRef.current < 180000) return; // throttle 3 menit
+      if (now - lastCheckRef.current < 180000) return;
       lastCheckRef.current = now;
       try {
         const res = await fetch(`/version.json?t=${now}`, { cache: 'no-store' });
@@ -74,7 +73,6 @@ export default function AppUpdateNotifier({
           setRemoteUpdateLabel(data.label || 'terbaru');
           setSwState('ready');
         } else if (latestVer && latestVer === APP_VERSION) {
-          // Sudah di versi terbaru: bersihkan guard & tutup banner bila ada
           try {
             sessionStorage.removeItem(UPDATE_RELOAD_GUARD_KEY);
           } catch {
@@ -83,7 +81,7 @@ export default function AppUpdateNotifier({
           setSwState('idle');
         }
       } catch {
-        // Offline / tidak tersedia — abaikan diam-diam
+        // Offline — abaikan diam-diam
       }
     };
 
@@ -98,7 +96,7 @@ export default function AppUpdateNotifier({
     };
   }, []);
 
-  // Munculkan kartu sambutan update + ajakan Tur Praktik HANYA SEKALI per versi setelah login
+  // Munculkan kartu ringkasan rilis 1x per versi (tidak memaksa tur panjang di beranda)
   useEffect(() => {
     if (!activeUser) {
       setShowPostUpdateCard(false);
@@ -114,7 +112,7 @@ export default function AppUpdateNotifier({
     }
 
     if (getSeenAppVersion() !== APP_VERSION) {
-      const t = setTimeout(() => setShowPostUpdateCard(true), 600);
+      const t = setTimeout(() => setShowPostUpdateCard(true), 700);
       return () => clearTimeout(t);
     }
   }, [activeUser]);
@@ -124,10 +122,10 @@ export default function AppUpdateNotifier({
     setShowPostUpdateCard(false);
   };
 
-  const handleStartTourClick = () => {
+  const handleOpenFollowUp = () => {
     markAppVersionSeen(APP_VERSION);
     setShowPostUpdateCard(false);
-    onStartTour('waiting');
+    onOpenModule('followup');
   };
 
   const handleOpenGuideClick = () => {
@@ -141,7 +139,7 @@ export default function AppUpdateNotifier({
       if (remoteVersion) {
         sessionStorage.setItem(
           UPDATE_RELOAD_GUARD_KEY,
-          JSON.stringify({ version: remoteVersion, at: Date.now() }),
+          JSON.stringify({ version: remoteVersion, at: Date.now() })
         );
       }
       sessionStorage.setItem(SW_RELOADED_SESSION_KEY, '1');
@@ -153,14 +151,12 @@ export default function AppUpdateNotifier({
       if (typeof caches !== 'undefined') {
         const keys = await caches.keys();
         await Promise.all(
-          keys
-            .filter(k => k !== 'aksarasync-scanner-models-v1')
-            .map(k => caches.delete(k)),
+          keys.filter((k) => k !== 'aksarasync-scanner-models-v1').map((k) => caches.delete(k))
         );
       }
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map(r => r.update().catch(() => {})));
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
       }
     } catch {
       // ignore
@@ -171,7 +167,7 @@ export default function AppUpdateNotifier({
 
   return (
     <>
-      {/* 1. Banner Live Update (posisi pojok kanan bawah agar tidak menutupi tombol Navbar) */}
+      {/* 1. Banner Live Update */}
       {swState !== 'idle' && !bannerDismissed && (
         <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-[90] w-[calc(100%-1.5rem)] max-w-sm pointer-events-auto">
           <div className="bg-slate-900 text-white border border-emerald-500/50 rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
@@ -217,24 +213,21 @@ export default function AppUpdateNotifier({
         </div>
       )}
 
-      {/* 2. Kartu Sambutan Pasca-Update + Ajakan Tur Praktik (1x per versi, non-blocking) */}
+      {/* 2. Kartu Ringkas Apa yang Baru (1x per versi; panduan praktik muncul kontekstual di masing-masing modul) */}
       {showPostUpdateCard && (
-        <div className="fixed bottom-20 md:bottom-6 left-3 right-3 md:left-6 md:right-auto md:w-[410px] z-[75] animate-in fade-in slide-in-from-bottom-4 duration-300">
-          <div className="bg-white border-2 border-emerald-500/60 rounded-2xl shadow-2xl overflow-hidden">
-            {/* Header */}
-            <div className="bg-gradient-to-r from-emerald-600 to-teal-600 text-white px-4 py-3 flex items-start justify-between gap-2">
+        <div className="fixed bottom-20 md:bottom-6 left-3 right-3 md:left-6 md:right-auto md:w-[400px] z-[75] animate-in fade-in slide-in-from-bottom-4 duration-300">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="bg-slate-900 text-white px-4 py-3 flex items-start justify-between gap-2">
               <div className="flex items-start gap-2.5 min-w-0">
-                <div className="p-1.5 bg-white/20 rounded-xl shrink-0 mt-0.5">
-                  <Sparkles className="h-4 w-4 text-emerald-50" />
+                <div className="p-1.5 bg-emerald-500/20 rounded-xl shrink-0 mt-0.5">
+                  <Sparkles className="h-4 w-4 text-emerald-400" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[9.5px] font-black bg-white/25 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                    <span className="text-[9.5px] font-black bg-emerald-600 px-1.5 py-0.5 rounded uppercase tracking-wider">
                       {didJustAutoReload ? 'Baru Diperbarui' : 'Update Baru'} • {APP_VERSION_LABEL}
                     </span>
-                    <span className="text-[9.5px] text-emerald-100 font-medium">
-                      {APP_RELEASE_DATE}
-                    </span>
+                    <span className="text-[9.5px] text-slate-300 font-medium">{APP_RELEASE_DATE}</span>
                   </div>
                   <h4 className="font-extrabold text-xs sm:text-sm leading-snug mt-0.5">
                     {APP_RELEASE_TITLE}
@@ -244,14 +237,13 @@ export default function AppUpdateNotifier({
               <button
                 type="button"
                 onClick={handleDismissWelcome}
-                className="p-1 text-white/80 hover:text-white hover:bg-white/15 rounded-lg cursor-pointer shrink-0"
+                className="p-1 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
                 title="Tutup"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Highlights */}
             <div className="p-3.5 space-y-2 max-h-56 overflow-y-auto">
               {APP_RELEASE_HIGHLIGHTS.map((h, i) => (
                 <div key={i} className="flex items-start gap-2 text-[11px]">
@@ -262,24 +254,26 @@ export default function AppUpdateNotifier({
                   </div>
                 </div>
               ))}
+              <p className="text-[10.5px] text-emerald-800 bg-emerald-50 border border-emerald-200/70 rounded-lg px-2.5 py-1.5">
+                Panduan praktik kini tersedia terpisah di setiap modul saat Anda membukanya.
+              </p>
             </div>
 
-            {/* Actions */}
             <div className="px-3.5 py-2.5 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleStartTourClick}
-                className="flex-1 text-[11px] font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all whitespace-nowrap"
+                onClick={handleOpenFollowUp}
+                className="flex-1 text-[11px] font-extrabold bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all whitespace-nowrap"
               >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Mulai Tur Praktik (1 Menit)</span>
+                <span>Buka Follow Up Klien</span>
+                <ArrowRight className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 onClick={handleOpenGuideClick}
                 className="text-[11px] font-bold bg-white hover:bg-slate-100 text-slate-700 px-2.5 py-2 rounded-xl border border-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <BookOpen className="h-3.5 w-3.5 text-emerald-600" />
+                <BookOpen className="h-3.5 w-3.5 text-emerald-700" />
                 <span>Panduan</span>
               </button>
               <button
@@ -287,7 +281,7 @@ export default function AppUpdateNotifier({
                 onClick={handleDismissWelcome}
                 className="text-[11px] font-bold text-slate-400 hover:text-slate-700 px-2 py-2 cursor-pointer"
               >
-                Lewati
+                Tutup
               </button>
             </div>
           </div>

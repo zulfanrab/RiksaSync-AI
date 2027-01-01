@@ -1579,7 +1579,7 @@ export default function AttendanceModule({
   return (
     <div className="space-y-5 animate-in fade-in duration-300 pb-16 md:pb-6">
       {/* Top Header Card (Compact Corporate) */}
-      <div className="bg-white border border-slate-200 px-4 py-3.5 sm:px-5 rounded-2xl shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div data-tour="att-header" className="bg-white border border-slate-200 px-4 py-3.5 sm:px-5 rounded-2xl shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
@@ -1667,7 +1667,7 @@ export default function AttendanceModule({
       )}
 
       {/* Office Hours Info Bar (Polite, Professional Tone) */}
-      <div className="bg-white border border-slate-200/90 px-4 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs text-xs text-slate-700">
+      <div data-tour="att-hours" className="bg-white border border-slate-200/90 px-4 py-2.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs text-xs text-slate-700">
         <div className="flex items-center gap-2">
           <Clock className="h-4 w-4 text-emerald-600 shrink-0" />
           <span className="text-slate-600">

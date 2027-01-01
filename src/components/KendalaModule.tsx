@@ -760,7 +760,7 @@ export default function KendalaModule({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div data-tour="kendala-actions" className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleCopyWa}
@@ -784,6 +784,7 @@ export default function KendalaModule({
           </button>
           <button
             type="button"
+            data-tour="kendala-export-pdf"
             onClick={() => setIsPdfModalOpen(true)}
             className="text-xs font-extrabold px-3.5 py-2 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-[0.98]"
           >
@@ -792,6 +793,7 @@ export default function KendalaModule({
           </button>
           <button
             type="button"
+            data-tour="kendala-add-btn"
             onClick={openCreateModal}
             className="text-xs font-extrabold px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98]"
           >
@@ -1092,7 +1094,7 @@ export default function KendalaModule({
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
           {/* 3-View Switcher + Analytics Toggle */}
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70">
+            <div data-tour="kendala-views" className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70">
               <button
                 type="button"
                 onClick={() => setViewMode('table')}
