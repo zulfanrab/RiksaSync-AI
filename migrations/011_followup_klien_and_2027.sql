@@ -24,19 +24,20 @@ BEGIN
     -- Tambahkan jenis Kuitansi secara mandiri jika belum ada
     INSERT INTO public.pn_jenis (
       kode, nama, urutan, kelompok, pad_digit, label_klien, label_perihal, label_ref, aktif
-    ) VALUES (
-      'kuitansi', 'Kuitansi', 5, 'tagihan', 3, 'Klien', 'Perihal / Pembayaran', 'Ref (No Invoice)', true
     )
-    ON CONFLICT (kode) DO NOTHING;
+    SELECT 'kuitansi', 'Kuitansi', 5, 'tagihan', 3, 'Klien', 'Perihal / Pembayaran', 'Ref (No Invoice)', true
+    WHERE NOT EXISTS (SELECT 1 FROM public.pn_jenis WHERE kode = 'kuitansi');
 
-    -- Pastikan counter tahun 2027 mulai dari 0 untuk SEMUA jenis surat aktif
-    -- ON CONFLICT DO NOTHING menjamin data 2027 yang sudah terbit tidak tertimpa
+    -- Pastikan counter tahun 2027 mulai dari 0 untuk SEMUA jenis surat aktif (tanpa bergantung constraint)
     IF to_regclass('public.pn_counter') IS NOT NULL THEN
       INSERT INTO public.pn_counter (jenis_id, tahun, terakhir)
-      SELECT id, 2027, 0
-      FROM public.pn_jenis
-      WHERE aktif = true
-      ON CONFLICT (jenis_id, tahun) DO NOTHING;
+      SELECT j.id, 2027, 0
+      FROM public.pn_jenis j
+      WHERE j.aktif = true
+        AND NOT EXISTS (
+          SELECT 1 FROM public.pn_counter c
+          WHERE c.jenis_id = j.id AND c.tahun = 2027
+        );
     END IF;
   END IF;
 END $$;
