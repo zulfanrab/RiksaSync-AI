@@ -98,6 +98,305 @@ export interface CsvImportFilesInput {
   cekHasilStatusCsv?: string;
 }
 
+export interface WorkbookParseSummary {
+  klien: number;
+  followUp: number;
+  pekerjaan: number;
+  master: number;
+}
+
+function escapeCsvCell(val: string): string {
+  const s = val ?? '';
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function rowsToCsv(headers: string[], records: Record<string, string>[]): string {
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const rec of records) {
+    lines.push(headers.map((h) => escapeCsvCell(rec[h] || '')).join(','));
+  }
+  return lines.join('\n');
+}
+
+function excelValueToIsoDate(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 30000 && raw < 80000) {
+    const ms = Date.UTC(1899, 11, 30) + Math.round(raw) * 86_400_000;
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      d.getUTCDate()
+    ).padStart(2, '0')}`;
+  }
+  const s = String(raw).trim();
+  const iso = normalizeIsoDate(s);
+  if (iso) return iso;
+  // Format DD/MM/YYYY atau DD-MM-YYYY
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (m) {
+    const candidate = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    return normalizeIsoDate(candidate) || '';
+  }
+  return '';
+}
+
+function getSheetCellText(ws: any, XLSX: any, r: number, c: number, preferLink = false): string {
+  const addr = XLSX.utils.encode_cell({ r, c });
+  const cell = ws?.[addr];
+  if (!cell) return '';
+  if (preferLink && cell.l?.Target) {
+    return String(cell.l.Target).trim();
+  }
+  if (typeof cell.w === 'string' && cell.w.trim()) {
+    // Jika link teksnya cuma "Buka link", prioritaskan URL hyperlink bila ada
+    if (cell.l?.Target && /^buka\s*link$/i.test(cell.w.trim())) {
+      return String(cell.l.Target).trim();
+    }
+    return cell.w.trim();
+  }
+  if (cell.v === null || cell.v === undefined) return '';
+  return String(cell.v).trim();
+}
+
+function getSheetCellDate(ws: any, XLSX: any, r: number, c: number): string {
+  const addr = XLSX.utils.encode_cell({ r, c });
+  const cell = ws?.[addr];
+  if (!cell) return '';
+  if (typeof cell.v === 'number') return excelValueToIsoDate(cell.v);
+  return excelValueToIsoDate(cell.w || cell.v);
+}
+
+function findHeaderRow(ws: any, XLSX: any, requiredTokens: string[]): { rowIdx: number; colMap: Map<string, number> } | null {
+  const ref = ws?.['!ref'];
+  if (!ref) return null;
+  const range = XLSX.utils.decode_range(ref);
+  const maxScan = Math.min(range.e.r, 10);
+  for (let r = range.s.r; r <= maxScan; r++) {
+    const map = new Map<string, number>();
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const txt = getSheetCellText(ws, XLSX, r, c).toLowerCase().replace(/\s+/g, ' ');
+      if (txt && !map.has(txt)) map.set(txt, c);
+    }
+    const keys = Array.from(map.keys());
+    const matched = requiredTokens.every((tok) => keys.some((k) => k.includes(tok)));
+    if (matched) return { rowIdx: r, colMap: map };
+  }
+  return null;
+}
+
+function findCol(colMap: Map<string, number>, matchers: string[]): number {
+  for (const m of matchers) {
+    for (const [k, idx] of colMap.entries()) {
+      if (k === m || k.includes(m)) return idx;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Baca file Excel `.xlsx` langsung (mis. hasil Download dari Google Sheet `Database_Follow_Up_revisi`)
+ * ke format input standar importer — otomatis mengekstrak tab Klien, Follow Up, Pekerjaan, & Master
+ * termasuk URL hyperlink asli & tanggal serial Excel yang bebas geser zona waktu.
+ */
+export async function parseWorkbookToFollowUpInputs(
+  buffer: ArrayBuffer
+): Promise<{ files: CsvImportFilesInput; summary: WorkbookParseSummary }> {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: false });
+  const files: CsvImportFilesInput = {};
+  const summary: WorkbookParseSummary = { klien: 0, followUp: 0, pekerjaan: 0, master: 0 };
+
+  const findSheet = (candidates: string[]) => {
+    for (const name of wb.SheetNames) {
+      const low = name.trim().toLowerCase();
+      if (candidates.some((c) => low === c || low.includes(c))) return wb.Sheets[name];
+    }
+    return null;
+  };
+
+  // 1. Sheet Klien
+  const wsKlien = findSheet(['klien']);
+  if (wsKlien) {
+    const hdr = findHeaderRow(wsKlien, XLSX, ['nama klien', 'pic']);
+    if (hdr) {
+      const range = XLSX.utils.decode_range(wsKlien['!ref']);
+      const cId = findCol(hdr.colMap, ['id']);
+      const cNama = findCol(hdr.colMap, ['nama klien']);
+      const cGrup = findCol(hdr.colMap, ['grup']);
+      const cJenis = findCol(hdr.colMap, ['jenis klien']);
+      const cPic = findCol(hdr.colMap, ['pic']);
+      const cHp = findCol(hdr.colMap, ['no hp']);
+      const cPic2 = findCol(hdr.colMap, ['pic 2']);
+      const cHp2 = findCol(hdr.colMap, ['no hp 2']);
+      const cLok = findCol(hdr.colMap, ['lokasi']);
+      const cBulan = findCol(hdr.colMap, ['bulan target']);
+      const cCat = findCol(hdr.colMap, ['catatan']);
+      const cAlias = findCol(hdr.colMap, ['nama di data lama', 'nama data lama']);
+      const cLink = findCol(hdr.colMap, ['link penawaran']);
+      const cTglMan = findCol(hdr.colMap, ['tgl periksa terakhir (isi manual)', 'tgl_periksa_manual']);
+
+      const recs: Record<string, string>[] = [];
+      for (let r = hdr.rowIdx + 1; r <= range.e.r; r++) {
+        const nama = cNama >= 0 ? getSheetCellText(wsKlien, XLSX, r, cNama) : '';
+        if (!nama) continue;
+        recs.push({
+          id_klien: cId >= 0 ? getSheetCellText(wsKlien, XLSX, r, cId) : '',
+          nama,
+          grup: cGrup >= 0 ? getSheetCellText(wsKlien, XLSX, r, cGrup) : '',
+          jenis_klien: cJenis >= 0 ? getSheetCellText(wsKlien, XLSX, r, cJenis) : '',
+          pic: cPic >= 0 ? getSheetCellText(wsKlien, XLSX, r, cPic) : '',
+          no_hp: cHp >= 0 ? getSheetCellText(wsKlien, XLSX, r, cHp) : '',
+          pic_2: cPic2 >= 0 ? getSheetCellText(wsKlien, XLSX, r, cPic2) : '',
+          no_hp_2: cHp2 >= 0 ? getSheetCellText(wsKlien, XLSX, r, cHp2) : '',
+          lokasi: cLok >= 0 ? getSheetCellText(wsKlien, XLSX, r, cLok) : '',
+          bulan_target: cBulan >= 0 ? getSheetCellText(wsKlien, XLSX, r, cBulan) : '',
+          catatan: cCat >= 0 ? getSheetCellText(wsKlien, XLSX, r, cCat) : '',
+          nama_data_lama: cAlias >= 0 ? getSheetCellText(wsKlien, XLSX, r, cAlias) : '',
+          link_penawaran: cLink >= 0 ? getSheetCellText(wsKlien, XLSX, r, cLink, true) : '',
+          tgl_periksa_manual: cTglMan >= 0 ? getSheetCellDate(wsKlien, XLSX, r, cTglMan) : '',
+          baris_excel: String(r + 1),
+        });
+      }
+      if (recs.length > 0) {
+        files.klienCsv = rowsToCsv(Object.keys(recs[0]), recs);
+        summary.klien = recs.length;
+      }
+    }
+  }
+
+  // 2. Sheet Follow Up
+  const wsFu = findSheet(['follow up', 'followup']);
+  if (wsFu) {
+    const hdr = findHeaderRow(wsFu, XLSX, ['tanggal fu', 'klien']);
+    if (hdr) {
+      const range = XLSX.utils.decode_range(wsFu['!ref']);
+      const cTgl = findCol(hdr.colMap, ['tanggal fu']);
+      const cKlien = findCol(hdr.colMap, ['klien']);
+      const cId = findCol(hdr.colMap, ['id klien']);
+      const cPic = findCol(hdr.colMap, ['pic internal']);
+      const cKanal = findCol(hdr.colMap, ['kanal']);
+      const cIsi = findCol(hdr.colMap, ['isi pembicaraan', 'isi']);
+      const cTahap = findCol(hdr.colMap, ['tahap']);
+      const cNext = findCol(hdr.colMap, ['fu berikutnya']);
+      const cCat = findCol(hdr.colMap, ['catatan']);
+      const cCb = findCol(hdr.colMap, ['cashback']);
+      const cLink = findCol(hdr.colMap, ['link dokumen']);
+
+      const recs: Record<string, string>[] = [];
+      for (let r = hdr.rowIdx + 1; r <= range.e.r; r++) {
+        const nama = cKlien >= 0 ? getSheetCellText(wsFu, XLSX, r, cKlien) : '';
+        const tgl = cTgl >= 0 ? getSheetCellDate(wsFu, XLSX, r, cTgl) : '';
+        const isi = cIsi >= 0 ? getSheetCellText(wsFu, XLSX, r, cIsi) : '';
+        const tahap = cTahap >= 0 ? getSheetCellText(wsFu, XLSX, r, cTahap) : '';
+        if (!nama && !tgl && !isi && !tahap) continue;
+        recs.push({
+          baris_excel: String(r + 1),
+          tanggal_fu: tgl,
+          nama_klien: nama,
+          id_klien: cId >= 0 ? getSheetCellText(wsFu, XLSX, r, cId) : '',
+          pic_internal: cPic >= 0 ? getSheetCellText(wsFu, XLSX, r, cPic) : '',
+          kanal: cKanal >= 0 ? getSheetCellText(wsFu, XLSX, r, cKanal) : '',
+          isi,
+          tahap,
+          fu_berikutnya: cNext >= 0 ? getSheetCellDate(wsFu, XLSX, r, cNext) : '',
+          catatan: cCat >= 0 ? getSheetCellText(wsFu, XLSX, r, cCat) : '',
+          tracking_cashback: cCb >= 0 ? getSheetCellText(wsFu, XLSX, r, cCb) : '',
+          link_dokumen: cLink >= 0 ? getSheetCellText(wsFu, XLSX, r, cLink, true) : '',
+        });
+      }
+      if (recs.length > 0) {
+        files.followUpCsv = rowsToCsv(Object.keys(recs[0]), recs);
+        summary.followUp = recs.length;
+      }
+    }
+  }
+
+  // 3. Sheet Pekerjaan
+  const wsPek = findSheet(['pekerjaan']);
+  if (wsPek) {
+    const hdr = findHeaderRow(wsPek, XLSX, ['tgl pemeriksaan', 'klien']);
+    if (hdr) {
+      const range = XLSX.utils.decode_range(wsPek['!ref']);
+      const cTgl = findCol(hdr.colMap, ['tgl pemeriksaan']);
+      const cKlien = findCol(hdr.colMap, ['klien']);
+      const cId = findCol(hdr.colMap, ['id klien']);
+      const cLok = findCol(hdr.colMap, ['lokasi']);
+      const cAlat = findCol(hdr.colMap, ['jenis alat']);
+      const cBapNo = findCol(hdr.colMap, ['no bap']);
+      const cPen = findCol(hdr.colMap, ['link surat penawaran', 'link penawaran']);
+      const cInv = findCol(hdr.colMap, ['link invoice']);
+      const cFak = findCol(hdr.colMap, ['link faktur']);
+      const cKwi = findCol(hdr.colMap, ['link kwitansi']);
+      const cBap = findCol(hdr.colMap, ['link bap']);
+      const cLap = findCol(hdr.colMap, ['link laporan']);
+      const cSuk = findCol(hdr.colMap, ['link suket']);
+      const cCat = findCol(hdr.colMap, ['catatan']);
+      const cLama = findCol(hdr.colMap, ['nama di data', 'nama data lama']);
+
+      const recs: Record<string, string>[] = [];
+      for (let r = hdr.rowIdx + 1; r <= range.e.r; r++) {
+        const nama = cKlien >= 0 ? getSheetCellText(wsPek, XLSX, r, cKlien) : '';
+        const tgl = cTgl >= 0 ? getSheetCellDate(wsPek, XLSX, r, cTgl) : '';
+        const alat = cAlat >= 0 ? getSheetCellText(wsPek, XLSX, r, cAlat) : '';
+        if (!nama && !tgl && !alat) continue;
+        recs.push({
+          baris_excel: String(r + 1),
+          tgl_pemeriksaan: tgl,
+          nama_klien: nama,
+          id_klien: cId >= 0 ? getSheetCellText(wsPek, XLSX, r, cId) : '',
+          lokasi: cLok >= 0 ? getSheetCellText(wsPek, XLSX, r, cLok) : '',
+          jenis_alat: alat,
+          no_bap: cBapNo >= 0 ? getSheetCellText(wsPek, XLSX, r, cBapNo) : '',
+          link_penawaran: cPen >= 0 ? getSheetCellText(wsPek, XLSX, r, cPen, true) : '',
+          link_invoice: cInv >= 0 ? getSheetCellText(wsPek, XLSX, r, cInv, true) : '',
+          link_faktur_pajak: cFak >= 0 ? getSheetCellText(wsPek, XLSX, r, cFak, true) : '',
+          link_kwitansi: cKwi >= 0 ? getSheetCellText(wsPek, XLSX, r, cKwi, true) : '',
+          link_bap: cBap >= 0 ? getSheetCellText(wsPek, XLSX, r, cBap, true) : '',
+          link_laporan: cLap >= 0 ? getSheetCellText(wsPek, XLSX, r, cLap, true) : '',
+          link_suket: cSuk >= 0 ? getSheetCellText(wsPek, XLSX, r, cSuk, true) : '',
+          catatan: cCat >= 0 ? getSheetCellText(wsPek, XLSX, r, cCat) : '',
+          nama_data_lama: cLama >= 0 ? getSheetCellText(wsPek, XLSX, r, cLama) : '',
+        });
+      }
+      if (recs.length > 0) {
+        files.pekerjaanCsv = rowsToCsv(Object.keys(recs[0]), recs);
+        summary.pekerjaan = recs.length;
+      }
+    }
+  }
+
+  // 4. Sheet Master
+  const wsMaster = findSheet(['master']);
+  if (wsMaster) {
+    const hdr = findHeaderRow(wsMaster, XLSX, ['tahap', 'kanal']);
+    if (hdr) {
+      const range = XLSX.utils.decode_range(wsMaster['!ref']);
+      const colMapping: Array<{ cat: FollowUpMasterCategory; col: number }> = [
+        { cat: 'tahap', col: findCol(hdr.colMap, ['tahap']) },
+        { cat: 'kanal', col: findCol(hdr.colMap, ['kanal']) },
+        { cat: 'jenis_klien', col: findCol(hdr.colMap, ['jenis klien']) },
+        { cat: 'pic_internal', col: findCol(hdr.colMap, ['pic internal']) },
+        { cat: 'bulan', col: findCol(hdr.colMap, ['bulan']) },
+        { cat: 'jenis_alat', col: findCol(hdr.colMap, ['jenis alat']) },
+      ];
+      const recs: Record<string, string>[] = [];
+      for (const m of colMapping) {
+        if (m.col < 0) continue;
+        for (let r = hdr.rowIdx + 1; r <= range.e.r; r++) {
+          const val = getSheetCellText(wsMaster, XLSX, r, m.col);
+          if (val) recs.push({ kategori: m.cat, nilai: val });
+        }
+      }
+      if (recs.length > 0) {
+        files.masterPilihanCsv = rowsToCsv(['kategori', 'nilai'], recs);
+        summary.master = recs.length;
+      }
+    }
+  }
+
+  return { files, summary };
+}
+
 function normalizeMatchText(s?: string | null): string {
   return (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -178,16 +477,17 @@ export async function runFollowUpCsvImport(
     if (c.client_name) byNormName.set(normalizeMatchText(c.client_name), c);
   }
 
-  // 3. Impor `klien.csv` ke `public.clients`
+  // 3. Impor `klien.csv` / tab Klien ke `public.clients` (batch paralel 8 agar selesai dalam beberapa detik)
   if (files.klienCsv) {
-    onProgress?.('Menyinkronkan master klien (klien.csv)...');
-    const klienRows = parseUtf8Csv(files.klienCsv);
+    const klienRows = parseUtf8Csv(files.klienCsv).filter(
+      (r) => (r.nama || '').trim() && !isPtXxxTestRow(r.nama)
+    );
     const nowIso = new Date().toISOString();
+    let processed = 0;
 
-    for (const r of klienRows) {
+    const processSingleClient = async (r: Record<string, string>) => {
       const nama = (r.nama || '').trim();
       const kode = (r.id_klien || '').trim().toUpperCase();
-      if (!nama || isPtXxxTestRow(nama)) continue;
 
       const aliases = (r.nama_data_lama || '')
         .split(';')
@@ -207,7 +507,7 @@ export async function runFollowUpCsvImport(
 
       const bulanNum = parseIndonesianMonthName(r.bulan_target);
       const barisNum = parseInt(r.baris_excel || '', 10);
-      const csvRowPayload = {
+      const csvRowPayload: Record<string, any> = {
         kode_klien: kode || null,
         client_name: nama,
         grup: r.grup || null,
@@ -218,7 +518,7 @@ export async function runFollowUpCsvImport(
         no_hp_2: r.no_hp_2 || null,
         client_address: r.lokasi || matched?.client_address || null,
         bulan_target: bulanNum,
-        tahun_input: 2026, // Aturan impor: target bulan memakai 2026
+        tahun_input: 2026,
         catatan: r.catatan || null,
         nama_data_lama: r.nama_data_lama || null,
         link_penawaran: r.link_penawaran || null,
@@ -229,7 +529,12 @@ export async function runFollowUpCsvImport(
       };
 
       if (matched) {
-        const { data: updated, error } = await supabase
+        // Jika matched via alias, pastikan tidak menabrak client_name lain yang sudah terdaftar
+        const nameHolder = byNormName.get(normalizeMatchText(nama));
+        if (nameHolder && nameHolder.id !== matched.id) {
+          delete csvRowPayload.client_name;
+        }
+        const { data: updated, error } = await supabase!
           .from('clients')
           .update(csvRowPayload)
           .eq('id', matched.id)
@@ -242,17 +547,50 @@ export async function runFollowUpCsvImport(
         report.clientsMatchedExisting++;
         report.clientsUpserted++;
       } else {
-        const { data: inserted, error } = await supabase
+        const { data: inserted, error } = await supabase!
           .from('clients')
           .insert([{ ...csvRowPayload, created_by: actorName }])
           .select('*')
           .single();
-        if (error) throw new Error(`Gagal menambah klien ${kode || nama}: ${error.message}`);
+        if (error) {
+          // Fallback bila bentrok nama persis di DB (case-sensitive / paralel)
+          if (error.code === '23505') {
+            const { data: fallbackRow } = await supabase!
+              .from('clients')
+              .select('*')
+              .ilike('client_name', nama)
+              .maybeSingle();
+            if (fallbackRow) {
+              const { data: upd2, error: err2 } = await supabase!
+                .from('clients')
+                .update(csvRowPayload)
+                .eq('id', fallbackRow.id)
+                .select('*')
+                .single();
+              if (err2) throw new Error(`Gagal memperbarui klien ${kode || nama}: ${err2.message}`);
+              const saved = upd2 as FollowUpClient;
+              if (saved.kode_klien) byKode.set(saved.kode_klien.toUpperCase(), saved);
+              byNormName.set(normalizeMatchText(saved.client_name), saved);
+              report.clientsMatchedExisting++;
+              report.clientsUpserted++;
+              return;
+            }
+          }
+          throw new Error(`Gagal menambah klien ${kode || nama}: ${error.message}`);
+        }
         const saved = inserted as FollowUpClient;
         if (saved.kode_klien) byKode.set(saved.kode_klien.toUpperCase(), saved);
         byNormName.set(normalizeMatchText(saved.client_name), saved);
         report.clientsUpserted++;
       }
+    };
+
+    const CONCURRENCY = 8;
+    for (let i = 0; i < klienRows.length; i += CONCURRENCY) {
+      const slice = klienRows.slice(i, i + CONCURRENCY);
+      await Promise.all(slice.map(processSingleClient));
+      processed += slice.length;
+      onProgress?.(`Menyinkronkan master klien (${processed}/${klienRows.length})...`);
     }
   }
 

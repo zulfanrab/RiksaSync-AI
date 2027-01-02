@@ -25,7 +25,11 @@ import type {
   FollowUpPerluDicek,
   FollowUpSettings,
 } from '../../types/followup';
-import { runFollowUpCsvImport, type CsvImportFilesInput } from '../../lib/followUpImporter';
+import {
+  parseWorkbookToFollowUpInputs,
+  runFollowUpCsvImport,
+  type CsvImportFilesInput,
+} from '../../lib/followUpImporter';
 import {
   addMasterOption,
   resolvePerluDicekItem,
@@ -51,6 +55,7 @@ export function FollowUpImportModal({
 }: FollowUpImportModalProps) {
   const [files, setFiles] = useState<CsvImportFilesInput>({});
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
+  const [excelSummary, setExcelSummary] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -70,6 +75,38 @@ export function FollowUpImportModal({
 
     for (const f of selected) {
       const lower = f.name.toLowerCase();
+      if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+        try {
+          setProgress(`Membaca workbook Excel ${f.name}...`);
+          const buf = await f.arrayBuffer();
+          const parsed = await parseWorkbookToFollowUpInputs(buf);
+          if (parsed.files.klienCsv) {
+            nextFiles.klienCsv = parsed.files.klienCsv;
+            nextNames.klien = `${f.name} (Tab Klien: ${parsed.summary.klien})`;
+          }
+          if (parsed.files.followUpCsv) {
+            nextFiles.followUpCsv = parsed.files.followUpCsv;
+            nextNames.followUp = `${f.name} (Tab Follow Up: ${parsed.summary.followUp})`;
+          }
+          if (parsed.files.pekerjaanCsv) {
+            nextFiles.pekerjaanCsv = parsed.files.pekerjaanCsv;
+            nextNames.pekerjaan = `${f.name} (Tab Pekerjaan: ${parsed.summary.pekerjaan})`;
+          }
+          if (parsed.files.masterPilihanCsv) {
+            nextFiles.masterPilihanCsv = parsed.files.masterPilihanCsv;
+            nextNames.master = `${f.name} (Tab Master: ${parsed.summary.master})`;
+          }
+          setExcelSummary(
+            `Workbook terbaca: ${parsed.summary.klien} klien, ${parsed.summary.followUp} follow up, ${parsed.summary.pekerjaan} pekerjaan, ${parsed.summary.master} pilihan.`
+          );
+        } catch (err: any) {
+          setErrorMsg(`Gagal membaca file Excel ${f.name}: ${err?.message || 'Format tidak didukung.'}`);
+        } finally {
+          setProgress('');
+        }
+        continue;
+      }
+
       const text = await f.text();
       if (lower.includes('klien')) {
         nextFiles.klienCsv = text;
@@ -131,10 +168,10 @@ export function FollowUpImportModal({
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-              Impor Data CSV &amp; Verifikasi Otomatis
+              Impor Excel (.xlsx) / CSV &amp; Verifikasi Otomatis
             </h3>
             <p className="text-[11px] text-slate-500">
-              Pilih 1 sampai 5 file CSV sekaligus — aman diulang tanpa duplikat &amp; angka 0 nomor HP terjaga.
+              Bisa langsung pilih 1 file Excel hasil download Google Sheet (Database_Follow_Up_revisi.xlsx) ATAU 5 file CSV sekaligus.
             </p>
           </div>
           <button
@@ -159,20 +196,26 @@ export function FollowUpImportModal({
           <label className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-2xl p-5 text-center cursor-pointer transition-colors bg-slate-50/60">
             <Upload className="h-6 w-6 text-emerald-700 mx-auto mb-1.5" />
             <p className="text-xs font-extrabold text-slate-800">
-              Klik untuk memilih file CSV (boleh pilih 5 file sekaligus)
+              Klik untuk memilih 1 file Excel (.xlsx) atau 5 file CSV sekaligus
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Otomatis mengenali klien.csv, follow_up.csv, pekerjaan.csv, master_pilihan.csv, cek_hasil_status.csv
+              Otomatis membaca tab Klien, Follow Up (histori 2026), Pekerjaan (link dokumen), &amp; Master — angka 0 nomor HP &amp; hyperlink Google Drive terjaga.
             </p>
             <input
               type="file"
-              accept=".csv,text/csv"
+              accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               multiple
               onChange={handleSelectFiles}
               className="hidden"
               disabled={running}
             />
           </label>
+
+          {excelSummary && (
+            <div className="px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-semibold">
+              {excelSummary}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {checklist.map((item) => (

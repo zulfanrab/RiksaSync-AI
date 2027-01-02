@@ -489,10 +489,10 @@ export default function FollowUpModule({
               type="button"
               onClick={() => setImportModalOpen(true)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer"
-              title="Impor data CSV dari paket follow up"
+              title="Impor langsung 1 file Excel (.xlsx) dari Google Sheet atau 5 file CSV"
             >
               <Upload className="h-3.5 w-3.5 text-emerald-700" />
-              <span className="hidden sm:inline">Impor CSV</span>
+              <span className="hidden sm:inline">Impor Excel / CSV</span>
             </button>
             <button
               type="button"
@@ -596,7 +596,7 @@ export default function FollowUpModule({
           <div>
             <p className="font-extrabold">Histori Follow Up &amp; Pemeriksaan 2026 belum diimpor</p>
             <p className="text-[11.5px] text-sky-900/85 mt-0.5">
-              Saat ini {clients.length} klien yang tampil berasal dari master klien jadwal. Klik <strong>Impor CSV</strong> untuk memasukkan 5 file CSV (riwayat FU 2026, tanggal pemeriksaan &amp; jatuh tempo suket).
+              Saat ini {clients.length} klien yang tampil berasal dari master klien jadwal. Klik <strong>Impor Excel / CSV</strong> lalu pilih 1 file <strong>Database_Follow_Up_revisi.xlsx</strong> (atau 5 file CSV) untuk langsung memasukkan seluruh histori FU 2026 &amp; tanggal pemeriksaan.
             </p>
           </div>
           <button
@@ -605,7 +605,7 @@ export default function FollowUpModule({
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold shrink-0 cursor-pointer"
           >
             <Upload className="h-3.5 w-3.5" />
-            <span>Impor 5 File CSV</span>
+            <span>Impor Excel / CSV</span>
           </button>
         </div>
       )}
