@@ -59,6 +59,7 @@ import {
   matchesSearchQuery,
 } from '../../lib/followUpEngine';
 import { loadFollowUpBundle } from '../../lib/followUpService';
+import { runFollowUpCsvImport } from '../../lib/followUpImporter';
 import {
   buildFollowUpWhatsappSummary,
   exportFollowUpMonthlyPdf,
@@ -151,6 +152,8 @@ export default function FollowUpModule({
   const [detailClientId, setDetailClientId] = useState<string | null>(null);
 
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [quickSyncing, setQuickSyncing] = useState(false);
+  const [quickSyncProgress, setQuickSyncProgress] = useState('');
   const [perluDicekOpen, setPerluDicekOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
 
@@ -375,6 +378,28 @@ export default function FollowUpModule({
     }
   };
 
+  const handleQuickSyncBundled2026 = async () => {
+    setQuickSyncing(true);
+    setQuickSyncProgress('Memuat snapshot Google Sheet Database_Follow_Up_revisi...');
+    setErrorMsg(null);
+    try {
+      const { FOLLOWUP_SNAPSHOT_FILES } = await import('../../data/followUpSnapshot2026');
+      const res = await runFollowUpCsvImport(FOLLOWUP_SNAPSHOT_FILES, activeUser, (msg) =>
+        setQuickSyncProgress(msg)
+      );
+      await fetchData({ silent: true });
+      onClientsChanged?.();
+      showToast(
+        `Sinkronisasi selesai! ${res.clientsUpserted} klien, ${res.fuInserted} histori FU, ${res.jobsInserted} pekerjaan masuk (0 duplikat).`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal menyinkronkan data Google Sheet 2026.');
+    } finally {
+      setQuickSyncing(false);
+      setQuickSyncProgress('');
+    }
+  };
+
   const handleExportPdf = async () => {
     setExportingPdf(true);
     try {
@@ -592,21 +617,36 @@ export default function FollowUpModule({
 
       {/* Notice bila belum ada histori FU/Pekerjaan yg diimpor */}
       {!loading && !schemaMissing && clients.length > 0 && logs.length === 0 && jobs.length === 0 && (
-        <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-sky-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <p className="font-extrabold">Histori Follow Up &amp; Pemeriksaan 2026 belum diimpor</p>
-            <p className="text-[11.5px] text-sky-900/85 mt-0.5">
-              Saat ini {clients.length} klien yang tampil berasal dari master klien jadwal. Klik <strong>Impor Excel / CSV</strong> lalu pilih 1 file <strong>Database_Follow_Up_revisi.xlsx</strong> (atau 5 file CSV) untuk langsung memasukkan seluruh histori FU 2026 &amp; tanggal pemeriksaan.
+            <p className="font-extrabold">
+              Siap Sinkronkan Data Google Sheet 2026 (Database_Follow_Up_revisi)
+            </p>
+            <p className="text-[11.5px] text-emerald-900/85 mt-0.5">
+              {quickSyncing
+                ? quickSyncProgress || 'Sedang menyinkronkan data ke Supabase...'
+                : `Klik tombol kanan untuk langsung memasukkan 225 klien, 575 histori FU 2026, & 632 riwayat pekerjaan + link Drive (otomatis gabung anti-duplikat dengan ${clients.length} klien jadwal).`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setImportModalOpen(true)}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold shrink-0 cursor-pointer"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span>Impor Excel / CSV</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={quickSyncing}
+              onClick={handleQuickSyncBundled2026}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold disabled:opacity-60 cursor-pointer shadow-xs"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{quickSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data 2026 (1-Klik)'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={quickSyncing}
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-100/60 text-emerald-900 text-xs font-bold cursor-pointer"
+            >
+              <span>Pilih File Lain</span>
+            </button>
+          </div>
         </div>
       )}
 

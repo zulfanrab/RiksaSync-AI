@@ -61,6 +61,26 @@ export function FollowUpImportModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<CsvImportResultReport | null>(null);
 
+  const handleRunBundledSheetSync = async () => {
+    setRunning(true);
+    setErrorMsg(null);
+    setReport(null);
+    try {
+      setProgress('Memuat snapshot Google Sheet Database_Follow_Up_revisi...');
+      const { FOLLOWUP_SNAPSHOT_FILES } = await import('../../data/followUpSnapshot2026');
+      const res = await runFollowUpCsvImport(FOLLOWUP_SNAPSHOT_FILES, activeUser, (msg) =>
+        setProgress(msg)
+      );
+      setReport(res);
+      onImported();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal menyinkronkan data Google Sheet 2026.');
+    } finally {
+      setRunning(false);
+      setProgress('');
+    }
+  };
+
   const backdropProps = useBackdropDismiss(onClose, isOpen && !running);
 
   if (!isOpen) return null;
@@ -191,6 +211,31 @@ export function FollowUpImportModal({
               File CSV diproses langsung dari perangkat Anda ke database Supabase (tidak disimpan ke kode sumber / publik).
               Klien yang sudah ada di tabel jadwal dicocokkan otomatis agar tidak dobel.
             </span>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs text-emerald-950">
+              <p className="font-extrabold">Sinkronisasi 1-Klik dari Google Sheet Terbaru (2 Jan 2027)</p>
+              <p className="text-[11px] text-emerald-900/85">
+                Langsung masukkan <strong>225 klien</strong>, <strong>575 histori FU 2026</strong>, <strong>632 riwayat pekerjaan &amp; link Drive</strong> dari <em>Database_Follow_Up_revisi</em> tanpa perlu upload file manual — otomatis gabung anti-duplikat!
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={running}
+              onClick={handleRunBundledSheetSync}
+              className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shrink-0 disabled:opacity-50 cursor-pointer shadow-xs"
+            >
+              {running ? 'Menyinkronkan...' : 'Sinkronkan 1-Klik Sekarang'}
+            </button>
+          </div>
+
+          <div className="relative flex items-center py-0.5">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink mx-3 text-[10.5px] font-bold uppercase text-slate-400">
+              Atau unggah file Excel / CSV lain
+            </span>
+            <div className="flex-grow border-t border-slate-200" />
           </div>
 
           <label className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-2xl p-5 text-center cursor-pointer transition-colors bg-slate-50/60">

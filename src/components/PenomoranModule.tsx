@@ -48,24 +48,39 @@ const BULAN_NAMES = [
 export default function PenomoranModule() {
   const { activeUser, currentUser } = useUser();
 
-  // Role detection:
-  // 1. Akses Penuh & Otoritas Admin (termasuk 1. Dokumen Tagihan & Komersial, Pembatalan, Sinkron Sheets):
-  //    Marsya, Aulia, Zulfan (Developer), serta Bu Nisa / Owner / Direktur
-  // 2. Akses Standar (2. Pemeriksaan & Riksa Uji, 3. Dokumen Umum & Pengajuan, 4. Surat Tugas Lapangan):
-  //    Arya, Fazar, & staf internal lainnya
+  // Hak Akses Katalog Penomoran Surat:
+  // - Katalog 2 (Pemeriksaan & Riksa Uji), 3 (Umum & Pengajuan), 4 (Surat Tugas Lapangan):
+  //   TERBUKA UNTUK SELURUH KARYAWAN.
+  // - Katalog 1 (Dokumen Tagihan & Komersial):
+  //   KHUSUS Zulfan, Aul/Aulia, Marsya, dan Manajemen (Direktur/Owner/Manager/Bu Nisa/Pak Habsi/Pak Fatwa).
   const canAccessTagihan = useMemo(() => {
     const uname = (currentUser?.username || activeUser || '').toLowerCase().trim();
     const fname = (currentUser?.full_name || '').toLowerCase().trim();
     const role = (currentUser?.role || '').toLowerCase().trim();
+    const div = (currentUser?.division || '').toLowerCase().trim();
     return (
       uname === 'zulfan' ||
       uname === 'marsya' ||
       uname === 'aulia' ||
+      uname === 'aul' ||
+      fname.includes('zulfan') ||
+      fname.includes('marsya') ||
+      fname.includes('aulia') ||
       uname.includes('nisa') ||
       fname.includes('nisa') ||
+      uname.includes('habsi') ||
+      fname.includes('habsi') ||
+      uname.includes('fatwa') ||
+      fname.includes('fatwa') ||
       role.includes('owner') ||
       role.includes('director') ||
-      role.includes('direktur')
+      role.includes('direktur') ||
+      role.includes('manager') ||
+      role.includes('manajemen') ||
+      role.includes('management') ||
+      role.includes('komisaris') ||
+      div.includes('manajemen') ||
+      div.includes('management')
     );
   }, [activeUser, currentUser]);
 

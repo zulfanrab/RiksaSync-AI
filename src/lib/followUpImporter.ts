@@ -401,6 +401,70 @@ function normalizeMatchText(s?: string | null): string {
   return (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+/**
+ * Kunci perbandingan perusahaan yang toleran terhadap variasi penulisan jadwal lama vs sheet:
+ * - Menghapus awalan/akhiran badan usaha & label cabang umum (PT, CV, UD, Tbk, Kc, Cabang)
+ * - Menghapus tanda baca & merapatkan huruf ganda (mis. "Soeta" <-> "Soetta")
+ */
+export function buildFuzzyCompanyKey(s?: string | null): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/\b(pt|cv|ud|tbk|persero|kc|kcp|cabang|cab)\b\.?/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isLegacyScheduleClientCode(kode?: string | null): boolean {
+  if (!kode || !kode.trim()) return true;
+  const m = kode.trim().toUpperCase().match(/^K-(\d+)$/);
+  if (!m) return true;
+  return Number(m[1]) >= 227;
+}
+
+function findFuzzyLegacyClientMatch(
+  nama: string,
+  aliases: string[],
+  existingClients: FollowUpClient[],
+  claimedIds: Set<string>
+): FollowUpClient | undefined {
+  const targetKeys = [buildFuzzyCompanyKey(nama), ...aliases.map(buildFuzzyCompanyKey)].filter(
+    (k) => k.length >= 4
+  );
+  if (targetKeys.length === 0) return undefined;
+
+  // Hanya gabungkan dengan klien lama bawaan Jadwal (kode kosong / >= K-0227) agar K-0001..K-0226 tidak pernah saling menimpa
+  for (const c of existingClients) {
+    if (claimedIds.has(c.id)) continue;
+    if (!isLegacyScheduleClientCode(c.kode_klien)) continue;
+    const cKey = buildFuzzyCompanyKey(c.client_name);
+    if (!cKey || cKey.length < 4) continue;
+
+    // 1. Cocok identik setelah normalisasi badan usaha, tanda baca & huruf ganda (mis. "Adira - Soeta" <-> "Adira Soetta", "Angkasa Pura Kc. Bandara" <-> "PT Angkasa Pura (Bandara)")
+    if (targetKeys.includes(cKey)) {
+      return c;
+    }
+
+    // 2. Kecocokan token simetris sangat ketat (>= 90%) agar cabang berbeda (mis. Maybank Palembang vs Bandung) TIDAK pernah salah gabung
+    const cTokens = new Set(cKey.split(' ').filter((t) => t.length >= 2));
+    if (cTokens.size < 2) continue;
+    for (const tk of targetKeys) {
+      const tTokens = new Set(tk.split(' ').filter((t) => t.length >= 2));
+      if (tTokens.size < 2) continue;
+      let inter = 0;
+      for (const w of tTokens) {
+        if (cTokens.has(w)) inter++;
+      }
+      const union = cTokens.size + tTokens.size - inter;
+      if (union > 0 && inter / union >= 0.88) {
+        return c;
+      }
+    }
+  }
+  return undefined;
+}
+
 function isPtXxxTestRow(name?: string | null): boolean {
   const n = normalizeMatchText(name).replace(/\./g, '');
   return n === 'pt xxx' || n === 'xxx';
@@ -483,6 +547,7 @@ export async function runFollowUpCsvImport(
       (r) => (r.nama || '').trim() && !isPtXxxTestRow(r.nama)
     );
     const nowIso = new Date().toISOString();
+    const claimedClientIds = new Set<string>();
     let processed = 0;
 
     const processSingleClient = async (r: Record<string, string>) => {
@@ -503,6 +568,12 @@ export async function runFollowUpCsvImport(
             break;
           }
         }
+      }
+      if (!matched) {
+        matched = findFuzzyLegacyClientMatch(nama, aliases, existingClients, claimedClientIds);
+      }
+      if (matched) {
+        claimedClientIds.add(matched.id);
       }
 
       const bulanNum = parseIndonesianMonthName(r.bulan_target);
