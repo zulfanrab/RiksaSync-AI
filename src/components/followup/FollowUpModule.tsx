@@ -31,6 +31,9 @@ import {
   AlertTriangle,
   Database,
   X,
+  History,
+  List,
+  Pencil,
 } from 'lucide-react';
 import {
   DEFAULT_FOLLOWUP_SETTINGS,
@@ -120,10 +123,12 @@ export default function FollowUpModule({
   const [schemaMissing, setSchemaMissing] = useState(false);
 
   // Filter & view states
+  const [listViewMode, setListViewMode] = useState<'clients' | 'recent_logs'>('clients');
   const [searchQuery, setSearchQuery] = useState('');
   const [cardFilter, setCardFilter] = useState<FollowUpCardFilter>(null);
   const [chipFilter, setChipFilter] = useState<FollowUpChipFilter>('perlu_tindakan');
   const [visibleLimit, setVisibleLimit] = useState(40);
+  const [logsVisibleLimit, setLogsVisibleLimit] = useState(40);
 
   // Ringkasan bulanan (default terbuka di desktop, terlipat di HP agar daftar cepat terlihat)
   const [summaryOpen, setSummaryOpen] = useState<boolean>(() =>
@@ -184,7 +189,8 @@ export default function FollowUpModule({
   // Reset pagination ketika filter berubah
   useEffect(() => {
     setVisibleLimit(40);
-  }, [searchQuery, cardFilter, chipFilter]);
+    setLogsVisibleLimit(40);
+  }, [searchQuery, cardFilter, chipFilter, listViewMode]);
 
   // Mesin hitung dinamis (langsung berubah seketika setelah simpan/edit/hapus)
   const computedRows = useMemo(
@@ -239,6 +245,38 @@ export default function FollowUpModule({
   const visibleRows = useMemo(
     () => filteredRows.slice(0, visibleLimit),
     [filteredRows, visibleLimit]
+  );
+
+  // Daftar kronologis seluruh histori FU terbaru (31 Des 2026 paling atas, dst.)
+  const clientMapById = useMemo(() => {
+    const map = new Map<string, FollowUpClient>();
+    clients.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [clients]);
+
+  const recentLogsFiltered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const active = logs.filter((l) => !l.deleted_at);
+    const sorted = [...active].sort((a, b) => {
+      const d = (b.tanggal_fu || '').localeCompare(a.tanggal_fu || '');
+      if (d !== 0) return d;
+      const bRow = b.baris_excel ?? 0;
+      const aRow = a.baris_excel ?? 0;
+      if (bRow !== aRow) return bRow - aRow;
+      return (b.created_at || '').localeCompare(a.created_at || '');
+    });
+    if (!q) return sorted;
+    return sorted.filter((l) => {
+      const cl = clientMapById.get(l.client_id);
+      return `${cl?.client_name || ''} ${cl?.kode_klien || l.kode_klien || ''} ${l.isi || ''} ${l.tahap || ''} ${l.pic_internal || ''} ${l.kanal || ''} ${l.tanggal_fu || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [logs, searchQuery, clientMapById]);
+
+  const visibleRecentLogs = useMemo(
+    () => recentLogsFiltered.slice(0, logsVisibleLimit),
+    [recentLogsFiltered, logsVisibleLimit]
   );
 
   // Ringkasan bulanan
@@ -552,6 +590,26 @@ export default function FollowUpModule({
         </div>
       )}
 
+      {/* Notice bila belum ada histori FU/Pekerjaan yg diimpor */}
+      {!loading && !schemaMissing && clients.length > 0 && logs.length === 0 && jobs.length === 0 && (
+        <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-sky-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <p className="font-extrabold">Histori Follow Up &amp; Pemeriksaan 2026 belum diimpor</p>
+            <p className="text-[11.5px] text-sky-900/85 mt-0.5">
+              Saat ini {clients.length} klien yang tampil berasal dari master klien jadwal. Klik <strong>Impor CSV</strong> untuk memasukkan 5 file CSV (riwayat FU 2026, tanggal pemeriksaan &amp; jatuh tempo suket).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold shrink-0 cursor-pointer"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>Impor 5 File CSV</span>
+          </button>
+        </div>
+      )}
+
       {/* 2. EMPAT KARTU ANGKA KLIKABLE */}
       <div data-tour="fu-kpi-cards" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
         {cardDefs.map((c) => {
@@ -588,49 +646,84 @@ export default function FollowUpModule({
         })}
       </div>
 
-      {/* 3. DAFTAR KLIEN + CHIP FILTER */}
+      {/* 3. DAFTAR KLIEN + RIWAYAT FU TERBARU + CHIP FILTER */}
       <div data-tour="fu-client-list" className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
-        {/* Chip Bar */}
-        <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
-            {CHIP_DEFS.map((chip) => {
-              const active = !cardFilter && chipFilter === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => {
-                    setCardFilter(null);
-                    setChipFilter(chip.id);
-                  }}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-                    active
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80'
-                  }`}
-                >
-                  <span>{chip.label}</span>
-                  <span
-                    className={`text-[10px] font-mono ${
-                      active ? 'text-emerald-300' : 'text-slate-400'
-                    }`}
-                  >
-                    {chipCounts[chip.id]}
-                  </span>
-                </button>
-              );
-            })}
+        {/* Baris Mode Tampilan & Chip Filter */}
+        <div data-tour="fu-filter-bar" className="px-3.5 sm:px-4 py-3 border-b border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setListViewMode('clients')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  listViewMode === 'clients'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>Daftar Klien</span>
+                <span className="text-[10px] font-mono text-slate-400">{filteredRows.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setListViewMode('recent_logs')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  listViewMode === 'recent_logs'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>Riwayat FU Terbaru</span>
+                <span className="text-[10px] font-mono text-emerald-700 font-bold">
+                  {recentLogsFiltered.length}
+                </span>
+              </button>
+            </div>
+
+            {cardFilter && listViewMode === 'clients' && (
+              <button
+                type="button"
+                onClick={() => setCardFilter(null)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
+              >
+                <span>Filter kartu: {cardDefs.find((d) => d.id === cardFilter)?.label}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
 
-          {cardFilter && (
-            <button
-              type="button"
-              onClick={() => setCardFilter(null)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
-            >
-              <span>Filter kartu: {cardDefs.find((d) => d.id === cardFilter)?.label}</span>
-              <X className="h-3 w-3" />
-            </button>
+          {listViewMode === 'clients' && (
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+              {CHIP_DEFS.map((chip) => {
+                const active = !cardFilter && chipFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => {
+                      setCardFilter(null);
+                      setChipFilter(chip.id);
+                    }}
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                      active
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80'
+                    }`}
+                  >
+                    <span>{chip.label}</span>
+                    <span
+                      className={`text-[10px] font-mono ${
+                        active ? 'text-emerald-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {chipCounts[chip.id]}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
 
@@ -647,6 +740,113 @@ export default function FollowUpModule({
               </div>
             ))}
           </div>
+        ) : listViewMode === 'recent_logs' ? (
+          /* TAB RIWAYAT FU KRONOLOGIS (Terbaru di atas, ala Sheet Follow Up) */
+          visibleRecentLogs.length === 0 ? (
+            <div className="py-12 px-4 text-center space-y-2">
+              <p className="text-sm font-extrabold text-slate-800">
+                {logs.length === 0 ? 'Belum ada catatan follow up tersimpan' : 'Tidak ada riwayat FU cocok dengan pencarian'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {logs.length === 0
+                  ? 'Klik "+ Follow Up" untuk mulai mencatat atau "Impor CSV" untuk memuat histori 2026.'
+                  : 'Coba ubah kata kunci pencarian di kotak atas.'}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {visibleRecentLogs.map((log) => {
+                const cl = clientMapById.get(log.client_id);
+                return (
+                  <div
+                    key={log.id}
+                    onClick={() => cl && setDetailClientId(cl.id)}
+                    className="px-3.5 sm:px-4 py-3 hover:bg-slate-50/90 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-mono font-extrabold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                          {formatShortIndoDate(log.tanggal_fu)}
+                        </span>
+                        <span className="text-sm font-extrabold text-slate-900">
+                          {cl?.client_name || log.kode_klien || 'Klien'}
+                        </span>
+                        {(cl?.kode_klien || log.kode_klien) && (
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                            {cl?.kode_klien || log.kode_klien}
+                          </span>
+                        )}
+                        {log.tahap && (
+                          <span
+                            className={`text-[10.5px] font-bold px-2 py-0.5 rounded-full border ${getStatusBadgeClass(
+                              log.tahap
+                            )}`}
+                          >
+                            {log.tahap}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-700 leading-relaxed">
+                        {log.isi || <span className="italic text-slate-400">(Tanpa keterangan isi)</span>}
+                      </p>
+                      <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500">
+                        {log.pic_internal && <span>PIC: <strong className="text-slate-700">{log.pic_internal}</strong></span>}
+                        {log.kanal && <span>· {log.kanal}</span>}
+                        {log.fu_berikutnya && (
+                          <span className="text-sky-700 font-semibold">
+                            · Jadwal FU berikut: {formatShortIndoDate(log.fu_berikutnya)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {cl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFuTargetClient(cl);
+                              setEditingLog(log);
+                              setFuPanelOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                            title="Edit catatan FU ini"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCatatFu(cl)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            <span>FU Baru</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {recentLogsFiltered.length > logsVisibleLimit && (
+                <div className="p-3 text-center bg-slate-50/60">
+                  <button
+                    type="button"
+                    onClick={() => setLogsVisibleLimit((prev) => prev + 40)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    Tampilkan 40 riwayat lagi ({recentLogsFiltered.length - logsVisibleLimit} tersisa)
+                  </button>
+                </div>
+              )}
+            </div>
+          )
         ) : visibleRows.length === 0 ? (
           /* Empty State */
           <div className="py-12 px-4 text-center space-y-2.5">
@@ -774,6 +974,11 @@ export default function FollowUpModule({
                         </strong>
                       </span>
                       {c.grup && <span>· {c.grup}</span>}
+                      {row.tglPeriksaTerakhir && (
+                        <span className="text-slate-600">
+                          · Periksa terakhir: <strong className="text-slate-800">{formatShortIndoDate(row.tglPeriksaTerakhir)}</strong>
+                        </span>
+                      )}
                       {deadlineBadge && (
                         <span
                           className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${deadlineBadge.cls}`}

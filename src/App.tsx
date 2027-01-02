@@ -2489,7 +2489,7 @@ ALTER TABLE team_tasks DROP CONSTRAINT IF EXISTS team_tasks_category_check;
             </div>
 
             {/* Clean Executive KPI Strip (Seragam dengan gaya Kendala & Revisi) */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div data-tour="calendar-kpi" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               {/* Stat 1: Agenda Hari Ini */}
               <div className="bg-white border border-slate-200 p-3.5 rounded-2xl flex flex-col justify-between">
                 <div className="flex items-center justify-between gap-2">

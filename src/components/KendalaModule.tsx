@@ -822,7 +822,7 @@ export default function KendalaModule({
       )}
 
       {/* Executive KPI Strip (4 Clean Hairline Cards) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div data-tour="kendala-kpi" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Card 1: Tingkat Penyelesaian */}
         <button
           type="button"
@@ -1200,7 +1200,7 @@ export default function KendalaModule({
 
         {/* Clean Status & Object Filter Chips (Zero Emoji!) */}
         {viewMode !== 'company' && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-2">
+          <div data-tour="kendala-filters" className="pt-2.5 border-t border-slate-100 flex flex-col gap-2">
             {viewMode === 'table' && (
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
                 {(
@@ -1329,6 +1329,7 @@ export default function KendalaModule({
       </div>
 
       {/* ── VIEW 1: TABEL KERJA (CLEAN EXECUTIVE TRACKER) ── */}
+      <div data-tour="kendala-workspace" className="space-y-4">
       {viewMode === 'table' && (
         filteredRecords.length === 0 ? (
           <div className="bg-white border border-dashed border-slate-300 rounded-2xl py-14 px-6 text-center space-y-2">
@@ -2065,6 +2066,7 @@ export default function KendalaModule({
           </div>
         </div>
       )}
+      </div>
 
       {/* ── SLIDE-OVER DETAIL, CHECKLIST TAHAPAN & TIMELINE DRAWER ── */}
       <KendalaDetailDrawer
