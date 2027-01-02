@@ -85,6 +85,11 @@ export default function PenomoranModule() {
   }, [activeUser, currentUser]);
 
   const isAdmin = canAccessTagihan;
+  const isSuperAdmin = useMemo(() => {
+    const uname = (currentUser?.username || activeUser || '').toLowerCase().trim();
+    const email = (currentUser?.email || '').toLowerCase().trim();
+    return uname === 'zulfan' || email.startsWith('zulfan@');
+  }, [activeUser, currentUser]);
 
   // Main Tab Navigation: 'catalog' = Katalog Jenis Dokumen, 'recap' = Rekapitulasi & Export
   const [mainTab, setMainTab] = useState<'catalog' | 'recap'>('catalog');
@@ -1907,21 +1912,42 @@ export default function PenomoranModule() {
         />
       )}
 
-      {detailNomorTarget && (detailJenisTarget || activeJenis) && (
-        <PenomoranDetailModal
-          nomor={detailNomorTarget}
-          jenis={(detailJenisTarget || activeJenis)!}
-          isAdmin={isAdmin}
-          onClose={() => {
-            setDetailNomorTarget(null);
-            setDetailJenisTarget(null);
-          }}
-          onCancelSuccess={() => {
-            loadData();
-          }}
-          onRevisiClick={(n) => handleOpenRevisi(n)}
-        />
-      )}
+      {detailNomorTarget && (detailJenisTarget || activeJenis) && (() => {
+        const sameGroupNos = allNomor.filter(
+          (n) => n.jenis_id === detailNomorTarget.jenis_id && n.tahun === detailNomorTarget.tahun
+        );
+        const maxExisting = sameGroupNos.reduce((m, n) => Math.max(m, n.no_urut), 0);
+        const counterRow = counters.find(
+          (c) => c.jenis_id === detailNomorTarget.jenis_id && c.tahun === detailNomorTarget.tahun
+        );
+        const highestKnown = Math.max(maxExisting, counterRow?.terakhir || 0);
+        const isLatestNumber = detailNomorTarget.no_urut >= highestKnown && highestKnown > 0;
+
+        return (
+          <PenomoranDetailModal
+            nomor={detailNomorTarget}
+            jenis={(detailJenisTarget || activeJenis)!}
+            isAdmin={isAdmin}
+            isSuperAdmin={isSuperAdmin}
+            isLatestNumber={isLatestNumber}
+            actorUsername={currentUser?.username || activeUser || ''}
+            onClose={() => {
+              setDetailNomorTarget(null);
+              setDetailJenisTarget(null);
+            }}
+            onCancelSuccess={() => {
+              loadData();
+            }}
+            onEditSuccess={() => {
+              loadData();
+            }}
+            onDeleteSuccess={() => {
+              loadData();
+            }}
+            onRevisiClick={(n) => handleOpenRevisi(n)}
+          />
+        );
+      })()}
 
     </div>
   );

@@ -339,7 +339,7 @@ const PenomoranFormModal: React.FC<PenomoranFormModalProps> = ({
                     type="date"
                     value={tanggal}
                     onChange={(e) => setTanggal(e.target.value)}
-                    className="w-full text-xs font-semibold px-3 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                    className="w-full text-base sm:text-xs font-semibold px-3 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                     required
                   />
                 </div>
@@ -353,6 +353,41 @@ const PenomoranFormModal: React.FC<PenomoranFormModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Indikator Tahun Penomoran Anti-Salah-Tahun (khususnya transisi 2026 -> 2027) */}
+              {tanggal && (
+                <div
+                  className={`px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                    tanggal.startsWith('2026')
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  <span>
+                    Akan masuk urutan <strong>Tahun {tanggal.slice(0, 4)}</strong>
+                    {tanggal.startsWith('2027')
+                      ? ' · Butuh nomor susulan 2026? Ubah tanggal ke Des 2026.'
+                      : ' · Mode nomor susulan 2026 aktif.'}
+                  </span>
+                  {tanggal.startsWith('2027') ? (
+                    <button
+                      type="button"
+                      onClick={() => setTanggal('2026-12-31')}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-emerald-300 text-emerald-900 font-bold hover:bg-emerald-100 cursor-pointer shrink-0"
+                    >
+                      Pakai 31 Des 2026
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setTanggal(toWibDate(new Date()))}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold hover:bg-amber-100 cursor-pointer shrink-0"
+                    >
+                      Kembali ke 2027
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Field: Klien / Vendor / Lokasi */}
               <div>

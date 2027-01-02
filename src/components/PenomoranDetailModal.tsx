@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { X, AlertTriangle, CheckCircle2, History, Ban, Copy, Check } from 'lucide-react';
+import { X, AlertTriangle, CheckCircle2, History, Ban, Copy, Check, Pencil, Trash2, Save } from 'lucide-react';
 import { PnJenis, PnNomor, PnLog, formatNomorUrut } from '../types/penomoran';
 import { supabase } from '../lib/supabase';
 import { syncSingleNomorToSheets } from '../lib/penomoranSync';
@@ -13,8 +13,13 @@ interface PenomoranDetailModalProps {
   nomor: PnNomor;
   jenis: PnJenis;
   isAdmin: boolean;
+  isSuperAdmin?: boolean;
+  isLatestNumber?: boolean;
+  actorUsername?: string;
   onClose: () => void;
   onCancelSuccess: (updatedNomor: PnNomor) => void;
+  onEditSuccess?: (updatedNomor: PnNomor) => void;
+  onDeleteSuccess?: (deletedId: string) => void;
   onRevisiClick: (nomor: PnNomor) => void;
 }
 
@@ -22,8 +27,13 @@ export default function PenomoranDetailModal({
   nomor,
   jenis,
   isAdmin,
+  isSuperAdmin = false,
+  isLatestNumber = false,
+  actorUsername = '',
   onClose,
   onCancelSuccess,
+  onEditSuccess,
+  onDeleteSuccess,
   onRevisiClick
 }: PenomoranDetailModalProps) {
   const [logs, setLogs] = useState<PnLog[]>([]);
@@ -36,6 +46,20 @@ export default function PenomoranDetailModal({
   const cancellingLockRef = useRef(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [copiedNo, setCopiedNo] = useState(false);
+
+  // Koreksi / Edit minor state (tanpa cancel)
+  const [showEditForm, setShowEditForm] = useState(false);
+  const [editKlien, setEditKlien] = useState(nomor.klien || '');
+  const [editPerihal, setEditPerihal] = useState(nomor.perihal || '');
+  const [editRef, setEditRef] = useState(nomor.ref || '');
+  const [editTanggal, setEditTanggal] = useState(nomor.tanggal || '');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // Hapus nomor paling terakhir (KHUSUS Zulfan + rollback counter)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Ambil data audit log (pn_log)
   useEffect(() => {
@@ -123,6 +147,83 @@ export default function PenomoranDetailModal({
 
   const isBatal = nomor.status === 'batal';
   const formattedNo = formatNomorUrut(nomor.no_urut, jenis.pad_digit);
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingEdit || !supabase) return;
+    if (!editPerihal.trim() || editPerihal.trim().length < 3) {
+      setEditError(`${jenis.label_perihal} wajib diisi minimal 3 karakter.`);
+      return;
+    }
+    if (editTanggal && Number(editTanggal.slice(0, 4)) !== nomor.tahun) {
+      setEditError(`Tanggal harus tetap berada di tahun ${nomor.tahun}.`);
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const { data, error } = await supabase.rpc('pn_ubah', {
+        p_id: nomor.id,
+        p_klien: editKlien.trim(),
+        p_perihal: editPerihal.trim(),
+        p_ref: editRef.trim(),
+        p_tanggal: editTanggal || nomor.tanggal,
+      });
+      if (error) throw new Error(error.message || 'Gagal memperbarui data nomor surat.');
+      const updated = (data || {
+        ...nomor,
+        klien: editKlien.trim(),
+        perihal: editPerihal.trim(),
+        ref: editRef.trim(),
+        tanggal: editTanggal || nomor.tanggal,
+      }) as PnNomor;
+
+      await Promise.race([
+        syncSingleNomorToSheets(
+          updated,
+          jenis,
+          updated.dibuat_oleh_nama || nomor.dibuat_oleh_nama || 'Admin ARP',
+          updated.revisi_dari_no || nomor.revisi_dari_no
+        ).catch((syncErr) => console.warn('[Edit Sync to Sheets Warning]:', syncErr)),
+        new Promise((r) => setTimeout(r, 3500)),
+      ]);
+
+      setShowEditForm(false);
+      onEditSuccess?.(updated);
+      onClose();
+    } catch (err: any) {
+      setEditError(err?.message || 'Gagal menyimpan perubahan.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteLastNumber = async () => {
+    if (deleting || !supabase || !isSuperAdmin || !isLatestNumber) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const { error } = await supabase.rpc('pn_hapus_terakhir', {
+        p_id: nomor.id,
+        p_actor_username: actorUsername || 'zulfan',
+      });
+      if (error) {
+        if (/Could not find the function|pn_hapus_terakhir/i.test(error.message || '')) {
+          throw new Error(
+            'Fungsi SQL pn_hapus_terakhir belum dijalankan di Supabase. Jalankan migrations/012_penomoran_delete_last_and_edit.sql terlebih dahulu.'
+          );
+        }
+        throw new Error(error.message || 'Gagal menghapus nomor terakhir.');
+      }
+      onDeleteSuccess?.(nomor.id);
+      onClose();
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Gagal menghapus nomor terakhir.');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleCopyFormattedNo = async () => {
     let ok = false;
@@ -315,6 +416,134 @@ export default function PenomoranDetailModal({
             )}
           </div>
 
+          {/* FORM KOREKSI / EDIT MINOR (TANPA CANCEL) */}
+          {showEditForm && !isBatal && (
+            <form onSubmit={handleSaveEdit} className="p-3.5 bg-sky-50 border border-sky-200 rounded-2xl space-y-3 animate-in fade-in">
+              <div className="flex items-center gap-1.5 text-sky-900 font-bold">
+                <Pencil className="h-4 w-4 text-sky-600" />
+                <span>Edit / Koreksi Typo (Tetap Nomor #{formattedNo})</span>
+              </div>
+              <p className="text-[11px] text-sky-800">
+                Cocok untuk typo minor tanpa membatalkan nomor. Perubahan tercatat otomatis di Audit Trail.
+              </p>
+
+              {editError && (
+                <p className="text-[11px] text-rose-700 font-bold bg-rose-100/80 p-2 rounded-lg">
+                  {editError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Tanggal (Tahun {nomor.tahun})
+                  </label>
+                  <input
+                    type="date"
+                    value={editTanggal}
+                    min={`${nomor.tahun}-01-01`}
+                    max={`${nomor.tahun}-12-31`}
+                    onChange={(e) => setEditTanggal(e.target.value)}
+                    className="w-full text-base sm:text-xs px-2.5 py-2 rounded-xl border border-sky-200 bg-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    {jenis.label_klien}
+                  </label>
+                  <input
+                    type="text"
+                    value={editKlien}
+                    onChange={(e) => setEditKlien(e.target.value)}
+                    className="w-full text-base sm:text-xs px-2.5 py-2 rounded-xl border border-sky-200 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {jenis.label_perihal} <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={2}
+                  value={editPerihal}
+                  onChange={(e) => setEditPerihal(e.target.value)}
+                  className="w-full text-base sm:text-xs p-2.5 rounded-xl border border-sky-200 bg-white resize-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  {jenis.label_ref}
+                </label>
+                <input
+                  type="text"
+                  value={editRef}
+                  onChange={(e) => setEditRef(e.target.value)}
+                  className="w-full text-base sm:text-xs px-2.5 py-2 rounded-xl border border-sky-200 bg-white"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowEditForm(false)}
+                  disabled={savingEdit}
+                  className="px-3 py-1.5 rounded-xl bg-white text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{savingEdit ? 'Menyimpan...' : 'Simpan Koreksi'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* KONFIRMASI HAPUS NOMOR TERAKHIR (KHUSUS ZULFAN + ROLLBACK COUNTER) */}
+          {showDeleteConfirm && isSuperAdmin && isLatestNumber && (
+            <div className="p-3.5 bg-rose-50 border-2 border-rose-300 rounded-2xl space-y-2.5 animate-in fade-in">
+              <div className="flex items-center gap-1.5 text-rose-900 font-extrabold">
+                <Trash2 className="h-4 w-4 text-rose-600" />
+                <span>Hapus Nomor Terakhir #{formattedNo} ({nomor.tahun}) — Khusus Zulfan</span>
+              </div>
+              <p className="text-[11px] text-rose-800 leading-relaxed">
+                Baris ini akan dihapus permanen dan counter <strong>{jenis.nama} {nomor.tahun}</strong> otomatis mundur dari <strong>{nomor.no_urut}</strong> ke <strong>{Math.max(0, nomor.no_urut - 1)}</strong>, sehingga nomor <strong>#{formattedNo}</strong> bisa diambil kembali dengan bersih.
+              </p>
+              {deleteError && (
+                <p className="text-[11px] text-rose-700 font-bold bg-rose-100 p-2 rounded-lg">
+                  {deleteError}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(false)}
+                  disabled={deleting}
+                  className="px-3 py-1.5 rounded-xl bg-white text-slate-700 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteLastNumber}
+                  disabled={deleting}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{deleting ? 'Menghapus...' : 'Ya, Hapus & Mundurkan Counter'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* FORM PEMBATALAN OLEH ADMIN */}
           {showCancelPrompt && (
             <form onSubmit={handleCancelNomor} className="p-3.5 bg-rose-50 border border-rose-300 rounded-2xl space-y-3 animate-in fade-in">
@@ -369,8 +598,29 @@ export default function PenomoranDetailModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!isBatal && !showEditForm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCancelPrompt(false);
+                  setShowDeleteConfirm(false);
+                  setEditKlien(nomor.klien || '');
+                  setEditPerihal(nomor.perihal || '');
+                  setEditRef(nomor.ref || '');
+                  setEditTanggal(nomor.tanggal || '');
+                  setEditError(null);
+                  setShowEditForm(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100 transition-all cursor-pointer"
+                title="Koreksi typo klien/perihal/ref tanpa ganti nomor"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Edit Typo</span>
+              </button>
+            )}
+
             {!isBatal && (
               <button
                 type="button"
@@ -378,7 +628,7 @@ export default function PenomoranDetailModal({
                   onClose();
                   onRevisiClick(nomor);
                 }}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-all cursor-pointer shadow-2xs active:scale-95"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-all cursor-pointer shadow-2xs active:scale-95"
               >
                 <span>Revisi Nomor</span>
               </button>
@@ -387,11 +637,32 @@ export default function PenomoranDetailModal({
             {!isBatal && isAdmin && !showCancelPrompt && (
               <button
                 type="button"
-                onClick={() => setShowCancelPrompt(true)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-50 rounded-xl transition-all cursor-pointer"
+                onClick={() => {
+                  setShowEditForm(false);
+                  setShowDeleteConfirm(false);
+                  setShowCancelPrompt(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-50 transition-all cursor-pointer"
               >
                 <Ban className="h-3.5 w-3.5" />
-                <span>Batalkan (Admin)</span>
+                <span>Batalkan</span>
+              </button>
+            )}
+
+            {isSuperAdmin && isLatestNumber && !showDeleteConfirm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEditForm(false);
+                  setShowCancelPrompt(false);
+                  setDeleteError(null);
+                  setShowDeleteConfirm(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white transition-all cursor-pointer shadow-2xs"
+                title="Khusus Zulfan: hapus nomor paling terakhir & mundurkan counter"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Hapus Terakhir</span>
               </button>
             )}
           </div>
